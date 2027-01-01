@@ -1,0 +1,12 @@
+{
+  "total_catalog_problems": 62802,
+  "solved_known_count": 132199,
+  "open_liquid_roots": 9711,
+  "tier_a_mo_mse_arxiv_compact": 1854,
+  "tier_b_oeis_compact": 4182,
+  "tier_c_known_d_le_50": 160,
+  "one_leaf_root_closures": 3811,
+  "benchmark_v1_count": 60,
+  "benchmark_v1_total_liquid_points": 2794,
+  "avg_liquid_points_roots": 40.1
+}

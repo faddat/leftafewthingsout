@@ -1,0 +1,13 @@
+{
+  "name": "anthropic_opus46_thinking_highvalue",
+  "provider": "anthropic",
+  "model": "claude-opus-4-6",
+  "api_key_env": "ANTHROPIC_API_KEY",
+  "prompt_caching": true,
+  "thinking_budget_tokens": 8192,
+  "max_iters": 4,
+  "max_output_tokens": 8192,
+  "token_cap_per_problem": 60000,
+  "lean_timeout_sec": 240,
+  "notes": "Use strictly on high-value (>=40 liquid pts) full roots and 1-leaf-away root closures."
+}

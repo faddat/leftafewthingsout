@@ -1,0 +1,15 @@
+{
+  "name": "anthropic_haiku45_to_opus46_cascade",
+  "provider": "anthropic",
+  "triage_provider": "anthropic",
+  "triage_model": "claude-haiku-4-5",
+  "model": "claude-opus-4-6",
+  "api_key_env": "ANTHROPIC_API_KEY",
+  "prompt_caching": true,
+  "thinking_budget_tokens": 4096,
+  "max_iters": 4,
+  "max_output_tokens": 6144,
+  "token_cap_per_problem": 45000,
+  "lean_timeout_sec": 240,
+  "notes": "Two-stage cascade: Haiku 4.5 filters out hopeless open conjectures in ~1.5k tokens; Opus 4.6 + 4k thinking only spends tokens on high-probability liquid roots."
+}

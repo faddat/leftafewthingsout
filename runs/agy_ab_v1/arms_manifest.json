@@ -1,0 +1,50 @@
+{
+  "experiment": "agy_ab_v1",
+  "started_at": "2026-12-31T20:25:00+07:00",
+  "min_seq": 191872,
+  "objective": "strictly_maximize_liquid_points_per_token",
+  "workers": [
+    {
+      "arm": "ArmA_HydrogenLow_3iter",
+      "role": "PT-ArmA1 HydrogenLow MO-Roots",
+      "model": "Gemini Hydrogen (Low)",
+      "conversation_id": "7abd9932-8a71-43c3-8ed0-c39adf163d00",
+      "slice": "tier_a_mo_mse_arxiv_roots.jsonl:1..300"
+    },
+    {
+      "arm": "ArmA_HydrogenLow_3iter",
+      "role": "PT-ArmA2 HydrogenLow OEIS-Roots",
+      "model": "Gemini Hydrogen (Low)",
+      "conversation_id": "aa68dee8-679b-48d4-ada1-f5f0951b7d5f",
+      "slice": "tier_b_oeis_compact_roots.jsonl:1..300"
+    },
+    {
+      "arm": "ArmB_HydrogenMed_4iter",
+      "role": "PT-ArmB1 HydrogenMed MO-Roots",
+      "model": "Gemini Hydrogen (Medium)",
+      "conversation_id": "116221eb-69c4-4589-98aa-fb9919e63cb1",
+      "slice": "tier_a_mo_mse_arxiv_roots.jsonl:301..600"
+    },
+    {
+      "arm": "ArmB_HydrogenMed_4iter",
+      "role": "PT-ArmB2 HydrogenMed OEIS-Roots",
+      "model": "Gemini Hydrogen (Medium)",
+      "conversation_id": "3d9afd59-31ff-42ad-9321-80297023bc72",
+      "slice": "tier_b_oeis_compact_roots.jsonl:301..600"
+    },
+    {
+      "arm": "ArmC_NeonMed_4iter",
+      "role": "PT-ArmC1 NeonMed MO-Roots",
+      "model": "Gemini Neon (Medium)",
+      "conversation_id": "fc4a69a1-71d7-4c2c-a680-8b248c6f309d",
+      "slice": "tier_a_mo_mse_arxiv_roots.jsonl:601..900"
+    },
+    {
+      "arm": "ArmC_NeonMed_4iter",
+      "role": "PT-ArmC2 NeonMed OEIS-Roots",
+      "model": "Gemini Neon (Medium)",
+      "conversation_id": "ef9e056e-54a8-4f30-8a3b-5a6c2fbfabd6",
+      "slice": "tier_b_oeis_compact_roots.jsonl:601..900"
+    }
+  ]
+}

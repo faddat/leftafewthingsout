@@ -1,0 +1,13 @@
+{
+  "name": "gemini_api_flash_to_pro_cascade",
+  "provider": "gemini",
+  "triage_provider": "gemini",
+  "triage_model": "gemini-2.5-flash",
+  "model": "gemini-2.5-pro",
+  "api_key_env": "GEMINI_API_KEY",
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "token_cap_per_problem": 30000,
+  "lean_timeout_sec": 240,
+  "notes": "Gemini Flash triage -> Gemini Pro prover cascade."
+}

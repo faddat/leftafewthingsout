@@ -1,0 +1,14 @@
+{
+  "name": "anthropic_sonnet46_lowcap_cache",
+  "provider": "anthropic",
+  "model": "claude-sonnet-4-6",
+  "api_key_env": "ANTHROPIC_API_KEY",
+  "prompt_caching": true,
+  "thinking_budget_tokens": 0,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "token_cap_per_problem": 25000,
+  "lean_timeout_sec": 240,
+  "temperature": 0.2,
+  "notes": "High pts/token baseline: Sonnet with ephemeral prompt caching, strict 25k token cap, fast bailout on open conjectures."
+}

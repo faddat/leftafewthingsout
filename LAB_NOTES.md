@@ -1,0 +1,40 @@
+# Live Lab Notes — Left to Solve Points-Per-Token Test Harness
+
+Continuous empirical log of architecture, prompt, model, and queue experiments strictly optimizing **Liquid Points per 1M Tokens** (and **Liquid Points per $1 USD**) on Lean 4 theorem proving (`lefttosolve.com`).
+
+---
+
+## Experiment 0: Ground-Truth Scoring Audit (2026-12-31)
+- **Source-verified finding (`lib/ledgercore.ts`, `lib/points.ts`, live `/api/solved`):**
+  - Since `ESCROW_FROM = 2026-11-30T16:00:00Z`, isolated reduction leaves (`proofs/X.R1.H1.lean`) earn **`0` immediate liquid points** until *every* sibling up to catalogue root `X` closes.
+  - Confirmed on live `lefttosolve.com/api/solved` (2026-12-31 & 2027-01-01): ~80% of public reduction-step merges earn `points: 0`, whereas **full root proofs** (`proofs/<id>.lean`) earn **20–100+ liquid points immediately** (`mo-*-c2` roots consistently pay **45–51 liquid pts each**!).
+- **Action:** Switched target selection 100% to **liquid full roots** and **1-leaf-away root closures**.
+
+---
+
+## Experiment 1 (`agy_ab_v1`): 3-Arm Controlled A/B on Dec 30 Static Catalogue (2026-12-31)
+Tested 3 arms (`2` workers/arm on disjoint slices of compact full roots, zero raw `lake env lean` bypasses, hard compile-attempt caps):
+
+| Arm | Model & Settings | Liquid Roots | Liquid Pts | Non-Cache Tokens | **Pts / 1M Non-Cache Tok** | **Pts / 1M Total Tok** |
+|---|---|---:|---:|---:|---:|---:|
+| **Arm B** | `Gemini Hydrogen (Medium)`, 4 iter | **1** (`oeis-a202055`) | **38** | 2,097,746 | **18.11** | **0.71** |
+| **Arm A** | `Gemini Hydrogen (Low)`, 3 iter | 0 | 0 | 946,645 | 0.00 | 0.00 |
+| **Arm C** | `Gemini Neon (Medium)`, 4 iter | 0 | 0 | 1,222,970 | 0.00 | 0.00 |
+
+### Key Empirical Lessons from `agy_ab_v1`
+1. **Bandit Early-Stopping Saved Tokens:** `Arm A` (`Hydrogen Low`) hit `0.00` across `3,100+` screened roots AND generated a false-positive Python counterexample (`oeis-a243956`, `n = 3954`) that wasted 3 Lean compiles before `Neon Medium` caught it in 5s. **Conclusion:** `Medium` reasoning effort is the minimum floor for math triage.
+2. **Upstream `sorryAx` Hygiene Filter:** `Arm C2` proved `Erdos697.variants.delta_lt` (`23` pts, `7.13s`), only rejected because upstream `FormalConjectures/ErdosProblems/697.lean` defines `δ` via a `sorry`'d theorem. Added automatic `sorry`-before-`theorem main` detection to `live_watcher.py` and `Erdos697` exclusion to `scorer.py`.
+3. **Why `18.11 pts / 1M non-cache tok` Was Still Too Low:**
+   - The #1 token sink was **feeding 20 static Dec 30 statements/turn into an LLM** over an already-picked-over catalogue (`99.9%` genuine open conjectures).
+   - Meanwhile, live `lefttosolve.com/api/solved` (2027-01-01) revealed **12 of the last 12 liquid full-root solves** (`+562` liquid pts in 18 minutes, e.g., `kent234535` + `bigdegenenergy`) were **freshly merged `mo-*-c2` corrected full roots (45–51 liquid pts each)**!
+
+---
+
+## Experiment 2 (`agy_v2_live_c2`): 0-Token Live Statement Watcher + Linux `.214` Offload (2027-01-01 — ACTIVE)
+### Architectural Upgrades Over `v1`
+1. **0-Token Live Statement Watcher (`live_watcher.py`):** Continuously polls live `lefttosolve.com/api/problems?q=-c2&unsolved=1` (and `-c3`) + read-only GitHub `commits?path=statements`, downloads `.lean` statements with 0 LLM tokens, strips `sorryAx`-tainted & already-solved items, and ranks by `ev_score` (`recency × zero_agents × concrete_types × points / size`).
+2. **16-Core Linux Offload (`onnig@192.168.18.214`):** All Lean compiles run remotely via `remote_check_and_submit.py` (8 client-gated Btrfs slots, `59 GiB` free RAM, `3.7 TB` free NVMe, zero Mac disk bloat).
+3. **Focused Fleet on Winning `Medium`+ Models (`Hydrogen Medium` vs `Neon Medium` vs `Carbon Medium`):** Eliminated losing `Low`-effort arm completely; testing **3 new A/B arms** exclusively on fresh `live_hot_c2_and_new.jsonl` (45–51 pt `-c2` & brand-new full roots) with strict `<= 4` compile attempts & fast-bailout!
+4. **Continuous Self-Improvement Loop (`*/10 * * * *`):** Every 10 minutes: re-runs `live_watcher.py` (0 LLM tokens), audits live `Liquid Pts / 1M Tokens` via `audit_agy_arms.py`, prunes any losing arm via bandit early-stopping, feeds brand-new statements to winning arms, and appends new measurements + commits/pushes to this public GitHub repo.
+
+*(Live results from `agy_v2_live_c2` appended below automatically each cycle.)*

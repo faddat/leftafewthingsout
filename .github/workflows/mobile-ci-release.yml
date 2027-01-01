@@ -58,6 +58,7 @@ jobs:
         working-directory: mobile
         run: |
           npx expo prebuild --platform android --non-interactive --clean
+          echo "android.kotlinVersion=1.9.25" >> android/gradle.properties
           mkdir -p android/app/src/main/java/com/faddat/leftafewthingsout
           cp native/android/AndroidGpuHunterModule.kt android/app/src/main/java/com/faddat/leftafewthingsout/
       - name: Build Android Release APK

@@ -1,14 +1,17 @@
-// Native iOS Apple Metal Compute Shaders v2 (A-series / M-series GPUs)
-// Optimization Pass #1:
-//   - Expanded 12-prime wheel pre-filter (2..37) rejects >85% of composites before Miller-Rabin!
-//   - Unrolled small-modulus checks avoid dynamic array indexing in GPU registers.
-//   - Deterministic 64-bit modular arithmetic with zero overflow.
+// Native iOS Apple Metal Compute Shaders v3 (A-series / M-series GPUs)
+// Optimization Pass #2:
+//   - Single-instruction fast path in mul_mod64 when (a | b) < 2^32 (zero loop!).
+//   - Hardware ctz(d) bit-scan replaces while-loop in Miller-Rabin exponent factorization.
+//   - Incremental cand += step_n eliminates per-iteration 64-bit multiply in mobile_hunt_a085053.
+//   - Expanded 12-prime unrolled wheel prefilter (2..37) rejects >85% of composites pre-MR.
 #include <metal_stdlib>
 using namespace metal;
 
 inline ulong mul_mod64(ulong a, ulong b, ulong m) {
-    ulong res = 0;
     a %= m;
+    b %= m;
+    if ((a | b) < 4294967296UL) return (a * b) % m;
+    ulong res = 0;
     while (b > 0) {
         if (b & 1UL) {
             ulong diff = m - res;
@@ -47,19 +50,19 @@ inline bool is_prime_mr(ulong n) {
     if (n % 31UL == 0UL) return n == 31UL;
     if (n % 37UL == 0UL) return n == 37UL;
 
-    ulong d = n - 1UL;
-    uint s = 0;
-    while ((d & 1UL) == 0UL) { d >>= 1; s++; }
+    ulong nm1 = n - 1UL;
+    uint s = (uint)ctz(nm1);
+    ulong d = nm1 >> s;
     const ulong bases[4] = {2UL, 325UL, 9375UL, 28178UL};
     for (int i = 0; i < 4; ++i) {
         ulong a = bases[i] % n;
         if (a == 0UL) continue;
         ulong x = pow_mod64(a, d, n);
-        if (x == 1UL || x == n - 1UL) continue;
+        if (x == 1UL || x == nm1) continue;
         bool comp = true;
         for (uint r = 1; r < s; ++r) {
             x = mul_mod64(x, x, n);
-            if (x == n - 1UL) { comp = false; break; }
+            if (x == nm1) { comp = false; break; }
         }
         if (comp) return false;
     }
@@ -90,11 +93,15 @@ kernel void mobile_hunt_a085053(
     uint gid [[thread_position_in_grid]])
 {
     ulong n = base_n + (ulong)gid;
-    ulong step = (n & 1UL) ? 2UL : 1UL;
-    ulong start = (n & 1UL) ? 2UL : 1UL;
+    ulong oddN = n & 1UL;
+    ulong step = oddN ? 2UL : 1UL;
+    ulong start = oddN ? 2UL : 1UL;
+    ulong stepN = oddN ? (n << 1UL) : n;
+    ulong cand = (oddN ? stepN : n) + 1UL;
     ulong lim = (n < 512UL) ? n : 512UL;
     for (ulong k = start; k <= lim; k += step) {
-        if (is_prime_mr(n * k + 1UL)) return;
+        if (is_prime_mr(cand)) return;
+        cand += stepN;
     }
     uint idx = atomic_fetch_add_explicit(hit_count, 1u, memory_order_relaxed);
     if (idx < 64u) hits[idx] = n;

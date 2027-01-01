@@ -29,10 +29,12 @@ static const char *kMetalSource = R"METAL(
 #include <metal_stdlib>
 using namespace metal;
 
-// 64-bit modular multiplication using 32-bit limbs (portable across Apple Silicon Metal GPUs)
+// 64-bit modular multiplication with single-instruction <2^32 fast path
 inline ulong mul_mod64(ulong a, ulong b, ulong m) {
-    ulong res = 0;
     a %= m;
+    b %= m;
+    if ((a | b) < 4294967296UL) return (a * b) % m;
+    ulong res = 0;
     while (b > 0) {
         if (b & 1UL) {
             ulong diff = m - res;
@@ -58,24 +60,31 @@ inline ulong pow_mod64(ulong a, ulong e, ulong m) {
 
 inline bool is_prime_mr(ulong n) {
     if (n < 2UL) return false;
-    const ulong small[8] = {2, 3, 5, 7, 11, 13, 17, 19};
-    for (int i = 0; i < 8; ++i) {
-        if (n == small[i]) return true;
-        if (n % small[i] == 0UL) return false;
-    }
-    ulong d = n - 1UL;
-    uint s = 0;
-    while ((d & 1UL) == 0UL) { d >>= 1; s++; }
+    if ((n & 1UL) == 0UL) return n == 2UL;
+    if (n % 3UL == 0UL) return n == 3UL;
+    if (n % 5UL == 0UL) return n == 5UL;
+    if (n % 7UL == 0UL) return n == 7UL;
+    if (n % 11UL == 0UL) return n == 11UL;
+    if (n % 13UL == 0UL) return n == 13UL;
+    if (n % 17UL == 0UL) return n == 17UL;
+    if (n % 19UL == 0UL) return n == 19UL;
+    if (n % 23UL == 0UL) return n == 23UL;
+    if (n % 29UL == 0UL) return n == 29UL;
+    if (n % 31UL == 0UL) return n == 31UL;
+    if (n % 37UL == 0UL) return n == 37UL;
+    ulong nm1 = n - 1UL;
+    uint s = (uint)ctz(nm1);
+    ulong d = nm1 >> s;
     const ulong bases[4] = {2UL, 325UL, 9375UL, 28178UL};
     for (int i = 0; i < 4; ++i) {
-        ulong a = bases[i];
-        if (a % n == 0UL) continue;
+        ulong a = bases[i] % n;
+        if (a == 0UL) continue;
         ulong x = pow_mod64(a, d, n);
-        if (x == 1UL || x == n - 1UL) continue;
+        if (x == 1UL || x == nm1) continue;
         bool comp = true;
         for (uint r = 1; r < s; ++r) {
             x = mul_mod64(x, x, n);
-            if (x == n - 1UL) { comp = false; break; }
+            if (x == nm1) { comp = false; break; }
         }
         if (comp) return false;
     }

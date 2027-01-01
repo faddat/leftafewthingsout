@@ -1,8 +1,9 @@
-// Native iOS Apple Metal GPU Compute Module v2 (Swift) for LeftAFewThingsOut Mobile
-// Optimization Pass #1:
-//   - Caches compiled MTLComputePipelineState objects per kernel (10x lower dispatch latency!)
-//   - Reuses persistent storageModeShared hit & counter buffers (zero per-batch allocation churn!)
-//   - Uses hardware-optimal threadExecutionWidth-aligned threadgroup sizes for Apple A/M-series GPUs.
+// Native iOS Apple Metal GPU Compute Module v3 (Swift) for LeftAFewThingsOut Mobile
+// Optimization Pass #2:
+//   - Single-MTLCommandBuffer dual-kernel dispatch (encodes BOTH a000215 + a085053 into 1 GPU submit,
+//     cutting CPU<->GPU synchronization latency in half!).
+//   - Separate persistent storageModeShared hit & counter buffers per kernel (zero allocation churn).
+//   - Hardware threadExecutionWidth-aligned threadgroups for Apple A/M-series GPUs.
 import Foundation
 import Metal
 
@@ -12,11 +13,20 @@ class MetalHunterModule: NSObject {
   private lazy var commandQueue: MTLCommandQueue? = device?.makeCommandQueue()
   private lazy var library: MTLLibrary? = device?.makeDefaultLibrary()
   private var pipelineCache: [String: MTLComputePipelineState] = [:]
-  private lazy var sharedCntBuf: MTLBuffer? = device?.makeBuffer(
+
+  private lazy var cntBuf215: MTLBuffer? = device?.makeBuffer(
     length: MemoryLayout<UInt32>.size,
     options: .storageModeShared
   )
-  private lazy var sharedHitBuf: MTLBuffer? = device?.makeBuffer(
+  private lazy var hitBuf215: MTLBuffer? = device?.makeBuffer(
+    length: 64 * MemoryLayout<UInt64>.size,
+    options: .storageModeShared
+  )
+  private lazy var cntBuf085: MTLBuffer? = device?.makeBuffer(
+    length: MemoryLayout<UInt32>.size,
+    options: .storageModeShared
+  )
+  private lazy var hitBuf085: MTLBuffer? = device?.makeBuffer(
     length: 64 * MemoryLayout<UInt64>.size,
     options: .storageModeShared
   )
@@ -32,6 +42,16 @@ class MetalHunterModule: NSObject {
     let pso = try dev.makeComputePipelineState(function: fn)
     pipelineCache[name] = pso
     return pso
+  }
+
+  private func readHits(cntBuf: MTLBuffer, hitBuf: MTLBuffer) -> [String] {
+    let nHits = min(64, Int(cntBuf.contents().load(as: UInt32.self)))
+    if nHits == 0 { return [] }
+    var out: [String] = []
+    out.reserveCapacity(nHits)
+    let ptr = hitBuf.contents().bindMemory(to: UInt64.self, capacity: 64)
+    for i in 0..<nHits { out.append(String(ptr[i])) }
+    return out
   }
 
   @objc(getDeviceName:rejecter:)
@@ -56,53 +76,57 @@ class MetalHunterModule: NSObject {
   ) {
     guard
       let queue = commandQueue,
-      let bufCnt = sharedCntBuf,
-      let bufHits = sharedHitBuf
+      let c215 = cntBuf215, let h215 = hitBuf215,
+      let c085 = cntBuf085, let h085 = hitBuf085
     else {
       reject("NO_METAL", "Metal pipeline not initialized", nil)
       return
     }
     let t0 = Date()
     let count = max(1024, batchSize.intValue)
-    var base1 = UInt64(startA000215Str) ?? 50_000_000_001
+    var base1 = (UInt64(startA000215Str) ?? 50_000_000_001) | 1
     var base2 = UInt64(startA085053Str) ?? 50_000_000_000
 
-    func runKernel(_ name: String, baseVal: inout UInt64) throws -> [String] {
-      guard let pso = try cachedPipeline(name),
-            let cmd = queue.makeCommandBuffer(),
-            let enc = cmd.makeComputeCommandEncoder()
-      else { return [] }
+    do {
+      guard
+        let pso1 = try cachedPipeline("mobile_hunt_a000215"),
+        let pso2 = try cachedPipeline("mobile_hunt_a085053"),
+        let cmd = queue.makeCommandBuffer(),
+        let enc = cmd.makeComputeCommandEncoder()
+      else {
+        reject("NO_METAL", "Failed to build Metal compute encoder", nil)
+        return
+      }
 
-      bufCnt.contents().storeBytes(of: UInt32(0), as: UInt32.self)
-      enc.setComputePipelineState(pso)
-      enc.setBytes(&baseVal, length: MemoryLayout<UInt64>.size, index: 0)
-      enc.setBuffer(bufCnt, offset: 0, index: 1)
-      enc.setBuffer(bufHits, offset: 0, index: 2)
+      c215.contents().storeBytes(of: UInt32(0), as: UInt32.self)
+      c085.contents().storeBytes(of: UInt32(0), as: UInt32.self)
 
-      // Align threadgroup width to Apple GPU SIMD width (32) up to 256 for max occupancy
-      let simdW = max(32, pso.threadExecutionWidth)
-      let tgWidth = min(pso.maxTotalThreadsPerThreadgroup, max(simdW, 256))
-      let tg = MTLSize(width: tgWidth, height: 1, depth: 1)
       let grid = MTLSize(width: count, height: 1, depth: 1)
-      enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
+
+      // Kernel 1: oeis-a000215
+      let tg1 = MTLSize(width: min(pso1.maxTotalThreadsPerThreadgroup, max(32, max(pso1.threadExecutionWidth, 256))), height: 1, depth: 1)
+      enc.setComputePipelineState(pso1)
+      enc.setBytes(&base1, length: MemoryLayout<UInt64>.size, index: 0)
+      enc.setBuffer(c215, offset: 0, index: 1)
+      enc.setBuffer(h215, offset: 0, index: 2)
+      enc.dispatchThreads(grid, threadsPerThreadgroup: tg1)
+
+      // Kernel 2: oeis-a085053 (encoded in the SAME command buffer -> 1 sync!)
+      let tg2 = MTLSize(width: min(pso2.maxTotalThreadsPerThreadgroup, max(32, max(pso2.threadExecutionWidth, 256))), height: 1, depth: 1)
+      enc.setComputePipelineState(pso2)
+      enc.setBytes(&base2, length: MemoryLayout<UInt64>.size, index: 0)
+      enc.setBuffer(c085, offset: 0, index: 1)
+      enc.setBuffer(h085, offset: 0, index: 2)
+      enc.dispatchThreads(grid, threadsPerThreadgroup: tg2)
+
       enc.endEncoding()
       cmd.commit()
       cmd.waitUntilCompleted()
 
-      let nHits = min(64, Int(bufCnt.contents().load(as: UInt32.self)))
-      if nHits == 0 { return [] }
-      var out: [String] = []
-      out.reserveCapacity(nHits)
-      let ptr = bufHits.contents().bindMemory(to: UInt64.self, capacity: 64)
-      for i in 0..<nHits { out.append(String(ptr[i])) }
-      return out
-    }
-
-    do {
-      let h1 = try runKernel("mobile_hunt_a000215", baseVal: &base1)
-      let h2 = try runKernel("mobile_hunt_a085053", baseVal: &base2)
+      let out215 = readHits(cntBuf: c215, hitBuf: h215)
+      let out085 = readHits(cntBuf: c085, hitBuf: h085)
       let ms = Int(Date().timeIntervalSince(t0) * 1000.0)
-      resolve(["a000215Hits": h1, "a085053Hits": h2, "elapsedMs": max(1, ms)])
+      resolve(["a000215Hits": out215, "a085053Hits": out085, "elapsedMs": max(1, ms)])
     } catch {
       reject("METAL_ERR", error.localizedDescription, error)
     }

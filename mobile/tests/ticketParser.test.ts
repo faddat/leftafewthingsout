@@ -8,12 +8,19 @@ import {
 
 const SAMPLE_TICKET = "nodeabcdefghijklmnopqrstuvwxyz234567";
 
-test("parseSwarmInvite accepts a valid Iroh node ticket", () => {
+test("parseSwarmInvite accepts a valid Iroh node or v0.40 endpoint ticket", () => {
   const result = parseSwarmInvite(`  ${SAMPLE_TICKET}  `);
   assert.equal(result.ok, true);
   if (!result.ok) return;
   assert.equal(result.kind, "iroh_ticket");
   assert.equal(result.irohTicket, SAMPLE_TICKET);
+
+  const epTicket = "endpointadevan3tl2ahdijruu7q53fjjqp2ngohyyor6b2c47jx76yfenyy2baa";
+  const epRes = parseSwarmInvite(epTicket);
+  assert.equal(epRes.ok, true);
+  if (!epRes.ok) return;
+  assert.equal(epRes.kind, "iroh_ticket");
+  assert.equal(epRes.irohTicket, epTicket);
 });
 
 test("parseSwarmInvite accepts http and https hub URLs", () => {

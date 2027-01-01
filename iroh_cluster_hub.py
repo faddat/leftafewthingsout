@@ -189,28 +189,34 @@ def load_state():
             STATE["ledger_head_hash"] = entries[-1]["entry_hash"]
 
 
+def atomic_write_text(path: pathlib.Path, content: str):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + f".tmp.{os.getpid()}.{threading.get_ident()}")
+    tmp.write_text(content)
+    os.replace(tmp, path)
+
+
 def save_cursors():
     try:
-        LEASE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        LEASE_FILE.write_text(json.dumps({"cursors": STATE["cursors"], "leases_issued": STATE["leases_issued"]}))
+        atomic_write_text(
+            LEASE_FILE,
+            json.dumps({"cursors": STATE["cursors"], "leases_issued": STATE["leases_issued"]}),
+        )
     except Exception:
         pass
 
 
 def save_public_nodes():
     try:
-        PUBLIC_NODES_FILE.parent.mkdir(parents=True, exist_ok=True)
-        PUBLIC_NODES_FILE.write_text(json.dumps(STATE["public_nodes"], indent=2))
+        atomic_write_text(PUBLIC_NODES_FILE, json.dumps(STATE["public_nodes"], indent=2))
     except Exception:
         pass
 
 
 def save_public_queue():
     try:
-        PUBLIC_QUEUE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        with PUBLIC_QUEUE_FILE.open("w") as f:
-            for item in STATE["public_problem_pool"]:
-                f.write(json.dumps(item) + "\n")
+        lines = "\n".join(json.dumps(item) for item in STATE["public_problem_pool"])
+        atomic_write_text(PUBLIC_QUEUE_FILE, (lines + "\n") if lines else "")
     except Exception:
         pass
 
@@ -441,7 +447,7 @@ class HubHandler(http.server.BaseHTTPRequestHandler):
                 200,
                 {
                     "ok": True,
-                    "version": "3.0",
+                    "version": "3.1",
                     "transport": "iroh-quic-dumbpipe",
                     "security_boundary": "Zero-credential worker hub; public nodes bring their own LLM/compute and NEVER touch coordinator API keys or SSH submission keys.",
                     "credit_note": "Shared coordinator submissions credit @faddat on Left to Solve while the SHA-256 hash-chained Proof-of-Useful-Math ledger tracks exact per-contributor credit.",
@@ -544,6 +550,39 @@ class HubHandler(http.server.BaseHTTPRequestHandler):
                     row.pop("lean_code", None)
                 out.append(row)
             self._send_json(200, {"ok": True, "count": len(out), "submissions": out})
+        elif path.startswith("/public/node/"):
+            target_nid = path[len("/public/node/"):].strip()
+            with LOCK:
+                rec = STATE["public_nodes"].get(target_nid)
+                if not rec:
+                    self._send_json(404, {"error": "public_node_not_found"})
+                    return
+                subs = [
+                    {
+                        "submission_id": s["submission_id"],
+                        "problem_id": s["problem_id"],
+                        "status": s.get("status"),
+                        "submitted_at": s.get("submitted_at"),
+                        "settled_at": s.get("settled_at"),
+                        "gross_points": s.get("gross_points"),
+                        "protocol_fee_points": s.get("protocol_fee_points"),
+                        "net_contributor_credit": s.get("net_contributor_credit"),
+                        "lts_receipt_seq": s.get("lts_receipt_seq"),
+                        "feedback": s.get("feedback", ""),
+                    }
+                    for s in STATE["public_submissions"].values()
+                    if s.get("node_id") == target_nid
+                ][-30:]
+                node_summary = {
+                    "node_id": target_nid,
+                    "handle": rec.get("handle"),
+                    "payout_address": rec.get("payout_address", ""),
+                    "llm_provider": rec.get("llm_provider"),
+                    "leases_count": rec.get("leases_count", 0),
+                    "submissions_count": rec.get("submissions_count", 0),
+                    "last_seen": rec.get("last_seen"),
+                }
+            self._send_json(200, {"ok": True, "node": node_summary, "submissions": subs})
         else:
             self._send_json(404, {"error": "not_found"})
 

@@ -23,7 +23,7 @@ export interface ClusterHealthSummary {
   statusLabel: string;
 }
 
-const IROH_TICKET_RE = /^node[A-Za-z2-7]{16,}$/;
+const IROH_TICKET_RE = /^(?:endpoint|node)[A-Za-z2-7]{16,}$/;
 const HEX_SECRET_RE = /^[0-9a-fA-F]{64}$/;
 const SECRET_PATTERNS: RegExp[] = [
   /BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+|ENCRYPTED\s+)?PRIVATE KEY/i,

@@ -215,3 +215,26 @@ Exact ownership-verified `audit_agy_arms.py` (`134` unique full roots = **`+5,39
 4. **Dual-Machine 0-Token Hardware Telemetry (Zero OOM / Zero Crashes):**
    - **MacBook M2 Max:** `16 GiB` NVMe Prime Engine **FINISHED 100% of `oeis-a155904` (`274.8B`, 0 counterexamples)** and already past **`100.12B / 274.8B`** on `oeis-a077028`! Metal GPU `round=8820` (`2.81B` / `1.66B`), `17 GiB` MITM `f=31,400`, PARI/GP Brocard `n=44,000`, **`91%` memory free**, `97 GiB` SSD free.
    - **Linux `.214`:** Load `8.63`, `6` clean Lean slots, **`39.96 GiB` RAM available (`0B` swap)**, Intel UHD 770 OpenCL GPU `round=1780` (`10.467B` / `10.233B`), `17 GiB` MITM `f=20,000`.
+
+### Live Checkpoint — 2027-01-02 01:04 (+07:00) — Cycle 10 & Hourly Optimization Pass #2: **`+7,257` Liquid Pts (`+1,859` in 15 min!! `+7,436` pts/hr Pace) + 3-Node Live Iroh Mesh (`52` Cores / `188 GiB` RAM)!**
+Exact ownership-verified `audit_agy_arms.py` (`194` unique full roots = **`+7,257` 100%-liquid points**; **`+60` new SSH-signed receipts in 15 minutes** → `2,716` total in `receipts.tsv`!):
+
+| Arm | Model | Unique Roots | Liquid Pts | Non-Cache Tokens | **Pts / 1M Non-Cache Tok** | **Pts / 1M Total Tok** | vs `v1` (`18.11`) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **V2-B** | **`Gemini Neon (Medium)`** | **85** (+25) | **3,371** (+876) | 5,467,146 | **616.59** (**#1!**) | **16.87** (**#1!**) | **`34.0×`** |
+| **V2-A** | `Gemini Hydrogen (Medium)` | 76 (+25) | 2,737 (+652) | 6,278,981 | 435.90 | 10.02 | **`24.1×`** |
+| **V2-C** | `Gemini Carbon (Medium)` | 33 (+10) | 1,149 (+331) | 5,600,431 | 205.16 | 7.51 | **`11.3×`** |
+
+#### Key Milestones & Hourly Full-Stack Optimization Pass #2 Shipped
+1. **3-Machine Encrypted Iroh QUIC Mesh LIVE (`52` CPU Cores, `188 GiB` RAM, `3` GPUs):**
+   - **`jacob-asrock-z690mitx` (`24` CPU cores, `62 GiB` RAM, Intel UHD 770 GPU)** joined automatically over encrypted Iroh QUIC via our hardened zero-arg **`join.bash`** (SHA-256 pinned `dumbpipe v0.40.4`, TLS 1.2+, piercing its host firewall with zero port 22 needed!) — now live alongside `onnig-z690mitx` (`16C/62G`) and `macbook-m2-max` (`12C/64G`)!
+2. **Android Native GLES 3.1 Compute v3 (`mobile/native/android/AndroidGpuHunterModule.kt`) + Android CI Kotlin `1.9.25` Fix:**
+   - Fixed real `2^32 mod 13` bug (`3u → 9u`) and expanded 32-bit folded prefilter to **11 primes (`3..37`)** (verified against Python).
+   - Replaced inner `n * k` binary multiplication loop with **O(1) incremental `u64_add`**, added **`findMSB` leading-zero skip** in `u64_mod`, added **dual cached compute programs** (`oeis-a000215` + `oeis-a085053`) with compile/link checks, and pinned `android.kotlinVersion=1.9.25` in CI for Compose 1.5.15 compatibility.
+3. **iOS Native Apple Metal v3 (`HunterShaders.metal` + `MetalHunterModule.swift`) & MacBook `hunter_metal.mm` v2:**
+   - Added single-instruction **`(a | b) < 2^32` fast path** in `mul_mod64`, hardware **`ctz(nm1)`** bit-scan in `is_prime_mr`, incremental `cand += stepN`, and **single-`MTLCommandBuffer` dual-kernel dispatch** (50% fewer CPU↔GPU sync stalls!). Recompiled and deployed live on MacBook M2 Max.
+4. **Core Iroh Hub v3.1 (`iroh_cluster_hub.py`) & Mobile `ticketParser.ts`:**
+   - Added crash-safe **atomic `tmp + os.replace`** JSON persistence, `GET /public/node/<node_id>` submission-status/feedback endpoint for iterative BYO-LLM repair, and `dumbpipe v0.40+` `endpoint...` ticket validation (`24/24` mobile tests passing).
+5. **0-Token Hardware Milestones (Zero OOM / Zero Crashes):**
+   - **MacBook M2 Max:** `16 GiB` NVMe Prime Engine **COMPLETED 100% of BOTH `oeis-a155904` & `oeis-a077028` through `274.8 BILLION`** (`NVME_PRIME_ENGINE_DONE`, 0 counterexamples; reclaimed `16 GiB` SSD → `113 GiB` free!). Metal GPU v2 past `round=17430` (`5.07B` / `2.78B`), `17 GiB` MITM `f=35,200`, `89%` RAM free.
+   - **Linux `.214`:** Load `8.06`, **`41.51 GiB` RAM available (`0B` swap)**, `6` fast Lean slots (`~15–30s`/check), Intel UHD 770 GPU `round=1780+`.

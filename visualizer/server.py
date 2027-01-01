@@ -117,12 +117,43 @@ def get_mac_stats():
     }
 
 
-def get_iroh_hub():
+_LAST_HB = 0.0
+
+
+def get_iroh_hub(mac_stats=None):
+    global _LAST_HB
+    now = time.time()
+    if mac_stats and (now - _LAST_HB) >= 12.0:
+        _LAST_HB = now
+        try:
+            body = json.dumps({
+                "peer": "macbook-m2-max",
+                "os": "macos",
+                "cpu_cores": mac_stats.get("cpu_cores", 12),
+                "ram_gib": 64,
+                "gpu": "Apple M2 Max Metal",
+                "cpu_pct": mac_stats.get("cpu_pct", 0),
+                "nvme_cur": mac_stats.get("nvme_cur", 0),
+                "mitm_f": mac_stats.get("mitm_f", 0),
+                "status": "full_afterburner",
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                "http://127.0.0.1:7420/heartbeat",
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            urllib.request.urlopen(req, timeout=1.5).read()
+        except Exception:
+            pass
+    t0 = time.perf_counter()
     try:
         with urllib.request.urlopen("http://127.0.0.1:7420/health", timeout=2) as r:
-            return json.loads(r.read().decode("utf-8"))
+            d = json.loads(r.read().decode("utf-8"))
+            d["rtt_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
+            return d
     except Exception as e:
-        return {"ok": False, "error": str(e), "hub": {}, "peers": {}}
+        return {"ok": False, "error": str(e), "rtt_ms": -1, "hub": {}, "peers": {}}
 
 
 def get_recent_receipts(limit=25):
@@ -206,8 +237,8 @@ def build_telemetry():
     if _CACHE["data"] is not None and (now - _CACHE["ts"]) < 1.2:
         return _CACHE["data"]
 
-    iroh = get_iroh_hub()
     mac = get_mac_stats()
+    iroh = get_iroh_hub(mac)
     total_receipts, recent_receipts = get_recent_receipts(24)
     workers = get_active_llm_workers()
     pareto = parse_lab_pareto()
@@ -239,6 +270,7 @@ def build_telemetry():
     data = {
         "ts": int(now),
         "iroh_ok": bool(iroh.get("ok")),
+        "iroh_rtt_ms": iroh.get("rtt_ms", -1),
         "iroh_version": iroh.get("version", "2.0"),
         "leases_issued": iroh.get("leases_issued", 0),
         "hits_count": iroh.get("hits_count", 0),

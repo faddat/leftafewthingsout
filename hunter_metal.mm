@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <ctime>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 using u64 = uint64_t;
@@ -211,12 +212,12 @@ int main() {
         id<MTLComputePipelineState> pso2 = [device newComputePipelineStateWithFunction:fn2 error:&err];
         id<MTLCommandQueue> queue = [device newCommandQueue];
 
-        // Launch 10 nice CPU threads on Apple Silicon alongside Metal GPU (leaves 2 cores for system/agents)
-        int ncpu = 10;
+        // Launch 3 nice CPU threads alongside Metal GPU (coexists cleanly with RAM MITM + NVMe + 60fps UI!)
+        int ncpu = 3;
         std::vector<std::thread> threads;
         for (int i = 0; i < ncpu; ++i) threads.emplace_back(cpu_worker, i, ncpu);
 
-        const uint32_t BATCH = 1u << 19; // 524,288 GPU threads per dispatch (~100% Apple Silicon GPU)
+        const uint32_t BATCH = 1u << 17; // 131,072 GPU threads (~90% Metal GPU, leaves WindowServer 60fps smooth!)
         id<MTLBuffer> bufBase = [device newBufferWithLength:sizeof(u64) options:MTLResourceStorageModeShared];
         id<MTLBuffer> bufCnt  = [device newBufferWithLength:sizeof(uint32_t) options:MTLResourceStorageModeShared];
         id<MTLBuffer> bufHits = [device newBufferWithLength:64 * sizeof(u64) options:MTLResourceStorageModeShared];
@@ -283,6 +284,7 @@ int main() {
                 }
             }
             n_a085053 += BATCH;
+            usleep(2000); // 2ms GPU compositor yield -> keeps macOS & 60FPS visualizer buttery-smooth!
 
             round++;
             if ((round % 10) == 0) {

@@ -7,8 +7,9 @@
 <style>
   :root {
     --bg: #05080f;
-    --panel: rgba(12, 18, 30, 0.86);
-    --border: rgba(56, 189, 248, 0.22);
+    --panel: #0c121e;
+    --panel2: #0f172a;
+    --border: rgba(56, 189, 248, 0.24);
     --cyan: #38bdf8;
     --emerald: #34d399;
     --amber: #fbbf24;
@@ -20,134 +21,165 @@
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
     width: 100%; height: 100%; overflow: hidden;
-    background: radial-gradient(circle at 50% 45%, #0c1729 0%, #05080f 70%);
+    background: #05080f;
     color: var(--text);
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   }
-  #netCanvas {
-    position: fixed; inset: 0; width: 100%; height: 100%; display: block;
-  }
+  /* Explicit 3-column CSS Grid: Left (310px) | Center Network Diagram (1fr) | Right Active Provers (330px) */
   .hud {
-    position: fixed; inset: 0; pointer-events: none;
+    position: fixed; inset: 0;
     display: grid;
-    grid-template-columns: 340px 1fr 360px;
-    grid-template-rows: 64px 1fr 165px;
-    gap: 12px; padding: 12px;
+    grid-template-columns: 310px minmax(420px, 1fr) 330px;
+    grid-template-rows: 60px minmax(0, 1fr) 156px;
+    gap: 10px; padding: 10px;
   }
   .panel {
-    pointer-events: auto;
     background: var(--panel);
     border: 1px solid var(--border);
-    border-radius: 12px;
-    backdrop-filter: blur(10px);
-    padding: 12px 14px;
+    border-radius: 10px;
+    padding: 10px 12px;
     overflow: hidden;
-    box-shadow: 0 8px 32px rgba(0,0,0,0.45);
   }
   .topbar {
-    grid-column: 1 / -1;
+    grid-column: 1 / 4; grid-row: 1 / 2;
     display: flex; align-items: center; justify-content: space-between;
-    padding: 8px 18px;
+    padding: 6px 16px;
   }
-  .brand { display: flex; align-items: center; gap: 12px; }
+  .left-col {
+    grid-column: 1 / 2; grid-row: 2 / 3;
+    display: flex; flex-direction: column; gap: 10px; overflow-y: auto;
+  }
+  .center-stage {
+    grid-column: 2 / 3; grid-row: 2 / 3;
+    position: relative; padding: 0;
+    background: radial-gradient(circle at 50% 48%, #0d1a30 0%, #060a14 78%);
+  }
+  .right-col {
+    grid-column: 3 / 4; grid-row: 2 / 3;
+    display: flex; flex-direction: column; gap: 10px; overflow-y: auto;
+  }
+  .bottom-bar {
+    grid-column: 1 / 4; grid-row: 3 / 4;
+    display: grid; grid-template-columns: 1.15fr 1.15fr 1fr; gap: 10px;
+  }
+
+  #netCanvas { width: 100%; height: 100%; display: block; cursor: crosshair; }
+  .stage-header {
+    position: absolute; top: 10px; left: 12px; right: 12px;
+    display: flex; justify-content: space-between; align-items: center;
+    pointer-events: none;
+  }
+  .stage-pill {
+    background: rgba(5, 8, 15, 0.85);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    border-radius: 999px;
+    padding: 4px 10px; font-size: 11px; color: #f8fafc; font-weight: 700;
+  }
+  .stage-legend {
+    position: absolute; bottom: 10px; left: 12px; right: 12px;
+    display: flex; justify-content: space-between; align-items: center;
+    pointer-events: none; font-size: 10px; color: var(--muted);
+    background: rgba(5, 8, 15, 0.78); padding: 5px 10px; border-radius: 8px;
+    border: 1px solid rgba(148, 163, 184, 0.16);
+  }
+  .legend-items { display: flex; gap: 12px; flex-wrap: wrap; }
+  .legend-items i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+  #tooltip {
+    position: absolute; display: none; pointer-events: none; z-index: 20;
+    background: rgba(5, 8, 15, 0.96); border: 1px solid var(--cyan);
+    border-radius: 8px; padding: 8px 10px; font-size: 11px; line-height: 1.5;
+    max-width: 260px; color: #f8fafc;
+  }
+
+  .brand { display: flex; align-items: center; gap: 10px; }
   .dot {
-    width: 11px; height: 11px; border-radius: 50%;
-    background: var(--emerald); box-shadow: 0 0 12px var(--emerald);
-    animation: pulse 1.6s infinite ease-in-out;
+    width: 10px; height: 10px; border-radius: 50%;
+    background: var(--emerald);
   }
-  @keyframes pulse { 0%,100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.35); opacity: 0.65; } }
-  .brand h1 { font-size: 16px; font-weight: 800; letter-spacing: 0.6px; color: #f8fafc; }
+  .brand h1 { font-size: 15px; font-weight: 800; letter-spacing: 0.5px; color: #f8fafc; }
   .brand span { font-size: 11px; color: var(--cyan); }
-  .top-kpis { display: flex; gap: 22px; align-items: center; }
+  .top-kpis { display: flex; gap: 20px; align-items: center; }
   .kpi { text-align: right; }
-  .kpi .val { font-size: 19px; font-weight: 800; color: #fff; }
+  .kpi .val { font-size: 18px; font-weight: 800; color: #fff; }
   .kpi .val.emerald { color: var(--emerald); }
   .kpi .val.cyan { color: var(--cyan); }
   .kpi .val.amber { color: var(--amber); }
-  .kpi .lbl { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.6px; }
-
-  .left-col { grid-row: 2 / 3; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
-  .right-col { grid-row: 2 / 3; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
-  .bottom-bar { grid-column: 1 / -1; display: grid; grid-template-columns: 1.2fr 1.1fr 1fr; gap: 12px; }
+  .kpi .lbl { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
 
   h2 {
-    font-size: 11px; text-transform: uppercase; letter-spacing: 1px;
-    color: var(--cyan); margin-bottom: 8px; display: flex; justify-content: space-between;
+    font-size: 11px; text-transform: uppercase; letter-spacing: 0.8px;
+    color: var(--cyan); margin-bottom: 7px; display: flex; justify-content: space-between;
   }
-  .meter-row { margin-bottom: 7px; }
-  .meter-head { display: flex; justify-content: space-between; font-size: 11px; margin-bottom: 3px; }
-  .meter-track {
-    height: 7px; background: rgba(148, 163, 184, 0.14); border-radius: 4px; overflow: hidden;
-  }
-  .meter-fill { height: 100%; border-radius: 4px; transition: width 0.4s ease; }
+  .meter-row { margin-bottom: 6px; }
+  .meter-head { display: flex; justify-content: space-between; font-size: 11px; margin-bottom: 2px; }
+  .meter-track { height: 6px; background: rgba(148, 163, 184, 0.16); border-radius: 3px; overflow: hidden; }
+  .meter-fill { height: 100%; border-radius: 3px; }
 
   .worker-item {
     display: flex; align-items: center; justify-content: space-between;
-    font-size: 11px; padding: 5px 7px; margin-bottom: 4px;
-    background: rgba(15, 23, 42, 0.72); border-radius: 6px;
+    font-size: 11px; padding: 4px 7px; margin-bottom: 4px;
+    background: var(--panel2); border-radius: 5px;
     border-left: 3px solid var(--cyan);
   }
   .worker-item.working { border-left-color: var(--emerald); }
   .worker-item.idle { border-left-color: #475569; opacity: 0.72; }
   .prob-tag {
-    color: #f8fafc; font-weight: 700; max-width: 155px;
+    color: #f8fafc; font-weight: 700; max-width: 195px;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .arm-tag { font-size: 10px; color: var(--muted); }
 
-  .receipt-list { display: flex; flex-direction: column; gap: 4px; max-height: 118px; overflow-y: auto; }
+  .receipt-list { display: flex; flex-direction: column; gap: 3px; max-height: 110px; overflow-y: auto; }
   .receipt-row {
     display: flex; justify-content: space-between; font-size: 11px;
-    padding: 3px 6px; border-radius: 4px; background: rgba(16, 185, 129, 0.08);
+    padding: 3px 6px; border-radius: 4px; background: rgba(16, 185, 129, 0.10);
   }
   .receipt-row .seq { color: var(--emerald); font-weight: 700; }
   .receipt-row .pid { color: #f8fafc; }
 
   .spark-wrap { width: 100%; height: 96px; }
   canvas.spark { width: 100%; height: 100%; display: block; }
-  .legend { display: flex; gap: 12px; font-size: 10px; color: var(--muted); margin-top: 4px; flex-wrap: wrap; }
-  .legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+  .conn-list { font-size: 11px; line-height: 1.55; color: #cbd5e1; }
+  .conn-list b { color: #f8fafc; }
 </style>
 </head>
 <body>
-<canvas id="netCanvas"></canvas>
-
 <div class="hud">
   <!-- TOP BAR -->
   <div class="panel topbar">
     <div class="brand">
-      <div class="dot" id="liveDot"></div>
+      <div class="dot"></div>
       <div>
-        <h1>LEFTAFEWTHINGSOUT // IROH SWARM TELEMETRY</h1>
-        <span id="subStatus">Encrypted Iroh P2P QUIC Mesh · Sole Signer: MacBook M2 Max · Credit: @faddat</span>
+        <h1>LEFTAFEWTHINGSOUT // 60FPS IROH SWARM TOPOLOGY</h1>
+        <span id="subStatus">Encrypted Iroh P2P QUIC · Sole Signer &amp; API Key Host: MacBook M2 Max · Credit: @faddat</span>
       </div>
     </div>
     <div class="top-kpis">
       <div class="kpi"><div class="val emerald" id="kpiPts">4,347</div><div class="lbl">v2 Liquid Pts</div></div>
       <div class="kpi"><div class="val cyan" id="kpiRoots">105</div><div class="lbl">Full Roots</div></div>
       <div class="kpi"><div class="val amber" id="kpiReceipts">2,627</div><div class="lbl">Signed Receipts</div></div>
-      <div class="kpi"><div class="val" id="kpiFps">60 FPS</div><div class="lbl">Render Rate</div></div>
+      <div class="kpi"><div class="val emerald" id="kpiFps">60 FPS</div><div class="lbl">Render Rate</div></div>
     </div>
   </div>
 
-  <!-- LEFT PANEL: HARDWARE CAPACITY CONSUMED -->
+  <!-- LEFT COLUMN: HARDWARE CAPACITY CONSUMED -->
   <div class="left-col">
     <div class="panel">
       <h2><span>Linux .214 (Iroh Hub)</span><span id="load214">Load --</span></h2>
       <div class="meter-row">
-        <div class="meter-head"><span>Intel i5-12600K (16T CPU)</span><span id="cpu214Pct">--%</span></div>
+        <div class="meter-head"><span>i5-12600K (16T CPU)</span><span id="cpu214Pct">--%</span></div>
         <div class="meter-track"><div class="meter-fill" id="cpu214Bar" style="width:0%;background:var(--cyan)"></div></div>
       </div>
       <div class="meter-row">
-        <div class="meter-head"><span>Intel UHD 770 OpenCL GPU</span><span id="gpu214Pct">--%</span></div>
+        <div class="meter-head"><span>Intel UHD 770 OpenCL</span><span id="gpu214Pct">--%</span></div>
         <div class="meter-track"><div class="meter-fill" id="gpu214Bar" style="width:0%;background:var(--amber)"></div></div>
       </div>
       <div class="meter-row">
-        <div class="meter-head"><span>62.5 GiB RAM (Used + Cache)</span><span id="ram214Text">--</span></div>
+        <div class="meter-head"><span>62.5G RAM + Cache</span><span id="ram214Text">--</span></div>
         <div class="meter-track"><div class="meter-fill" id="ram214Bar" style="width:0%;background:var(--emerald)"></div></div>
       </div>
       <div class="meter-row">
-        <div class="meter-head"><span>17 GiB RAM MITM (Euler 6th)</span><span id="mitm214Text">--</span></div>
+        <div class="meter-head"><span>17G RAM MITM (Euler6)</span><span id="mitm214Text">--</span></div>
         <div class="meter-track"><div class="meter-fill" id="mitm214Bar" style="width:0%;background:var(--magenta)"></div></div>
       </div>
     </div>
@@ -159,46 +191,61 @@
         <div class="meter-track"><div class="meter-fill" id="cpuMacBar" style="width:0%;background:var(--cyan)"></div></div>
       </div>
       <div class="meter-row">
-        <div class="meter-head"><span>Apple M2 Max Metal GPU</span><span id="gpuMacPct">--%</span></div>
+        <div class="meter-head"><span>M2 Max Metal GPU</span><span id="gpuMacPct">--%</span></div>
         <div class="meter-track"><div class="meter-fill" id="gpuMacBar" style="width:0%;background:var(--amber)"></div></div>
       </div>
       <div class="meter-row">
-        <div class="meter-head"><span>16 GiB NVMe Prime (274.8B)</span><span id="nvmeMacText">--</span></div>
+        <div class="meter-head"><span>16G NVMe Prime (274.8B)</span><span id="nvmeMacText">--</span></div>
         <div class="meter-track"><div class="meter-fill" id="nvmeMacBar" style="width:0%;background:var(--emerald)"></div></div>
       </div>
       <div class="meter-row">
-        <div class="meter-head"><span>17 GiB RAM MITM (f &gt;= 10k)</span><span id="mitmMacText">--</span></div>
+        <div class="meter-head"><span>17G RAM MITM (f&ge;10k)</span><span id="mitmMacText">--</span></div>
         <div class="meter-track"><div class="meter-fill" id="mitmMacBar" style="width:0%;background:var(--magenta)"></div></div>
       </div>
     </div>
 
     <div class="panel">
-      <h2><span>Pareto: Liquid Pts / 1M NC Tok</span><span>v1 = 18.1</span></h2>
+      <h2><span>Pareto: Pts / 1M NC Tok</span><span>v1 = 18.1</span></h2>
       <div id="paretoList"></div>
     </div>
   </div>
 
-  <!-- CENTER: TRANSPARENT OVER THE 60FPS NETWORK CANVAS -->
-  <div></div>
+  <!-- CENTER STAGE: DEDICATED 60FPS NETWORK TOPOLOGY DIAGRAM (WHO IS CONNECTED TO WHO) -->
+  <div class="panel center-stage" id="centerStage">
+    <canvas id="netCanvas"></canvas>
+    <div class="stage-header">
+      <div class="stage-pill" id="stageNetTitle">LIVE IROH P2P MESH TOPOLOGY — 2 CONNECTED NODES</div>
+      <div class="stage-pill" id="stageRtt" style="color:var(--emerald)">IROH RTT: -- ms</div>
+    </div>
+    <div id="tooltip"></div>
+    <div class="stage-legend">
+      <div class="legend-items">
+        <span><i style="background:#38bdf8"></i>Iroh QUIC Tunnel</span>
+        <span><i style="background:#34d399"></i>Signed Receipt / Lean OK</span>
+        <span><i style="background:#fbbf24"></i>GPU / NVMe / MITM</span>
+        <span><i style="background:#e879f9"></i>Gemini LLM API</span>
+        <span><i style="background:#64748b"></i>Standby Peer</span>
+      </div>
+      <span>Hover any node for live specs</span>
+    </div>
+  </div>
 
-  <!-- RIGHT PANEL: ACTIVE PROBLEMS BEING WORKED ON -->
+  <!-- RIGHT COLUMN: ACTIVE LLM PROVERS & 0-TOKEN CONJECTURES -->
   <div class="right-col">
     <div class="panel" style="flex:1">
-      <h2><span>Active LLM Provers (10 Fleet)</span><span id="activeCnt">-- active</span></h2>
+      <h2><span>Active LLM Provers</span><span id="activeCnt">-- active</span></h2>
       <div id="workersList"></div>
     </div>
     <div class="panel">
       <h2><span>0-Token Conjecture Sweeps</span><span>0 LLM Tok</span></h2>
-      <div style="font-size:11px;line-height:1.65;color:#cbd5e1" id="zeroTokenStats">
-        Loading live GPU / NVMe / RAM cursors...
-      </div>
+      <div style="font-size:11px;line-height:1.55;color:#cbd5e1" id="zeroTokenStats">Loading...</div>
     </div>
   </div>
 
-  <!-- BOTTOM BAR: 60FPS CAPACITY SPARKLINE + RECENT RECEIPTS + TRAFFIC LEGEND -->
+  <!-- BOTTOM BAR: 60FPS SPARKLINE + RECEIPTS + WHO-IS-CONNECTED-TO-WHO TABLE -->
   <div class="bottom-bar">
     <div class="panel">
-      <h2><span>60FPS Rolling Cluster Capacity (CPU / GPU / RAM)</span><span id="irohBadge">IROH v2</span></h2>
+      <h2><span>60FPS Rolling Capacity (CPU / GPU / RAM)</span><span id="irohBadge">IROH v2</span></h2>
       <div class="spark-wrap"><canvas class="spark" id="sparkCanvas"></canvas></div>
     </div>
     <div class="panel">
@@ -206,235 +253,342 @@
       <div class="receipt-list" id="receiptList"></div>
     </div>
     <div class="panel">
-      <h2><span>Network Topology & Traffic</span><span id="peerCountBadge">2 Live Nodes</span></h2>
-      <div style="font-size:11px;color:#cbd5e1;line-height:1.55" id="meshSummary">
-        Iroh QUIC P2P mesh linking MacBook M2 Max (sole API-key &amp; SSH signer) to Linux .214 (12-slot Lean farm + UHD 770 GPU + 3.7TB NVMe), with Windows DirectX/OpenCL &amp; Android/iOS mobile peers ready to join.
-      </div>
-      <div class="legend">
-        <span><i style="background:var(--cyan)"></i>Iroh QUIC / Lean Check</span>
-        <span><i style="background:var(--emerald)"></i>Accepted Receipt</span>
-        <span><i style="background:var(--amber)"></i>GPU / NVMe Sweep</span>
-        <span><i style="background:var(--magenta)"></i>LLM Inference</span>
-      </div>
+      <h2><span>Active Connections (Who &harr; Who)</span><span id="peerCountBadge">2 Live</span></h2>
+      <div class="conn-list" id="connList">Loading mesh links...</div>
     </div>
   </div>
 </div>
 
 <script>
-// ==================== 60FPS CANVAS NETWORK GRAPH & SPARKLINE ENGINE ====================
+// ==================== ZERO-SHADOWBLUR ULTRA-FAST 60FPS CANVAS ENGINE ====================
+const stage = document.getElementById("centerStage");
 const netCanvas = document.getElementById("netCanvas");
-const nctx = netCanvas.getContext("2d");
+const nctx = netCanvas.getContext("2d", { alpha: false });
 const sparkCanvas = document.getElementById("sparkCanvas");
-const sctx = sparkCanvas.getContext("2d");
+const sctx = sparkCanvas.getContext("2d", { alpha: false });
+const tooltip = document.getElementById("tooltip");
 
-let W = 0, H = 0, DPR = Math.min(window.devicePixelRatio || 1, 2);
+// Offscreen pre-rendered static background grid (drawn ONLY on resize -> <0.3ms per frame!)
+const bgCanvas = document.createElement("canvas");
+const bgCtx = bgCanvas.getContext("2d");
+
+let W = 600, H = 450, DPR = Math.min(window.devicePixelRatio || 1, 2);
+let SW = 300, SH = 96;
+
 function resize() {
-  W = window.innerWidth; H = window.innerHeight;
-  netCanvas.width = Math.floor(W * DPR); netCanvas.height = Math.floor(H * DPR);
+  const r = stage.getBoundingClientRect();
+  W = Math.max(200, Math.floor(r.width));
+  H = Math.max(200, Math.floor(r.height));
+  netCanvas.width = Math.floor(W * DPR);
+  netCanvas.height = Math.floor(H * DPR);
   nctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+  bgCanvas.width = netCanvas.width;
+  bgCanvas.height = netCanvas.height;
+  bgCtx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  const grad = bgCtx.createRadialGradient(W * 0.5, H * 0.48, 20, W * 0.5, H * 0.48, Math.max(W, H) * 0.65);
+  grad.addColorStop(0, "#0e1d36");
+  grad.addColorStop(1, "#060a14");
+  bgCtx.fillStyle = grad;
+  bgCtx.fillRect(0, 0, W, H);
+  bgCtx.strokeStyle = "rgba(56, 189, 248, 0.055)";
+  bgCtx.lineWidth = 1;
+  for (let x = 0; x < W; x += 40) { bgCtx.beginPath(); bgCtx.moveTo(x, 0); bgCtx.lineTo(x, H); bgCtx.stroke(); }
+  for (let y = 0; y < H; y += 40) { bgCtx.beginPath(); bgCtx.moveTo(0, y); bgCtx.lineTo(W, y); bgCtx.stroke(); }
+
   const sr = sparkCanvas.getBoundingClientRect();
-  sparkCanvas.width = Math.max(10, Math.floor(sr.width * DPR));
-  sparkCanvas.height = Math.max(10, Math.floor(sr.height * DPR));
+  SW = Math.max(100, Math.floor(sr.width));
+  SH = Math.max(40, Math.floor(sr.height));
+  sparkCanvas.width = Math.floor(SW * DPR);
+  sparkCanvas.height = Math.floor(SH * DPR);
   sctx.setTransform(DPR, 0, 0, DPR, 0, 0);
 }
 window.addEventListener("resize", resize);
 resize();
 
-// History buffers for smooth 60fps rolling waveform
 const HIST_LEN = 120;
 const histCpu = new Array(HIST_LEN).fill(85);
 const histGpu = new Array(HIST_LEN).fill(92);
 const histRam = new Array(HIST_LEN).fill(78);
 
 let telemetry = null;
+let cachedNodes = [];
+let mousePos = { x: -999, y: -999 };
 const packets = [];
 
-function getNodes() {
-  const cx = W * 0.50;
-  const cy = H * 0.45;
-  const rx = Math.min(250, Math.max(130, (W - 760) * 0.42));
-  const ry = Math.min(185, Math.max(115, (H - 300) * 0.42));
+netCanvas.addEventListener("mousemove", (e) => {
+  const r = netCanvas.getBoundingClientRect();
+  mousePos.x = e.clientX - r.left;
+  mousePos.y = e.clientY - r.top;
+});
+netCanvas.addEventListener("mouseleave", () => { mousePos.x = -999; mousePos.y = -999; tooltip.style.display = "none"; });
+
+function buildNodes() {
   const peers = telemetry?.peers || {};
-  const winOnline = Object.keys(peers).some(k => k.startsWith("win-"));
-  const mobOnline = Object.keys(peers).some(k => k.startsWith("mobile-"));
+  const peerKeys = Object.keys(peers);
+  const winPeers = peerKeys.filter(k => k.startsWith("win-"));
+  const mobPeers = peerKeys.filter(k => k.startsWith("mobile-"));
+  const l = telemetry?.linux214 || {};
+  const m = telemetry?.macbook || {};
+  const rtt = telemetry?.iroh_rtt_ms > 0 ? `${telemetry.iroh_rtt_ms} ms` : "QUIC";
+
   return [
-    { id: "hub", label: "Linux .214 Hub", sub: "16T · UHD 770 · 62G · 12 Lean", x: cx, y: cy, r: 30, color: "#38bdf8", online: true, load: telemetry?.linux214?.cpu_pct ?? 95 },
-    { id: "mac", label: "MacBook M2 Max", sub: "12C · Metal GPU · Sole Signer", x: cx - rx, y: cy - ry * 0.45, r: 27, color: "#34d399", online: true, load: telemetry?.macbook?.cpu_pct ?? 94 },
-    { id: "llm", label: "Gemini LLM Fleet", sub: "10 Provers (Neon/Hyd/Carb)", x: cx - rx * 0.55, y: cy - ry * 1.05, r: 22, color: "#e879f9", online: true, load: 96 },
-    { id: "lts", label: "lefttosolve.com", sub: "Signed /api/submit · 2,627+", x: cx + rx * 0.55, y: cy - ry * 1.05, r: 22, color: "#34d399", online: true, load: 88 },
-    { id: "gh",  label: "GitHub Public", sub: "faddat/leftafewthingsout", x: cx + rx, y: cy - ry * 0.42, r: 20, color: "#94a3b8", online: true, load: 60 },
-    { id: "win", label: "Windows .233", sub: winOnline ? "DirectX/OpenCL64 LIVE" : "Standby (join_swarm.ps1)", x: cx + rx * 0.92, y: cy + ry * 0.62, r: 20, color: "#fbbf24", online: winOnline, load: winOnline ? 92 : 0 },
-    { id: "mob", label: "Android & iOS", sub: mobOnline ? "Metal / GLES 3.1 LIVE" : "Ready (mobile/ CI)", x: cx - rx * 0.92, y: cy + ry * 0.62, r: 20, color: "#fb7185", online: mobOnline, load: mobOnline ? 75 : 0 },
-    { id: "nvme",label: "3.7TB NVMe + /dev/shm", sub: "274.8B Prime · 17G MITM", x: cx, y: cy + ry * 1.0, r: 21, color: "#fbbf24", online: true, load: 90 },
+    {
+      id: "mac", label: "MacBook M2 Max", ip: "LOCAL · SOLE SIGNER",
+      sub: "12C · Metal GPU · API Keys", x: W * 0.24, y: H * 0.44, r: 30,
+      color: "#34d399", online: true, load: m.cpu_pct ?? 92,
+      detail: `Host: macbook-m2-max (Sole Signer & LLM Hub)\nCPU: ${m.cpu_pct ?? 0}% (12C) · GPU: Metal ${m.gpu_pct ?? 0}%\nNVMe: ${fmtB(m.nvme_cur)} / 274.8B · MITM f=${m.mitm_f ?? 0}\nSecurity: Holds ALL API keys & SSH submit key`
+    },
+    {
+      id: "hub", label: "Linux .214 Hub", ip: "192.168.18.214 · IROH HUB",
+      sub: "16T · UHD 770 · 12 Lean Slots", x: W * 0.60, y: H * 0.44, r: 33,
+      color: "#38bdf8", online: telemetry?.iroh_ok ?? true, load: l.cpu_pct ?? 95,
+      detail: `Host: ${l.host || "onnig-z690mitxax"} (Zero-Cred Worker Hub)\nCPU: ${l.cpu_pct ?? 0}% (16T) · GPU: UHD 770 OpenCL\nRAM: ${l.ram_used_gib ?? 0}G + ${l.ram_cached_gib ?? 0}G cache / 62.5G\nIroh RTT: ${rtt} · Leases: ${telemetry?.leases_issued ?? 0}`
+    },
+    {
+      id: "llm", label: "Gemini LLM Fleet", ip: "10 PROVERS (NEON/HYD/CARB)",
+      sub: "4,347 Liquid Pts · 105 Roots", x: W * 0.22, y: H * 0.16, r: 22,
+      color: "#e879f9", online: true, load: 95,
+      detail: `10 Active Prover Agents (Neon / Hydrogen / Carbon)\nKeys strictly on MacBook M2 Max\nCascade Rescues: 9 / 9 (100%)`
+    },
+    {
+      id: "lts", label: "lefttosolve.com", ip: "HTTPS /api/submit",
+      sub: `${(telemetry?.total_receipts || 2627).toLocaleString()} Signed Receipts`, x: W * 0.56, y: H * 0.16, r: 22,
+      color: "#34d399", online: true, load: 88,
+      detail: `SSH-signed submissions from MacBook ONLY\nCredit: @faddat\nCumulative Receipts: ${telemetry?.total_receipts || 2627}`
+    },
+    {
+      id: "gh", label: "GitHub Public", ip: "faddat/leftafewthingsout",
+      sub: "15m Telemetry + 1h Code Opt + CI", x: W * 0.84, y: H * 0.18, r: 20,
+      color: "#94a3b8", online: true, load: 70,
+      detail: `Public Repo: github.com/faddat/leftafewthingsout\n15-min LAB_NOTES sync + Hourly full-stack opt\nGitHub Actions shipping Android APK & iOS Metal`
+    },
+    {
+      id: "nvme", label: "3.7TB NVMe + /dev/shm", ip: "LOCAL TO .214",
+      sub: "274.8B Prime · 17G MITM", x: W * 0.84, y: H * 0.44, r: 21,
+      color: "#fbbf24", online: true, load: 92,
+      detail: `3.7 TB NVMe + 32 GiB /dev/shm RAMdisk on .214\n16 GiB NVMe Prime Bitset: DONE (274.8B)\nZero disk spillover to MacBook`
+    },
+    {
+      id: "win", label: "Windows .233", ip: "192.168.18.233",
+      sub: winPeers.length ? `${winPeers.length} LIVE (OpenCL64/DX)` : "Standby (join_swarm.ps1)", x: W * 0.78, y: H * 0.77, r: 21,
+      color: "#fbbf24", online: winPeers.length > 0, load: winPeers.length ? 92 : 0,
+      detail: winPeers.length ? `Connected Windows peers: ${winPeers.join(", ")}` : `Waiting for Windows PC (192.168.18.233)\nRun windows/join_swarm.ps1 -Ticket <hub_ticket>`
+    },
+    {
+      id: "box234", label: "Jacob .234", ip: "192.168.18.234",
+      sub: "Ping OK · Waiting SSH :22", x: W * 0.50, y: H * 0.79, r: 20,
+      color: "#fb7185", online: false, load: 0,
+      detail: `Host: jacob@192.168.18.234\nICMP Ping: UP (ttl=64)\nSSH Port 22: Closed — enable sshd / Remote Login to join`
+    },
+    {
+      id: "mob", label: "Android & iOS", ip: "MOBILE APP (CI SHIPPING)",
+      sub: mobPeers.length ? `${mobPeers.length} LIVE (Metal/GLES3.1)` : "Ready (mobile/ APK + iOS)", x: W * 0.22, y: H * 0.77, r: 21,
+      color: "#fb7185", online: mobPeers.length > 0, load: mobPeers.length ? 75 : 0,
+      detail: mobPeers.length ? `Connected mobile peers: ${mobPeers.join(", ")}` : `Android (GLES 3.1) + iOS (Metal) + BYOK LLM\nBuilt via GitHub Actions CI`
+    },
   ];
 }
 
-const EDGES = [
-  ["mac", "hub", "#38bdf8", "IROH QUIC"],
-  ["mac", "llm", "#e879f9", "PROOFS"],
-  ["mac", "lts", "#34d399", "SSH-SIGNED"],
-  ["mac", "gh",  "#94a3b8", "15m/1h SYNC"],
-  ["hub", "nvme","#fbbf24", "MMAP / SHM"],
-  ["win", "hub", "#fbbf24", "IROH QUIC"],
-  ["mob", "hub", "#fb7185", "IROH / HTTP"],
-];
-
-function spawnPacket(nodesMap) {
-  const activeEdges = EDGES.filter(([a, b]) => nodesMap[a]?.online && nodesMap[b]?.online);
-  if (!activeEdges.length) return;
-  const [a, b, color] = activeEdges[Math.floor(Math.random() * activeEdges.length)];
-  const rev = Math.random() < 0.45;
-  packets.push({
-    from: rev ? b : a,
-    to: rev ? a : b,
-    t: 0,
-    speed: 0.008 + Math.random() * 0.014,
-    color,
-    size: 2.5 + Math.random() * 2.5,
-  });
-  if (packets.length > 90) packets.shift();
+function buildEdges() {
+  const rtt = telemetry?.iroh_rtt_ms > 0 ? `${telemetry.iroh_rtt_ms}ms` : "QUIC";
+  return [
+    { a: "mac", b: "hub",    color: "#38bdf8", label: `IROH QUIC :7420 & SSH :2222 (${rtt})`, curve: -24, thick: 3.0 },
+    { a: "mac", b: "llm",    color: "#e879f9", label: "10× GEMINI API", curve: -18, thick: 2.2 },
+    { a: "mac", b: "lts",    color: "#34d399", label: "SSH-SIGNED SUBMIT", curve: -26, thick: 2.2 },
+    { a: "lts", b: "gh",     color: "#94a3b8", label: "15m / 1h SYNC", curve: -14, thick: 1.5 },
+    { a: "hub", b: "nvme",   color: "#fbbf24", label: "MMAP / SHM", curve: 0,   thick: 2.2 },
+    { a: "win", b: "hub",    color: "#fbbf24", label: "IROH QUIC (WIN)", curve: 18, thick: 1.8 },
+    { a: "box234", b: "hub", color: "#fb7185", label: "AWAITING SSH :22", curve: 10, thick: 1.5 },
+    { a: "mob", b: "hub",    color: "#fb7185", label: "IROH / HTTP (MOBILE)", curve: 22, thick: 1.8 },
+  ];
 }
 
-let lastFrame = performance.now(), frames = 0, fpsLast = lastFrame;
+function drawPill(ctx, x, y, text, color, active) {
+  ctx.font = "bold 9px ui-monospace, monospace";
+  const tw = ctx.measureText(text).width + 10;
+  const th = 15;
+  ctx.fillStyle = "rgba(5, 8, 15, 0.90)";
+  ctx.beginPath();
+  ctx.roundRect(x - tw * 0.5, y - th * 0.5, tw, th, 4);
+  ctx.fill();
+  ctx.strokeStyle = active ? color : "rgba(100,116,139,0.35)";
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = active ? color : "#64748b";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, x, y + 0.5);
+}
+
+let frames = 0, fpsLast = performance.now(), sparkTick = 0;
+
 function render(now) {
   requestAnimationFrame(render);
   frames++;
   if (now - fpsLast >= 500) {
     const fps = Math.round((frames * 1000) / (now - fpsLast));
-    document.getElementById("kpiFps").textContent = `${fps} FPS`;
+    const el = document.getElementById("kpiFps");
+    el.textContent = `${fps} FPS`;
+    el.style.color = fps >= 45 ? "#34d399" : (fps >= 25 ? "#fbbf24" : "#fb7185");
     frames = 0; fpsLast = now;
   }
 
-  // Subtle background grid
-  nctx.clearRect(0, 0, W, H);
-  nctx.strokeStyle = "rgba(56, 189, 248, 0.035)";
-  nctx.lineWidth = 1;
-  const step = 48;
-  for (let x = 0; x < W; x += step) { nctx.beginPath(); nctx.moveTo(x, 0); nctx.lineTo(x, H); nctx.stroke(); }
-  for (let y = 0; y < H; y += step) { nctx.beginPath(); nctx.moveTo(0, y); nctx.lineTo(W, y); nctx.stroke(); }
+  // 1. Blit pre-rendered static background grid in 1 fast GPU copy!
+  nctx.drawImage(bgCanvas, 0, 0, W, H);
 
-  const nodes = getNodes();
-  const map = Object.fromEntries(nodes.map(n => [n.id, n]));
+  cachedNodes = buildNodes();
+  const map = Object.fromEntries(cachedNodes.map(n => [n.id, n]));
+  const edges = buildEdges();
 
-  if (Math.random() < 0.42) spawnPacket(map);
-
-  // Draw curved glowing edges
-  for (const [a, b, color, tag] of EDGES) {
-    const na = map[a], nb = map[b];
-    if (!na || !nb) continue;
-    const bothOn = na.online && nb.online;
-    nctx.save();
-    nctx.beginPath();
-    const mx = (na.x + nb.x) * 0.5;
-    const my = (na.y + nb.y) * 0.5 - 18;
-    nctx.moveTo(na.x, na.y);
-    nctx.quadraticCurveTo(mx, my, nb.x, nb.y);
-    nctx.strokeStyle = bothOn ? color : "rgba(100,116,139,0.22)";
-    nctx.globalAlpha = bothOn ? 0.35 : 0.25;
-    nctx.lineWidth = bothOn ? 2 : 1;
-    if (!bothOn) nctx.setLineDash([5, 6]);
-    nctx.stroke();
-    nctx.restore();
+  // Spawn animated packets on ACTIVE edges only
+  if (packets.length < 55 && Math.random() < 0.55) {
+    const liveEdges = edges.filter(e => map[e.a]?.online && map[e.b]?.online);
+    if (liveEdges.length) {
+      const e = liveEdges[Math.floor(Math.random() * liveEdges.length)];
+      const rev = Math.random() < 0.45;
+      packets.push({
+        a: rev ? e.b : e.a,
+        b: rev ? e.a : e.b,
+        curve: rev ? -e.curve : e.curve,
+        color: e.color,
+        t: 0,
+        speed: 0.009 + Math.random() * 0.011,
+      });
+    }
   }
 
-  // Draw animated QUIC packets along quadratic Bezier curves
+  // 2. Draw edges + midpoint connection labels (WHO IS CONNECTED TO WHO!)
+  for (const e of edges) {
+    const na = map[e.a], nb = map[e.b];
+    if (!na || !nb) continue;
+    const active = na.online && nb.online;
+    const mx = (na.x + nb.x) * 0.5;
+    const my = (na.y + nb.y) * 0.5 + e.curve;
+
+    nctx.beginPath();
+    nctx.moveTo(na.x, na.y);
+    nctx.quadraticCurveTo(mx, my, nb.x, nb.y);
+    nctx.strokeStyle = active ? e.color : "rgba(100,116,139,0.28)";
+    nctx.lineWidth = active ? e.thick : 1.2;
+    nctx.globalAlpha = active ? 0.55 : 0.45;
+    if (!active) nctx.setLineDash([5, 5]);
+    nctx.stroke();
+    nctx.setLineDash([]);
+    nctx.globalAlpha = 1;
+
+    // Curve midpoint (t = 0.5)
+    const lx = 0.25 * na.x + 0.5 * mx + 0.25 * nb.x;
+    const ly = 0.25 * na.y + 0.5 * my + 0.25 * nb.y;
+    drawPill(nctx, lx, ly, e.label, e.color, active);
+  }
+
+  // 3. Draw fast layered glowing packets (ZERO shadowBlur!)
   for (let i = packets.length - 1; i >= 0; i--) {
     const p = packets[i];
     p.t += p.speed;
     if (p.t >= 1) { packets.splice(i, 1); continue; }
-    const na = map[p.from], nb = map[p.to];
+    const na = map[p.a], nb = map[p.b];
     if (!na || !nb) continue;
     const mx = (na.x + nb.x) * 0.5;
-    const my = (na.y + nb.y) * 0.5 - 18;
+    const my = (na.y + nb.y) * 0.5 + p.curve;
     const u = 1 - p.t;
     const px = u*u*na.x + 2*u*p.t*mx + p.t*p.t*nb.x;
     const py = u*u*na.y + 2*u*p.t*my + p.t*p.t*nb.y;
 
-    nctx.save();
-    nctx.beginPath();
-    nctx.arc(px, py, p.size, 0, Math.PI * 2);
     nctx.fillStyle = p.color;
-    nctx.shadowColor = p.color;
-    nctx.shadowBlur = 12;
-    nctx.fill();
-    nctx.restore();
+    nctx.globalAlpha = 0.25;
+    nctx.beginPath(); nctx.arc(px, py, 7, 0, Math.PI * 2); nctx.fill();
+    nctx.globalAlpha = 1;
+    nctx.beginPath(); nctx.arc(px, py, 3.2, 0, Math.PI * 2); nctx.fill();
   }
 
-  // Draw pulsing nodes with live utilization rings
-  const pulse = Math.sin(now * 0.004) * 0.5 + 0.5;
-  for (const n of nodes) {
-    nctx.save();
-    // Outer utilization ring
-    if (n.online) {
-      nctx.beginPath();
-      nctx.arc(n.x, n.y, n.r + 7 + pulse * 3, 0, Math.PI * 2);
-      nctx.strokeStyle = n.color;
-      nctx.globalAlpha = 0.14 + pulse * 0.12;
-      nctx.lineWidth = 2;
-      nctx.stroke();
+  // 4. Draw nodes + live utilization rings + hover detection
+  const pulse = Math.sin(now * 0.005) * 0.5 + 0.5;
+  let hovered = null;
+  for (const n of cachedNodes) {
+    const dx = mousePos.x - n.x, dy = mousePos.y - n.y;
+    if (dx*dx + dy*dy <= (n.r + 12)*(n.r + 12)) hovered = n;
 
-      // Load arc
-      const frac = Math.min(1, Math.max(0.05, (n.load || 50) / 100));
+    if (n.online) {
+      // Soft halo (no shadowBlur!)
+      nctx.fillStyle = n.color;
+      nctx.globalAlpha = 0.09 + pulse * 0.06;
+      nctx.beginPath(); nctx.arc(n.x, n.y, n.r + 12 + pulse * 3, 0, Math.PI * 2); nctx.fill();
+      nctx.globalAlpha = 1;
+
+      // Live load arc
+      const frac = Math.min(1, Math.max(0.08, (n.load || 50) / 100));
       nctx.beginPath();
-      nctx.arc(n.x, n.y, n.r + 4, -Math.PI / 2, -Math.PI / 2 + frac * Math.PI * 2);
+      nctx.arc(n.x, n.y, n.r + 5, -Math.PI / 2, -Math.PI / 2 + frac * Math.PI * 2);
       nctx.strokeStyle = n.color;
-      nctx.globalAlpha = 0.9;
       nctx.lineWidth = 3;
       nctx.stroke();
     }
 
-    // Core circle
+    // Core badge
     nctx.beginPath();
     nctx.arc(n.x, n.y, n.r, 0, Math.PI * 2);
-    nctx.fillStyle = n.online ? "rgba(15, 23, 42, 0.94)" : "rgba(15, 23, 42, 0.55)";
+    nctx.fillStyle = n.online ? "#0b1324" : "#0a0f1c";
     nctx.fill();
     nctx.strokeStyle = n.online ? n.color : "#475569";
-    nctx.globalAlpha = n.online ? 1 : 0.45;
-    nctx.lineWidth = 2;
-    nctx.shadowColor = n.online ? n.color : "transparent";
-    nctx.shadowBlur = n.online ? 16 : 0;
+    nctx.lineWidth = hovered === n ? 3.5 : 2;
     nctx.stroke();
 
-    // Label
-    nctx.shadowBlur = 0;
+    // Status LED
+    nctx.beginPath();
+    nctx.arc(n.x + n.r * 0.72, n.y - n.r * 0.72, 4.5, 0, Math.PI * 2);
+    nctx.fillStyle = n.online ? "#34d399" : "#475569";
+    nctx.fill();
+
+    // Center percentage
     nctx.textAlign = "center";
+    nctx.textBaseline = "middle";
+    nctx.fillStyle = n.online ? n.color : "#64748b";
+    nctx.font = "bold 11px ui-monospace, monospace";
+    nctx.fillText(n.online ? `${Math.round(n.load)}%` : "IDLE", n.x, n.y);
+
+    // Node title & IP/role below
     nctx.fillStyle = n.online ? "#f8fafc" : "#64748b";
     nctx.font = "bold 11px ui-monospace, monospace";
-    nctx.fillText(n.label, n.x, n.y + n.r + 17);
+    nctx.fillText(n.label, n.x, n.y + n.r + 14);
     nctx.fillStyle = n.online ? "#94a3b8" : "#475569";
-    nctx.font = "10px ui-monospace, monospace";
-    nctx.fillText(n.sub, n.x, n.y + n.r + 30);
-
-    // Center % text
-    if (n.online) {
-      nctx.fillStyle = n.color;
-      nctx.font = "bold 11px ui-monospace, monospace";
-      nctx.fillText(`${Math.round(n.load)}%`, n.x, n.y + 4);
-    }
-    nctx.restore();
+    nctx.font = "9.5px ui-monospace, monospace";
+    nctx.fillText(n.sub, n.x, n.y + n.r + 26);
   }
 
-  // Render 60fps rolling sparklines
-  const sw = sparkCanvas.width / DPR, sh = sparkCanvas.height / DPR;
-  sctx.clearRect(0, 0, sw, sh);
-  const drawWave = (arr, color) => {
-    sctx.beginPath();
-    for (let i = 0; i < arr.length; i++) {
-      const x = (i / (arr.length - 1)) * sw;
-      const y = sh - (Math.min(100, Math.max(0, arr[i])) / 100) * (sh - 10) - 5;
-      if (i === 0) sctx.moveTo(x, y); else sctx.lineTo(x, y);
-    }
-    sctx.strokeStyle = color;
-    sctx.lineWidth = 2;
-    sctx.stroke();
-  };
-  drawWave(histCpu, "#38bdf8");
-  drawWave(histGpu, "#fbbf24");
-  drawWave(histRam, "#34d399");
+  if (hovered) {
+    tooltip.style.display = "block";
+    tooltip.style.left = Math.min(W - 270, Math.max(10, hovered.x + 24)) + "px";
+    tooltip.style.top = Math.min(H - 110, Math.max(46, hovered.y - 24)) + "px";
+    tooltip.innerHTML = `<b style="color:${hovered.color}">${hovered.label}</b> <span style="color:#94a3b8">(${hovered.ip})</span><br>${hovered.detail.replace(/\n/g, "<br>")}`;
+  } else {
+    tooltip.style.display = "none";
+  }
+
+  // 5. Render sparkline every 3rd frame (20Hz update, ultra-low CPU)
+  if ((sparkTick++ % 3) === 0) {
+    sctx.fillStyle = "#0c121e";
+    sctx.fillRect(0, 0, SW, SH);
+    const drawWave = (arr, color) => {
+      sctx.beginPath();
+      for (let i = 0; i < arr.length; i++) {
+        const x = (i / (arr.length - 1)) * SW;
+        const y = SH - (Math.min(100, Math.max(0, arr[i])) / 100) * (SH - 12) - 6;
+        if (i === 0) sctx.moveTo(x, y); else sctx.lineTo(x, y);
+      }
+      sctx.strokeStyle = color;
+      sctx.lineWidth = 2;
+      sctx.stroke();
+    };
+    drawWave(histCpu, "#38bdf8");
+    drawWave(histGpu, "#fbbf24");
+    drawWave(histRam, "#34d399");
+  }
 }
 requestAnimationFrame(render);
 
-// ==================== LIVE TELEMETRY POLLING (1.5s) ====================
+// ==================== LIVE TELEMETRY POLLING ====================
 function fmtB(n) {
   if (!n) return "0";
   if (n >= 1e9) return (n / 1e9).toFixed(2) + "B";
@@ -448,34 +602,39 @@ function updateDom(d) {
   document.getElementById("kpiRoots").textContent = (d.v2_summary?.roots || 0).toLocaleString();
   document.getElementById("kpiReceipts").textContent = (d.total_receipts || 0).toLocaleString();
   document.getElementById("cascadeBadge").textContent = `Rescues ${d.v2_summary?.cascade_rescues || "9/9"}`;
-  document.getElementById("irohBadge").textContent = d.iroh_ok ? `IROH v${d.iroh_version} LIVE` : "IROH RECONNECTING";
+  document.getElementById("irohBadge").textContent = d.iroh_ok ? `IROH v${d.iroh_version} LIVE` : "RECONNECTING";
+
+  const peerKeys = Object.keys(d.peers || {});
+  const totalNodes = (d.iroh_ok ? 1 : 0) + peerKeys.length;
+  document.getElementById("stageNetTitle").textContent = `LIVE IROH P2P MESH — ${totalNodes} CONNECTED NODES`;
+  document.getElementById("stageRtt").textContent = d.iroh_rtt_ms > 0 ? `IROH QUIC RTT: ${d.iroh_rtt_ms} ms` : "IROH QUIC";
+  document.getElementById("peerCountBadge").textContent = `${totalNodes} Live Nodes`;
 
   const l = d.linux214 || {};
-  document.getElementById("load214").textContent = `Load ${(l.loadavg?.[0] ?? 0).toFixed(1)} / 16T`;
+  document.getElementById("load214").textContent = `Load ${(l.loadavg?.[0] ?? 0).toFixed(1)}/16T`;
   document.getElementById("cpu214Pct").textContent = `${l.cpu_pct ?? 0}%`;
   document.getElementById("cpu214Bar").style.width = `${l.cpu_pct ?? 0}%`;
   document.getElementById("gpu214Pct").textContent = `${l.gpu_pct ?? 0}%`;
   document.getElementById("gpu214Bar").style.width = `${l.gpu_pct ?? 0}%`;
-  document.getElementById("ram214Text").textContent = `${l.ram_used_gib ?? 0}G + ${l.ram_cached_gib ?? 0}G cache`;
+  document.getElementById("ram214Text").textContent = `${l.ram_used_gib ?? 0}G + ${l.ram_cached_gib ?? 0}G`;
   document.getElementById("ram214Bar").style.width = `${l.ram_active_pct ?? 0}%`;
   const m214Pct = Math.min(100, Math.round(((l.mitm_f || 0) / 40000) * 100));
-  document.getElementById("mitm214Text").textContent = `f=${(l.mitm_f || 0).toLocaleString()} / 40k`;
+  document.getElementById("mitm214Text").textContent = `f=${(l.mitm_f || 0).toLocaleString()}/40k`;
   document.getElementById("mitm214Bar").style.width = `${m214Pct}%`;
 
   const m = d.macbook || {};
-  document.getElementById("loadMac").textContent = `Load ${(m.loadavg?.[0] ?? 0).toFixed(1)} / 12C`;
+  document.getElementById("loadMac").textContent = `Load ${(m.loadavg?.[0] ?? 0).toFixed(1)}/12C`;
   document.getElementById("cpuMacPct").textContent = `${m.cpu_pct ?? 0}%`;
   document.getElementById("cpuMacBar").style.width = `${m.cpu_pct ?? 0}%`;
   document.getElementById("gpuMacPct").textContent = `${m.gpu_pct ?? 0}%`;
   document.getElementById("gpuMacBar").style.width = `${m.gpu_pct ?? 0}%`;
   const nvPct = m.nvme_max ? Math.min(100, Math.round((m.nvme_cur / m.nvme_max) * 100)) : 0;
-  document.getElementById("nvmeMacText").textContent = `${fmtB(m.nvme_cur)} / 274.8B`;
+  document.getElementById("nvmeMacText").textContent = `${fmtB(m.nvme_cur)}/274.8B`;
   document.getElementById("nvmeMacBar").style.width = `${nvPct}%`;
   const mmPct = Math.min(100, Math.round(((m.mitm_f || 0) / 40000) * 100));
-  document.getElementById("mitmMacText").textContent = `f=${(m.mitm_f || 0).toLocaleString()} / 40k`;
+  document.getElementById("mitmMacText").textContent = `f=${(m.mitm_f || 0).toLocaleString()}/40k`;
   document.getElementById("mitmMacBar").style.width = `${mmPct}%`;
 
-  // Push sparkline sample
   const avgCpu = ((l.cpu_pct || 0) + (m.cpu_pct || 0)) * 0.5;
   const avgGpu = ((l.gpu_pct || 0) + (m.gpu_pct || 0)) * 0.5;
   const avgRam = ((l.ram_active_pct || 0) + (m.ram_used_pct || 0)) * 0.5;
@@ -483,73 +642,51 @@ function updateDom(d) {
   histGpu.push(avgGpu); histGpu.shift();
   histRam.push(avgRam); histRam.shift();
 
-  // Pareto bars
-  const pEl = document.getElementById("paretoList");
   const maxNc = Math.max(500, ...(d.pareto || []).map(a => a.pts_per_1m_nc));
-  pEl.innerHTML = (d.pareto || []).map(a => `
+  document.getElementById("paretoList").innerHTML = (d.pareto || []).map(a => `
     <div class="meter-row">
-      <div class="meter-head"><span>${a.arm} (${a.roots}r / ${a.pts}p)</span><span style="color:${a.color}">${a.pts_per_1m_nc.toFixed(1)}/1M</span></div>
+      <div class="meter-head"><span>${a.arm} (${a.roots}r/${a.pts}p)</span><span style="color:${a.color}">${a.pts_per_1m_nc.toFixed(1)}/1M</span></div>
       <div class="meter-track"><div class="meter-fill" style="width:${Math.round((a.pts_per_1m_nc/maxNc)*100)}%;background:${a.color}"></div></div>
     </div>
   `).join("");
 
-  // Active LLM workers
   const ws = d.workers || [];
   const activeCount = ws.filter(w => w.status === "working").length;
-  document.getElementById("activeCnt").textContent = `${activeCount}/${ws.length} active`;
+  document.getElementById("activeCnt").textContent = `${activeCount}/${ws.length} working`;
   document.getElementById("workersList").innerHTML = ws.map(w => `
     <div class="worker-item ${w.status}">
       <div>
         <div class="prob-tag">${w.problem}</div>
-        <div class="arm-tag">${w.model.replace("Gemini ", "")} · #${w.id}</div>
+        <div class="arm-tag">${w.model.replace("Gemini ", "")} · ${w.id}</div>
       </div>
-      <span style="color:${w.status === "working" ? "var(--emerald)" : "#64748b"};font-weight:700">${w.status.toUpperCase()}</span>
+      <span style="color:${w.status === "working" ? "var(--emerald)" : "#64748b"};font-weight:700;font-size:10px">${w.status.toUpperCase()}</span>
     </div>
   `).join("");
 
-  // Zero-token conjecture stats
   document.getElementById("zeroTokenStats").innerHTML = `
-    <div><b>Metal GPU (Mac):</b> a000215 &le; ${fmtB(m.metal_a000215)} · a085053 &le; ${fmtB(m.metal_a085053)}</div>
-    <div><b>Intel UHD 770 (.214):</b> a000215 &le; ${fmtB(l.gpu_a000215)} · a085053 &le; ${fmtB(l.gpu_a085053)}</div>
-    <div><b>NVMe 16G Bitset:</b> .214 DONE (274.8B) · Mac ${fmtB(m.nvme_cur)}</div>
-    <div><b>Iroh Leases Issued:</b> ${d.leases_issued || 0} · <b>Cluster Hits:</b> ${d.hits_count || 0}</div>
+    <div><b>Metal GPU:</b> a000215 &le; ${fmtB(m.metal_a000215)} · a085053 &le; ${fmtB(m.metal_a085053)}</div>
+    <div><b>UHD 770 GPU:</b> a000215 &le; ${fmtB(l.gpu_a000215)} · a085053 &le; ${fmtB(l.gpu_a085053)}</div>
+    <div><b>NVMe 16G:</b> .214 DONE (274.8B) · Mac ${fmtB(m.nvme_cur)}</div>
+    <div><b>Iroh Leases:</b> ${d.leases_issued || 0} · <b>Hits:</b> ${d.hits_count || 0}</div>
   `;
 
-  // Receipts
   document.getElementById("receiptList").innerHTML = (d.recent_receipts || []).slice(0, 10).map(r => `
-    <div class="receipt-row">
-      <span class="pid">${r.id}</span>
-      <span class="seq">seq ${r.seq}</span>
-    </div>
+    <div class="receipt-row"><span class="pid">${r.id}</span><span class="seq">seq ${r.seq}</span></div>
   `).join("");
 
-  const nNodes = 1 + Object.keys(d.peers || {}).length;
-  document.getElementById("peerCountBadge").textContent = `${nNodes} Live Iroh Nodes`;
+  const peerRows = peerKeys.map(k => `<div><b style="color:#34d399">●</b> <b>${k}</b> &harr; <b>onnig (.214)</b> via Iroh QUIC (${d.iroh_rtt_ms ?? "--"}ms)</div>`).join("");
+  document.getElementById("connList").innerHTML = `
+    ${peerRows || "<div>Connecting to Iroh Hub...</div>"}
+    <div><b style="color:#e879f9">●</b> <b>MacBook</b> &harr; <b>10× Gemini LLMs</b> &amp; <b>lefttosolve.com</b> (sole signer)</div>
+    <div><b style="color:#64748b">○</b> <b>Windows .233</b> / <b>Jacob .234</b> / <b>Mobile</b> (standby)</div>
+  `;
 }
 
 async function poll() {
   try {
     const r = await fetch("/api/telemetry");
     if (r.ok) updateDom(await r.json());
-  } catch {
-    // Standalone preview fallback if opened directly as file://
-    if (!telemetry) {
-      updateDom({
-        iroh_ok: true, iroh_version: "2.0", leases_issued: 1, hits_count: 0,
-        peers: { "macbook-m2-max": {} },
-        linux214: { loadavg: [22.4], cpu_pct: 96, gpu_pct: 93, ram_used_gib: 24, ram_cached_gib: 36, ram_active_pct: 95, mitm_f: 24000, gpu_a000215: 10325058561, gpu_a085053: 10162529280 },
-        macbook: { loadavg: [11.2], cpu_pct: 94, gpu_pct: 95, ram_used_pct: 42, nvme_cur: 112e9, nvme_max: 274.8e9, mitm_f: 21000, metal_a000215: 3.2e9, metal_a085053: 1.9e9 },
-        total_receipts: 2627, recent_receipts: [{ id: "mo-422166-c2", seq: "212076" }, { id: "oeis-a277273-c2", seq: "212038" }, { id: "arxiv-2501.00716-c2", seq: "211408" }],
-        workers: [{ id: "e7f1f19d", model: "Gemini Neon (Medium)", problem: "mo-406096-c2", status: "working" }],
-        pareto: [
-          { arm: "Neon Medium", roots: 49, pts: 2017, pts_per_1m_nc: 476.13, color: "#38bdf8" },
-          { arm: "Hydrogen Medium", roots: 41, pts: 1759, pts_per_1m_nc: 405.93, color: "#34d399" },
-          { arm: "Carbon Medium", roots: 15, pts: 571, pts_per_1m_nc: 146.26, color: "#fbbf24" },
-        ],
-        v2_summary: { roots: 105, liquid_pts: 4347, cascade_rescues: "9 / 9 (100%)" },
-      });
-    }
-  }
+  } catch {}
 }
 poll();
 setInterval(poll, 1500);

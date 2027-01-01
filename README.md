@@ -38,9 +38,9 @@ Measured via [`audit_agy_arms.py`](./audit_agy_arms.py) against live `lefttosolv
 | Experiment / Model Arm | Liquid Roots Landed | Liquid Points | Non-Cache Tokens | **Liquid Pts / 1M Non-Cache Tok** | **Liquid Pts / 1M Total Tok** |
 |---|---:|---:|---:|---:|---:|
 | `v1` Baseline (static catalogue, full-file scan) — Hydrogen Med | 1 | 38 | 2.10M | `18.11` | `0.71` |
-| `v2` Live (`leftafewthingsout` protocol) — **Neon Medium** (#1) | **49** (+24 queued) | **2,017** | 4.30M | **`468.56`** (**`25.9×`**) | **`13.15`** |
-| `v2` Live (`leftafewthingsout` protocol) — **Hydrogen Medium** | **41** | **1,759** | 4.53M | **`388.19`** (**`21.4×`**) | **`10.14`** |
-| `v2` Live (`leftafewthingsout` protocol) — **Carbon Medium** | **15** | **571** | 4.67M | **`122.40`** (**`6.8×`**) | **`5.26`** |
+| `v2` Live (`leftafewthingsout` protocol) — **Neon Medium** (#1) | **60** | **2,495** | 4.60M | **`542.45`** (**`30.0×`**) | **`14.77`** |
+| `v2` Live (`leftafewthingsout` protocol) — **Hydrogen Medium** | **51** | **2,085** | 5.11M | **`407.84`** (**`22.5×`**) | **`10.20`** |
+| `v2` Live (`leftafewthingsout` protocol) — **Carbon Medium** | **23** | **818** | 4.95M | **`165.25`** (**`9.1×`**) | **`6.43`** |
 
 ---
 

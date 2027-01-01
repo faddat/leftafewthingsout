@@ -193,3 +193,25 @@ Exact ownership-verified `audit_agy_arms.py` (`105` audited unique full roots = 
    - `harvest_latest_commits.py` sniped **`202 / 332` brand-new HTTP-HEAD 404-verified `-c2` roots** (commit `17:34:59Z`, 13–24 lines each, `46` liquid pts each) -> `queues/live_hot_cycle8.jsonl`.
    - **MacBook M2 Max:** `16 GiB` NVMe Prime Engine reached **`272.2B / 274.8B` (99.0% complete!)**; Metal GPU `round=3690` (`1.47B` / `983M`); `17 GiB` MITM `f=28,800`; PARI/GP Brocard `n=36,000`; **`92%` memory free (`35` pageouts)**.
    - **Linux `.214`:** Intel UHD 770 OpenCL GPU past `round=1580` (`10.414B` / `10.207B`); `17 GiB` MITM `f=18,600`; `36 GiB` RAM available (`0B` swap); Iroh QUIC Hub RTT `24.0 ms`.
+
+### Live Checkpoint — 2027-01-02 00:48 (+07:00) — Cycle 9: **`+5,398` Liquid Pts (`+1,051` in 15 min!! `134` Full Roots) — `.214` 6-Slot Fix Unleashes 29 Receipts + Public BYO-LLM Nodes Live!**
+Exact ownership-verified `audit_agy_arms.py` (`134` unique full roots = **`+5,398` 100%-liquid points**; **`+29` new SSH-signed receipts in 15 minutes** → `2,656` total in `receipts.tsv`!):
+
+| Arm | Model | Unique Roots | Liquid Pts | Non-Cache Tokens | **Pts / 1M Non-Cache Tok** | **Pts / 1M Total Tok** | vs `v1` (`18.11`) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **V2-B** | **`Gemini Neon (Medium)`** | **60** (+11) | **2,495** (+478) | 4,599,523 | **542.45** (**#1!**) | **14.77** (**#1!**) | **`30.0×`** |
+| **V2-A** | `Gemini Hydrogen (Medium)` | 51 (+10) | 2,085 (+326) | 5,112,249 | 407.84 | 10.20 | **`22.5×`** |
+| **V2-C** | `Gemini Carbon (Medium)` | 23 (+8) | 818 (+247) | 4,950,130 | 165.25 | 6.43 | **`9.1×`** |
+
+#### Key Scientific Findings & Infrastructure Shipped in Cycle 9
+1. **`.214` 6-Slot Btrfs Contention Fix Delivered Immediate `10×–20×` Verification Speedup:**
+   - Dropping concurrent `.214` Lean slots `12 → 6` and capping `.214` background CPU hunters via systemd `CPUQuota` dropped load from **`34.84 → 8.63`** and cut Lean check time from **`538s` timeouts → `15–30s`**, unlocking **`+1,051` liquid points (`+29` receipts) in 15 minutes**!
+   - `V2-B1` (`Neon Med`) hit **`30` solo receipts (`1,368` liquid pts solo!)**; Cascade Rescues reached **`11 / 11` (`100%` success)**; `Neon Med` surged back to **`542.45` pts / 1M non-cache tokens (`30.0×` vs `v1`)**.
+2. **Public Contributor Node Protocol v3 LIVE (`iroh_cluster_hub.py v3.0`, `public_node_client.py`, `public_relay_verifier.py`, `PUBLIC_NODES.md`):**
+   - External contributors bring **their own LLM compute / API keys** (zero shared coordinator LLM keys), lease 404-verified 46-pt roots from our **`202`-problem live pool**, submit candidate Lean 4 proofs to our endpoint, and receive **SHA-256 hash-chained Proof-of-Useful-Math credit receipts** (`0 bps` Genesis fee → `500 bps` / `5%` planned steady-state protocol fee).
+   - Sole-signer relay daemon (`public_relay_verifier.py`) running on coordinator MacBook; end-to-end protocol & 5% fee split verified (`tests/test_public_nodes.py` OK in `0.56s`).
+3. **Mobile App & CI Progress (`mobile/`):**
+   - Shipped `ticketParser.ts` + `publicNodeClient.ts` + `24 / 24` passing unit tests (`npx tsc --noEmit` clean).
+4. **Dual-Machine 0-Token Hardware Telemetry (Zero OOM / Zero Crashes):**
+   - **MacBook M2 Max:** `16 GiB` NVMe Prime Engine **FINISHED 100% of `oeis-a155904` (`274.8B`, 0 counterexamples)** and already past **`100.12B / 274.8B`** on `oeis-a077028`! Metal GPU `round=8820` (`2.81B` / `1.66B`), `17 GiB` MITM `f=31,400`, PARI/GP Brocard `n=44,000`, **`91%` memory free**, `97 GiB` SSD free.
+   - **Linux `.214`:** Load `8.63`, `6` clean Lean slots, **`39.96 GiB` RAM available (`0B` swap)**, Intel UHD 770 OpenCL GPU `round=1780` (`10.467B` / `10.233B`), `17 GiB` MITM `f=20,000`.

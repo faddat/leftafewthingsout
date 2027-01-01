@@ -68,3 +68,18 @@ Exact ownership-verified `audit_agy_arms.py` (`38` unique full roots = **`+1,630
 - **Dual-Machine 0-Token CPU + GPU Saturation Deployed (Safe Sub-99% Caps, Zero OOM):**
   - **Apple M2 Max (`hunter_metal.mm`):** Native Metal GPU compute shaders + 10 `nice=20` CPU threads (`0.0%` RAM, `112 GiB` free SSD) — searched **`377M+`** `oeis-a000215`, **`188M+`** `oeis-a085053` on Metal GPU and **`188M+`** `oeis-a077028` on CPU in the first 2 minutes (`0` LLM tokens).
   - **Linux `.214` (16-core i5-12600K, `hunter_omp.cpp`):** `OMP_NUM_THREADS=14` (`nice=19`, `0.0%` RAM, `57 GiB` RAM free) running persistently in `tmux` alongside 12 Lean Btrfs slots.
+
+### Live Checkpoint — 2027-01-01 22:44 (+07:00) — Cycle 3: Crossed `+2,034` Liquid Pts in 30 Min! (`48` Full Roots)
+Exact ownership-verified `audit_agy_arms.py` (`48` unique full roots = **`+2,034` 100%-liquid points** in 30 minutes = **`~4,068` liquid pts/hr sustained**):
+
+| Arm | Model | Unique Roots | Liquid Pts | Non-Cache Tokens | **Pts / 1M Non-Cache Tok** | **Pts / 1M Total Tok** | vs `v1` (`18.11`) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **V2-B** | **`Gemini Neon (Medium)`** | **23** | **998** | 1,581,141 | **631.19** (**#1!**) | **26.38** (**#1!**) | **`34.9×`** |
+| **V2-A** | `Gemini Hydrogen (Medium)` | 16 | 708 | 1,652,677 | 428.40 | 15.30 | `23.7×` |
+| **V2-C** | `Gemini Carbon (Medium)` | 9 | 328 | 1,312,184 | 249.96 | 16.16 | `13.8×` |
+
+#### Self-Improvement Upgrades Deployed in Cycle 3 (`v2.3`)
+1. **Adaptive Iteration Cap (`4 → 6` when `≤ 2` mechanical compiler errors remain):** Rescued `mo-284804-c2` (`+46` pts, `seq=210290`) and `mse-2363374-c2` (`+28` pts, `seq=210307`) immediately, with `mo-431236-c2` (`+45`) and `mo-362173-c2` (`+46`) closing now.
+2. **RAM-Accelerated 0-Token Meet-in-the-Middle + O(1) Prime Bitset (`hunter_ram_mitm.cpp`):** Utilizes **`~17 GiB`** of idle RAM safely on each machine (leaving `35+ GiB` anti-OOM margin on 62–64 GiB hosts) for a **1 GiB O(1) prime bitset up to `17.18B`** (`50×` faster than Miller-Rabin) + **16 GiB Meet-in-the-Middle hash table** hunting Euler's sextic sum-of-powers (`opg-a-sextic-counterexample-to-eulers-sum-of-powers-conjecture`, `74` liquid pts).
+3. **Apple M2 Max Metal GPU Progress:** Already swept **`2.23B`** on `oeis-a000215` & **`1.36B`** on `oeis-a085053` on Metal GPU + **`750M`** on `oeis-a077028` on CPU (`0` LLM tokens, `112 GiB` free SSD).
+4. **Switched Public GitHub Sync Cadence to Every 15 Minutes (`*/15 * * * *`)** per user directive.

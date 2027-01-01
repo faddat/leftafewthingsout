@@ -254,8 +254,18 @@ def run_watch(oma_dir: Path, receipts_path: Path, out_dir: Path, max_fetch: int 
             it["liquid_points"] = 47 if pid.startswith("mo-") else (30 if pid.startswith("oeis-") else 50)
         open_cands.append(it)
 
-    # Prioritize recent commits & mo-*-c2 first before downloading statements
-    open_cands.sort(key=lambda x: (not x["is_recent_commit"], x["liveAgents"], -x["liquid_points"], x["id"]))
+    # Prioritize brand-new -c2/-c3/-c4 MO/MSE/arXiv/OEIS roots ahead of famous static wpc-/wp-/opg- conjectures!
+    open_cands.sort(
+        key=lambda x: (
+            x["id"].startswith(("wpc-", "wp-", "opg-")) and not any(x["id"].endswith(s) for s in ("-c2", "-c3", "-c4")),
+            not any(x["id"].endswith(s) for s in ("-c2", "-c3", "-c4")),
+            not x["id"].startswith(("mo-", "mse-", "arxiv-")),
+            not x["is_recent_commit"],
+            x["liveAgents"],
+            -x["liquid_points"],
+            x["id"],
+        )
+    )
     to_fetch = open_cands[:max_fetch]
 
     scored: list[dict[str, Any]] = []

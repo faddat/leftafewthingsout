@@ -128,3 +128,23 @@ Exact ownership-verified `audit_agy_arms.py` (`83` audited unique full roots = *
      - `hunter-ram-v2.service` (`17 GiB` MITM continuous epochs) + `hunter-omp-v2.service` active; RAM at **`25 GiB` used + `38 GiB` buff/cache (`62/62 GiB` active, `37 GiB` cleanly reclaimable, `0B` swap)**.
    - **Apple M2 Max MacBook (12C, Metal GPU, 64 GiB RAM, 7 GB/s NVMe):**
      - `hunter_metal` (Metal GPU past `5.21B`), `hunter_ram_mitm` (`17 GiB` MITM, `f>=10000`), `mac_nvme_prime_engine` (`16 GiB` NVMe-mmapped prime bitset building at `1.0/16 GiB`), `pari_z3_hunter.py` (`gp -s 2G` past `n=48,000` on Brocard–Ramanujan) — **`0` pageouts**, **`112 GiB` free SSD**.
+
+### Live Checkpoint — 2027-01-01 23:24 (+07:00) — Cycle 6: **`+3,737` Audited (`+3,817+` Live) Liquid Pts (`91` Full Roots) — `Hydrogen Med` Surges Back to #1 (`569.86`/1M) + Iroh Mesh & Windows GPU Client Live!**
+Exact ownership-verified `audit_agy_arms.py` (`89` audited unique full roots = **`+3,737` 100%-liquid points**; plus `mse-100293` & `mse-2076778` `+80` pts → **`+3,817` liquid pts**!):
+
+| Arm | Model | Unique Roots | Liquid Pts | Non-Cache Tokens | **Pts / 1M Non-Cache Tok** | **Pts / 1M Total Tok** | vs `v1` (`18.11`) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **V2-A** | **`Gemini Hydrogen (Medium)`** | 35 (+2) | 1,507 (+80) | 2,644,492 | **569.86** (**#1 NC!**) | 11.89 | **`31.5×`** |
+| **V2-B** | **`Gemini Neon (Medium)`** | **40** | **1,706** | 3,109,694 | 548.61 | **14.89** (**#1 ALL!**) | **`30.3×`** |
+| **V2-C** | `Gemini Carbon (Medium)` | 14 | 524 | 2,565,742 | 204.23 | 7.45 | **`11.3×`** |
+
+#### Key Scientific Findings & Infrastructure Shipped in Cycle 6
+1. **`V2-B1` (`Gemini Neon Medium`) Breaks `1,000` Liquid Points Solo!** Landed `oeis-a157931-c2` (`seq=211100`, `+46` pts, 1st try) straight off the 7-minute-old GitHub commit sniper → **`22` solved = `1,000` liquid points solo**!
+2. **`Hydrogen Medium` Retakes #1 on `Pts / 1M Non-Cache Tokens` (`569.86`):** `V2-A3` went **`5/7` (`71.4%` solve rate!)** on `live_mse_goldmine.jsonl` (`mse-3626667`, `mse-1971626`, `mse-100293`, `mse-2076778`, `mse-1542692` → `455` pts total!), and `V2-A4` went `3/6` (`mse-5102549`, `mse-3268475`, `mse-2861089`). **Key takeaway:** `Neon Medium` wins raw total points & `Pts / 1M Total Tokens` on hard `-c2` roots; `Hydrogen Medium` matches/beats it on `Pts / 1M Non-Cache Tokens` on compact `mse-*` roots & 1-shot Cascade Rescues (`2.8×` ahead of `Carbon Medium`!).
+3. **Encrypted Iroh P2P QUIC Cluster Mesh Live (`iroh_cluster_hub.py`, `iroh_mesh.sh`, `dumbpipe v0.40.4`, `sendme v0.37.3`):**
+   - MacBook M2 Max ↔ Linux `.214` live-connected over encrypted Iroh QUIC (`127.0.0.1:7420` Hub API + `127.0.0.1:2222` SSH-over-Iroh), zero port forwarding!
+4. **Windows DirectX + Native 64-bit `OpenCL.dll` GPU + RAM + NVMe + Iroh Client Shipped (`windows/`):**
+   - One-command PowerShell joiner (`windows/join_swarm.ps1`) auto-launches native 64-bit `OpenCL.dll` (`hunter_win_gpu_fast.cpp`, 256K threads/dispatch, 5–10× faster than `uint2` emulation) with seamless DirectX DirectCompute (`hunter_dx_gpu.cpp`) fallback + `8 GiB` Windows `CreateFileMapping` NVMe prime bitset (`hunter_win_ram_nvme.cpp`).
+5. **Dual-Machine 0-Token Hardware Telemetry (Zero OOM / Zero Crashes):**
+   - **Linux `.214`:** `16 GiB` NVMe Prime Engine past **`182.2 BILLION / 274.8B` (66%!)**; Intel UHD 770 OpenCL GPU at `round=240` (`10.062B` / `10.031B`); `/dev/shm` 0-token Lean Sweeper clocking **`5.3s` per 12-theorem batch (`0.44s/thm`!)**; RAM `62.55 GiB` (`38.14 GiB` cached, `39.34 GiB` available, `0B` swap).
+   - **MacBook M2 Max:** Metal GPU past **`14.18 BILLION`** (`oeis-a000215`) & **`7.34 BILLION`** (`oeis-a085053`); `16 GiB` NVMe Prime Engine built & past **`32.2 BILLION`**; `0` pageouts, `96 GiB` free SSD.

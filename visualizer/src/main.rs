@@ -13,6 +13,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+// Allow two 30-second dashboard refresh intervals plus collection latency.
+const MAX_SAMPLE_SECONDS: f64 = 75.;
+
 fn now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -70,9 +73,13 @@ fn command(cmd: &str, args: &[&str]) -> String {
         s
     });
     let start = Instant::now();
+    let mut success = false;
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => {
+                success = status.success();
+                break;
+            }
             Ok(None) if start.elapsed() < Duration::from_secs(2) => {
                 thread::sleep(Duration::from_millis(10))
             }
@@ -83,7 +90,12 @@ fn command(cmd: &str, args: &[&str]) -> String {
             }
         }
     }
-    reader.join().unwrap_or_default()
+    let output = reader.join().unwrap_or_default();
+    if success {
+        output
+    } else {
+        String::new()
+    }
 }
 struct State {
     harness: PathBuf,
@@ -92,7 +104,7 @@ struct State {
     cached: Option<(f64, Value)>,
     history: Vec<Value>,
     heartbeat: f64,
-    ticks: Option<[u32; 4]>,
+    ticks: Option<([u32; 4], Instant)>,
 }
 impl State {
     fn mac(&mut self) -> Value {
@@ -123,6 +135,8 @@ impl State {
             (None, None)
         };
         #[allow(unused_mut)]
+        let mut cpu_sample_seconds = Value::Null;
+        #[allow(unused_mut)]
         let (mut cpu, mut gpu, mut ram, mut ram_total) =
             (Value::Null, Value::Null, Value::Null, Value::Null);
         #[cfg(target_os = "macos")]
@@ -131,28 +145,38 @@ impl State {
                 fn mach_host_self() -> u32;
                 fn host_statistics(host: u32, flavor: i32, info: *mut i32, count: *mut u32) -> i32;
             }
+            let sampled_at = Instant::now();
             let mut ticks = [0u32; 4];
             let mut count = 4;
             if unsafe {
                 host_statistics(mach_host_self(), 3, ticks.as_mut_ptr().cast(), &mut count)
             } == 0
             {
-                if let Some(prev) = self.ticks {
+                if let Some((prev, previous_at)) = self.ticks {
+                    let elapsed = sampled_at.duration_since(previous_at).as_secs_f64();
+                    cpu_sample_seconds = json!(round(elapsed, 3));
                     let diff: Vec<u64> = ticks
                         .iter()
                         .zip(prev)
                         .map(|(a, b)| a.wrapping_sub(b) as u64)
                         .collect();
                     let sum: u64 = diff.iter().sum();
-                    if sum > 0 {
+                    if sum > 0 && elapsed > 0. && elapsed <= MAX_SAMPLE_SECONDS {
                         cpu = json!(round(100. * (1. - diff[2] as f64 / sum as f64), 1));
                     }
                 }
-                self.ticks = Some(ticks);
+                self.ticks = Some((ticks, sampled_at));
+            } else {
+                self.ticks = None;
             }
             let raw = command("ioreg", &["-r", "-c", "AGXAccelerator", "-d", "1"]);
             if let Some(c) = re(r#""Device Utilization %"\s*=\s*(\d+)"#).captures(&raw) {
-                gpu = json!(c[1].parse::<u64>().unwrap_or(0));
+                gpu = c[1]
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|v| *v <= 100)
+                    .map(|v| json!(v))
+                    .unwrap_or(Value::Null);
             }
             let raw = command("vm_stat", &[]);
             let size = number(r"page size of (\d+)", &raw);
@@ -196,7 +220,7 @@ impl State {
         ] {
             let path = runs.join(name);
             let updated = modified(&path);
-            let current = updated > 0. && now() - updated < 120.;
+            let current = updated > 0. && (0.0..120.0).contains(&(now() - updated));
             engines[key] = if current {
                 json!(line(&path))
             } else {
@@ -221,15 +245,14 @@ impl State {
                 thermal = json!("No recorded thermal warning");
             }
         }
-        let gpu_progress = &worker["gpu"]["progress"];
         let gpu_active = worker["gpu"]["active"] == true;
         let cpu_active = worker["cpu"]["active"] == true;
         let mitm_f = if cpu_active {
-            worker["sextic"]["f"].clone()
+            worker["cpu"]["progress"]["f"].clone()
         } else {
             Value::Null
         };
-        json!({"host":"macbook-m2-max","cpu_cores":cores,"loadavg":loads,"load_per_core_pct":load_pct,"ram_total_gib":ram_total,"cpu_busy_pct":cpu,"ram_used_pct":ram,"thermal_pressure":thermal,"gpu_name":"Apple M2 Max Metal GPU","gpu_pct":gpu,"gpu_active":gpu_active,"cpu_worker_active":cpu_active,"disk_free_gib":free,"disk_total_gib":total,"metal_a000215":null,"metal_a085053":if gpu_active{gpu_progress["next"].clone()}else{Value::Null},"nvme_cur":cur,"nvme_max":max,"mitm_f":mitm_f,"engines":engines,"engine_status":statuses})
+        json!({"host":"macbook-m2-max","cpu_cores":cores,"loadavg":loads,"load_per_core_pct":load_pct,"ram_total_gib":ram_total,"cpu_busy_pct":cpu,"cpu_sample_seconds":cpu_sample_seconds,"cpu_source":"mach_host_statistics_delta","cpu_scope":"whole host, all jobs","gpu_scope":"whole device, all jobs","gpu_source":"ioreg AGXAccelerator Device Utilization %","gpu_activity_source":"Rust worker checkpoint freshness, not GPU utilization","sampled_at":now(),"ram_used_pct":ram,"thermal_pressure":thermal,"gpu_name":"Apple M2 Max Metal GPU","gpu_pct":gpu,"gpu_active":gpu_active,"cpu_worker_active":cpu_active,"disk_free_gib":free,"disk_total_gib":total,"metal_a000215":null,"metal_a085053":null,"nvme_cur":cur,"nvme_max":max,"mitm_f":mitm_f,"engines":engines,"engine_status":statuses})
     }
 
     fn hub(&mut self, mac: &Value) -> Value {
@@ -300,7 +323,9 @@ impl State {
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .unwrap_or(Value::Null);
-            result[key] = json!({"progress":progress,"updated":if updated>0.{Some(updated as u64)}else{None},"active":updated>0.&&now()-updated<120.,"stale":updated==0.||now()-updated>=120.,"activity_source":"checkpoint modification time"});
+            let recent =
+                progress.is_object() && updated > 0. && (0.0..120.0).contains(&(now() - updated));
+            result[key] = json!({"progress":progress,"updated":if updated>0.{Some(updated as u64)}else{None},"active":recent,"stale":!recent,"activity_source":"checkpoint modification time; does not establish current process liveness"});
         }
 
         result
@@ -398,7 +423,46 @@ impl State {
         ] {
             public[key] = json!(hub[key].as_u64().unwrap_or(0));
         }
-        let h = &hub["hub"];
+        let mut sample = hub["hub"].clone();
+        let sample_age = sample["ts"].as_f64().map(|at| now() - at);
+        let hub_fresh = hub["ok"] == true
+            && sample_age.is_some_and(|age| (-5.0..=MAX_SAMPLE_SECONDS).contains(&age));
+        if sample.is_object() {
+            if !hub_fresh {
+                for key in [
+                    "cpu_pct",
+                    "gpu_pct",
+                    "gpu_process",
+                    "package_celsius",
+                    "mem_gib",
+                    "loadavg",
+                ] {
+                    sample[key] = Value::Null;
+                }
+                if let Some(statuses) = sample["rust_worker_status"].as_object_mut() {
+                    for status in statuses.values_mut() {
+                        if status.is_object() {
+                            status["stale"] = json!(true);
+                        }
+                    }
+                }
+                sample["engines"] = json!({});
+            }
+            if !sample["cpu_sample_seconds"]
+                .as_f64()
+                .is_some_and(|s| s > 0. && s <= MAX_SAMPLE_SECONDS)
+            {
+                sample["cpu_pct"] = Value::Null;
+            }
+            if !sample["gpu_process"].is_null()
+                && !sample["gpu_process"]["sample_seconds"]
+                    .as_f64()
+                    .is_some_and(|s| s > 0. && s <= MAX_SAMPLE_SECONDS)
+            {
+                sample["gpu_process"] = Value::Null;
+            }
+        }
+        let h = &sample;
         let mem = &h["mem_gib"];
         let total = mem["MemTotal"].as_f64();
         let avail = mem["MemAvailable"].as_f64();
@@ -416,7 +480,7 @@ impl State {
         let status = &h["rust_worker_status"];
         let gpu_active = status["gpu"]["stale"] == false;
         let cpu_active = status["cpu"]["stale"] == false;
-        let linux = json!({"host":h["host"],"cpu_cores":cores,"cpu_busy_pct":h["cpu_pct"],"cpu_sample_seconds":h["cpu_sample_seconds"],"cpu_source":h["cpu_source"],"loadavg":load,"load_per_core_pct":load_pct,"ram_total_gib":total,"ram_used_gib":used,"ram_available_gib":avail,"ram_cached_gib":cached,"ram_used_pct":used.zip(total.filter(|t|*t>0.)).map(|(u,t)|round(u/t*100.,1)),"gpu_name":"Intel GPU","gpu_pct":h["gpu_pct"],"gpu_process":h["gpu_process"],"gpu_active":gpu_active,"cpu_worker_active":cpu_active,"gpu_a000215":null,"gpu_a085053":if gpu_active{workers["gpu"]["next"].clone()}else{Value::Null},"package_celsius":h["package_celsius"],"mitm_f":if status["ram"]["stale"]==false{workers["ram"]["f"].clone()}else{Value::Null},"engines":engines,"engine_status":h["engine_status"],"rust_workers":workers,"rust_worker_status":status});
+        let linux = json!({"host":h["host"],"cpu_cores":cores,"cpu_busy_pct":h["cpu_pct"],"telemetry_stale":!hub_fresh,"sample_age_seconds":sample_age,"cpu_scope":"whole host, all jobs","gpu_scope":"whole device, all jobs","gpu_process_scope":"lts-gpu DRM engine-time share; not whole-device utilization","cpu_sample_seconds":h["cpu_sample_seconds"],"cpu_source":h["cpu_source"],"loadavg":load,"load_per_core_pct":load_pct,"ram_total_gib":total,"ram_used_gib":used,"ram_available_gib":avail,"ram_cached_gib":cached,"ram_used_pct":used.zip(total.filter(|t|*t>0.)).map(|(u,t)|round(u/t*100.,1)),"gpu_name":"Intel GPU","gpu_pct":h["gpu_pct"],"gpu_process":h["gpu_process"],"gpu_active":gpu_active,"cpu_worker_active":cpu_active,"gpu_a000215":null,"gpu_a085053":null,"package_celsius":h["package_celsius"],"mitm_f":if status["ram"]["stale"]==false{workers["ram"]["f"].clone()}else{Value::Null},"engines":engines,"engine_status":h["engine_status"],"rust_workers":workers,"rust_worker_status":status});
         let (count, recent, activity) = receipts(
             &self
                 .harness

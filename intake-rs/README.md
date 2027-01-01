@@ -83,3 +83,13 @@ rerunning verification/submission. Interrupted, timed-out or failed checkers and
 success without a receipt sequence require manual reconciliation. These
 failures halt the relay instead of retrying potentially completed submissions.
 Watchers and harvesters do not sign or submit. No Python runtime paths remain.
+
+Relay receipt verification ignores checker stdout/stderr. It requires one new
+local receipts.tsv row with live mode, receipt status, numeric sequence, and
+exact proof path and SHA256. --receipts-dir overrides LTS_RECEIPTS_DIR/LTS_ROOT
+and is passed to the positional-only checker through LTS_RECEIPTS_DIR; no
+checker --execute argument is used. SKIP_ALREADY_RECEIPTED cannot earn new
+public credit. Journals bind endpoint, path, hash and the archived receipt.
+Settlement writes an intent before POST; uncertain responses require manual
+ledger reconciliation instead of repeating a non-idempotent settlement. This
+supersedes the earlier description of automatic settlement retries.

@@ -278,6 +278,11 @@
     .numbers strong{font-size:28px}.tabs{display:flex;flex-wrap:wrap}.period{padding:8px 10px}
     .receipt-row{font-size:10px}.receipt-row time,.receipt-row .seq{white-space:nowrap}
   }
+
+  .meter-track:has([data-missing=true]) {background:repeating-linear-gradient(135deg,#1b293b 0 4px,#334155 4px 6px)}
+  .meter-fill[data-missing=true] {visibility:hidden}
+  .stage-legend>span {line-height:1.6;color:#b5c6da}
+  .worker-item>span {max-width:85px;text-align:right;font-size:10px;line-height:1.4}
 </style>
 </head>
 <body>
@@ -321,52 +326,52 @@
     </article>
   </section>
   <!-- LEFT COLUMN: HARDWARE CAPACITY CONSUMED -->
-  <div class="left-col">
+  <div class="left-col"><p class="worker-note">Unavailable / striped meter = no measurement. A measured 0% means idle during the sample.</p>
     <div class="panel">
-      <h2><span>Linux .214 · Iroh hub</span><span id="load214">{{load214}}</span></h2>
-      <div class="meter-row"><div class="meter-head"><span>CPU busy · measured</span><span>{{cpu214Busy}}</span></div><div class="meter-track"><div class="meter-fill" style="width:{{cpu214BusyBar}}%;background:var(--emerald)"></div></div></div>
+      <h2><span>Linux .214 · Iroh hub</span><span id="load214">{{load214}}</span></h2><p class="worker-note">Device-wide usage, not this job alone. Load counts runnable / waiting tasks; it is not CPU busy.</p>
+      <div class="meter-row"><div class="meter-head"><span>CPU busy · whole device</span><span>{{cpu214Busy}}</span></div><div class="meter-track"><div class="meter-fill" data-missing="{{cpu214BusyBarMissing}}" style="width:{{cpu214BusyBar}}%;background:var(--emerald)"></div></div></div>
       <div class="meter-row">
         <div class="meter-head"><span>System load / logical cores</span><span id="cpu214Pct">{{cpu214Pct}}</span></div>
-        <div class="meter-track"><div class="meter-fill" id="cpu214Bar" style="width:{{cpu214Bar}}%;background:var(--cyan)"></div></div>
+        <div class="meter-track"><div class="meter-fill" id="cpu214Bar" data-missing="{{cpu214BarMissing}}" style="width:{{cpu214Bar}}%;background:var(--cyan)"></div></div>
       </div>
       <div class="meter-row">
-        <div class="meter-head"><span>Intel UHD 770 OpenCL</span><span id="gpu214Pct">{{gpu214Pct}}</span></div>
-        <div class="meter-track"><div class="meter-fill" id="gpu214Bar" style="width:{{gpu214Bar}}%;background:var(--amber)"></div></div>
+        <div class="meter-head"><span>GPU busy · whole device</span><span id="gpu214Pct">{{gpu214Pct}}</span></div>
+        <div class="meter-track"><div class="meter-fill" id="gpu214Bar" data-missing="{{gpu214BarMissing}}" style="width:{{gpu214Bar}}%;background:var(--amber)"></div></div>
       </div>
       <div class="meter-row">
-        <div class="meter-head"><span>Memory</span><span id="ram214Text">{{ram214Text}}</span></div>
-        <div class="meter-track"><div class="meter-fill" id="ram214Bar" style="width:{{ram214Bar}}%;background:var(--emerald)"></div></div>
+        <div class="meter-head"><span>RAM · whole device</span><span id="ram214Text">{{ram214Text}}</span></div>
+        <div class="meter-track"><div class="meter-fill" id="ram214Bar" data-missing="{{ram214BarMissing}}" style="width:{{ram214Bar}}%;background:var(--emerald)"></div></div>
       </div>
       <div class="meter-row">
-        <div class="meter-head"><span>Euler search</span><span id="mitm214Text">{{mitm214Text}}</span></div>
-        <div class="meter-track"><div class="meter-fill" id="mitm214Bar" style="width:{{mitm214Bar}}%;background:var(--magenta)"></div></div>
+        <div class="meter-head"><span>Euler job · saved cursor</span><span id="mitm214Text">{{mitm214Text}}</span></div>
+        <div class="meter-track"><div class="meter-fill" id="mitm214Bar" data-missing="{{mitm214BarMissing}}" style="width:{{mitm214Bar}}%;background:var(--magenta)"></div></div>
       </div>
     </div>
 
-    <div class="panel"><h2>Linux native workers</h2><div class="conn-list">{{linuxWorkers}}</div><div class="worker-note">{{linuxGpuProcess}}</div></div>
+    <div class="panel"><h2>Linux jobs · saved progress</h2><p class="worker-note">Progress bars show completed range, not hardware utilization.</p><div class="conn-list">{{linuxWorkers}}</div><div class="worker-note">{{linuxGpuProcess}}</div></div>
 
     <div class="panel">
       <h2><span>MacBook M2 Max (Signer)</span><span id="loadMac">{{loadMac}}</span></h2>
-      <div class="worker-note">Thermal pressure: {{macThermal}}</div>
+      <div class="worker-note">Device-wide metrics include all applications. Thermal pressure: {{macThermal}}</div>
       <div class="meter-row">
-        <div class="meter-head"><span>CPU busy</span><span id="cpuMacPct">{{cpuMacPct}}</span></div>
-        <div class="meter-track"><div class="meter-fill" id="cpuMacBar" style="width:{{cpuMacBar}}%;background:var(--cyan)"></div></div>
+        <div class="meter-head"><span>CPU busy · whole device</span><span id="cpuMacPct">{{cpuMacPct}}</span></div>
+        <div class="meter-track"><div class="meter-fill" id="cpuMacBar" data-missing="{{cpuMacBarMissing}}" style="width:{{cpuMacBar}}%;background:var(--cyan)"></div></div>
       </div>
       <div class="meter-row">
         <div class="meter-head"><span>GPU · whole device</span><span id="gpuMacPct">{{gpuMacPct}}</span></div>
-        <div class="meter-track"><div class="meter-fill" id="gpuMacBar" style="width:{{gpuMacBar}}%;background:var(--amber)"></div></div>
+        <div class="meter-track"><div class="meter-fill" id="gpuMacBar" data-missing="{{gpuMacBarMissing}}" style="width:{{gpuMacBar}}%;background:var(--amber)"></div></div>
       </div>
       <div class="meter-row">
         <div class="meter-head"><span>RAM excl. file cache</span><span id="macRam">{{macRam}}</span></div>
-        <div class="meter-track"><div class="meter-fill" id="macRamBar" style="width:{{macRamBar}}%;background:var(--emerald)"></div></div>
+        <div class="meter-track"><div class="meter-fill" id="macRamBar" data-missing="{{macRamBarMissing}}" style="width:{{macRamBar}}%;background:var(--emerald)"></div></div>
       </div>
       <div class="meter-row">
-        <div class="meter-head"><span>16G NVMe Prime (274.8B)</span><span id="nvmeMacText">{{nvmeMacText}}</span></div>
-        <div class="meter-track"><div class="meter-fill" id="nvmeMacBar" style="width:{{nvmeMacBar}}%;background:var(--emerald)"></div></div>
+        <div class="meter-head"><span>NVMe job · saved cursor</span><span id="nvmeMacText">{{nvmeMacText}}</span></div>
+        <div class="meter-track"><div class="meter-fill" id="nvmeMacBar" data-missing="{{nvmeMacBarMissing}}" style="width:{{nvmeMacBar}}%;background:var(--emerald)"></div></div>
       </div>
       <div class="meter-row">
-        <div class="meter-head"><span>Euler search</span><span id="mitmMacText">{{mitmMacText}}</span></div>
-        <div class="meter-track"><div class="meter-fill" id="mitmMacBar" style="width:{{mitmMacBar}}%;background:var(--magenta)"></div></div>
+        <div class="meter-head"><span>Euler job · saved cursor</span><span id="mitmMacText">{{mitmMacText}}</span></div>
+        <div class="meter-track"><div class="meter-fill" id="mitmMacBar" data-missing="{{mitmMacBarMissing}}" style="width:{{mitmMacBar}}%;background:var(--magenta)"></div></div>
       </div>
     </div>
 
@@ -387,23 +392,23 @@
     <div class="stage-legend">
       <div class="legend-items">
         <span><i style="background:#38bdf8"></i>Private Fleet Iroh QUIC</span>
-        <span><i style="background:#34d399"></i>Signed Receipt / Lean OK</span>
+        <span><i style="background:#34d399"></i>Signer / site</span>
         <span><i style="background:#fbbf24"></i>GPU / NVMe / MITM</span>
         <span><i style="background:#e879f9"></i>Gemini LLM API</span>
         <span><i style="background:#f59e0b"></i>Public BYO-LLM Nodes</span>
-        <span><i style="background:#64748b"></i>Standby Peer</span>
+        <span><i style="background:#64748b"></i>Unavailable / unobserved</span>
       </div>
-      <span>Hover any node for live specs</span>
+      <span>Hover nodes for telemetry. Presence shows a reported heartbeat; animated links illustrate routes, not measured traffic.</span>
     </div>
   </div>
 
   <!-- RIGHT COLUMN: ACTIVE LLM PROVERS & 0-TOKEN CONJECTURES -->
   <div class="right-col">
     <div class="panel" style="flex:1">
-      <h2><span>Active LLM Provers</span><span id="activeCnt">{{activeCnt}}</span></h2>
-      <div id="workersList">{{workersList}}</div>
+      <h2><span>LLM prover logs</span><span id="activeCnt">{{activeCnt}}</span></h2>
+      <p class="worker-note">Recent log activity does not confirm an active model request.</p><div id="workersList">{{workersList}}</div>
     </div>
-    <div class="panel"><h2>Native Mac worker</h2><div class="conn-list">{{macWorker}}</div></div>
+    <div class="panel"><h2>Mac jobs · saved progress</h2><p class="worker-note">Recent writes show checkpoint freshness, not sustained computation.</p><div class="conn-list">{{macWorker}}</div></div>
     <div class="panel pub-card">
       <h2><span>Public BYO-LLM Nodes &amp; Proof-of-Math Ledger</span><span id="pubOnlineBadge">{{pubOnlineBadge}}</span></h2>
       <div class="pub-row"><span>Queue Depth</span><b class="gold" id="pubQueue">{{pubQueue}}</b></div>
@@ -415,7 +420,7 @@
       <div class="pub-lb" id="pubLeaderboard">{{pubLeaderboard}}</div>
     </div>
     <div class="panel">
-      <h2><span>0-Token Conjecture Sweeps</span><span>0 LLM Tok</span></h2>
+      <h2><span>Search checkpoint signals</span><span>0 LLM Tok</span></h2>
       <div style="font-size:11px;line-height:1.55;color:#cbd5e1" id="zeroTokenStats">{{zeroTokenStats}}</div>
     </div>
   </div>

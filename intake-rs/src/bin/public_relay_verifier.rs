@@ -2,6 +2,7 @@ use anyhow::Result;
 use clap::Parser;
 use lts_intake::{client, s};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     env, fs,
     io::Write,
@@ -25,6 +26,8 @@ struct Args {
     execute: bool,
     #[arg(long,default_value=concat!(env!("CARGO_MANIFEST_DIR"),"/../runs/public_relay"))]
     state_dir: PathBuf,
+    #[arg(long)]
+    receipts_dir: Option<PathBuf>,
 }
 fn call(
     c: &reqwest::blocking::Client,
@@ -49,6 +52,7 @@ fn verify(
     e: &str,
     secret: &str,
     state: &std::path::Path,
+    receipts: &std::path::Path,
 ) -> Result<()> {
     let r = call(
         c,
@@ -60,21 +64,64 @@ fn verify(
     for sub in r["submissions"].as_array().into_iter().flatten() {
         let sid = s(sub, "submission_id");
         anyhow::ensure!(lts_intake::valid(sid), "Invalid submission identifier");
+        let pid = s(sub, "problem_id");
+        anyhow::ensure!(lts_intake::valid(pid), "Invalid problem identifier");
+        let path = format!("proofs/{pid}.lean");
+        anyhow::ensure!(
+            sub.get("repo_path")
+                .is_none_or(|v| v.as_str() == Some(&path)),
+            "Submission path must match its problem ID"
+        );
+        let code = sub["lean_code"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("Missing proof code"))?;
+        let hash = format!("{:x}", Sha256::digest(code.as_bytes()));
         let journal = state.join(format!("{sid}.json"));
         if journal.exists() {
             let prior: Value = serde_json::from_slice(&fs::read(&journal)?)?;
             anyhow::ensure!(
+                prior["phase"] != "settlement_in_progress",
+                "Ambiguous settlement for {sid}; reconcile hub ledger before retrying"
+            );
+            anyhow::ensure!(
                 prior["status"] != "in_progress",
                 "Ambiguous prior verification for {sid}; reconcile journal before retrying"
             );
-            call(c, e, secret, "/public/settle", Some(prior))?;
+            anyhow::ensure!(
+                prior["version"] == 1
+                    && prior["endpoint"] == e
+                    && prior["repo_path"] == path
+                    && prior["sha256"] == hash,
+                "Journal does not match the current submission; reconciliation required"
+            );
+            let row = prior["receipt"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("Missing journal receipt"))?;
+            let seq = validated_receipt(row, &path, &hash)
+                .ok_or_else(|| anyhow::anyhow!("Invalid journal receipt"))?;
+            anyhow::ensure!(
+                fs::read_to_string(receipts.join("receipts.tsv"))?
+                    .lines()
+                    .any(|l| l == row),
+                "Journal receipt no longer exists in local archive"
+            );
+            let payload = prior["payload"].clone();
+            anyhow::ensure!(
+                payload["submission_id"] == sid
+                    && payload["status"] == "verified_submitted"
+                    && payload["lts_receipt_seq"] == seq,
+                "Invalid journal settlement"
+            );
+            if prior["phase"] != "settled" {
+                settle(c, e, secret, &journal, prior)?;
+            }
             continue;
         }
         let mut tmp = tempfile::Builder::new()
             .prefix("pub_")
             .suffix(".lean")
             .tempfile()?;
-        tmp.write_all(s(sub, "lean_code").as_bytes())?;
+        tmp.write_all(code.as_bytes())?;
         let stdout = tempfile::tempfile()?;
         let stderr = tempfile::tempfile()?;
         let checker = env::var("LTS_REMOTE_CHECK").unwrap_or(
@@ -84,17 +131,16 @@ fn verify(
             )
             .into(),
         );
-        let path = sub["repo_path"]
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or(format!("proofs/{}.lean", s(sub, "problem_id")));
+        let receipt_path = receipts.join("receipts.tsv");
+        let receipt_offset = fs::metadata(&receipt_path).map(|m| m.len()).unwrap_or(0);
         lts_intake::durable_json(
             &journal,
             &json!({"submission_id":sid,"status":"in_progress"}),
         )?;
         let mut child = Command::new(checker)
-            .arg(path)
+            .arg(&path)
             .arg(tmp.path())
+            .env("LTS_RECEIPTS_DIR", receipts)
             .stdout(Stdio::from(stdout.try_clone()?))
             .stderr(Stdio::from(stderr.try_clone()?))
             .spawn()?;
@@ -110,29 +156,33 @@ fn verify(
             }
             std::thread::sleep(Duration::from_millis(100));
         };
-        use std::io::{Read, Seek, SeekFrom};
-        let mut combined = String::new();
-        for mut f in [stdout, stderr] {
-            f.seek(SeekFrom::Start(0))?;
-            f.read_to_string(&mut combined)?;
-            combined.push('\n');
-        }
         if status.is_none() {
             anyhow::bail!(
                 "Verification timed out for {sid}; retained intent journal for reconciliation"
             );
         }
-        let payload = if status.is_some_and(|s| s.success()) {
-            let seq = regex::Regex::new(r#""seq"\s*:\s*(\d+)"#)?
-                .captures(&combined)
-                .and_then(|c| c[1].parse::<u64>().ok());
-            anyhow::ensure!(seq.is_some(), "Checker returned success without a receipt sequence for {sid}; reconciliation required");
-            json!({"submission_id":sub["submission_id"],"status":"verified_submitted","liquid_points":sub.get("estimated_liquid_points").unwrap_or(&json!(46)),"lts_receipt_seq":seq,"feedback":"Verified in Lean 4.33.1 and relayed to lefttosolve.com/api/submit."})
-        } else {
+        if !status.is_some_and(|s| s.success()) {
             anyhow::bail!("Checker failed for {sid}; retained intent journal for reconciliation rather than assuming no submission occurred");
-        };
-        lts_intake::durable_json(&journal, &payload)?;
-        call(c, e, secret, "/public/settle", Some(payload))?;
+        }
+        let archive = fs::read(&receipt_path)?;
+        let tail = archive
+            .get(receipt_offset as usize..)
+            .ok_or_else(|| anyhow::anyhow!("Receipt archive was truncated"))?;
+        let text = std::str::from_utf8(tail)?;
+        let matches: Vec<_> = text
+            .lines()
+            .filter_map(|row| validated_receipt(row, &path, &hash).map(|seq| (row, seq)))
+            .collect();
+        anyhow::ensure!(
+            matches.len() == 1,
+            "Expected one new live receipt for this exact proof; found {}. Reconciliation required",
+            matches.len()
+        );
+        let (row, seq) = matches[0];
+        let payload = json!({"submission_id":sid,"status":"verified_submitted","liquid_points":sub.get("estimated_liquid_points").unwrap_or(&json!(46)),"lts_receipt_seq":seq,"feedback":"Verified and matched to a new local live receipt for the exact proof path and SHA256."});
+        let envelope = json!({"version":1,"endpoint":e,"repo_path":path,"sha256":hash,"receipt":row,"payload":payload,"phase":"result_ready"});
+        lts_intake::durable_json(&journal, &envelope)?;
+        settle(c, e, secret, &journal, envelope)?;
         println!(
             "[SETTLED] {} ({})",
             s(sub, "submission_id"),
@@ -140,6 +190,45 @@ fn verify(
         );
     }
     Ok(())
+}
+fn settle(
+    c: &reqwest::blocking::Client,
+    e: &str,
+    secret: &str,
+    journal: &std::path::Path,
+    mut envelope: Value,
+) -> Result<()> {
+    envelope["phase"] = json!("settlement_in_progress");
+    lts_intake::durable_json(journal, &envelope)?;
+    let response = call(
+        c,
+        e,
+        secret,
+        "/public/settle",
+        Some(envelope["payload"].clone()),
+    )?;
+    anyhow::ensure!(
+        response["ok"] == true
+            && response["submission_id"] == envelope["payload"]["submission_id"]
+            && response["status"] == "verified_submitted",
+        "Hub did not confirm the exact settlement; reconciliation required"
+    );
+    envelope["phase"] = json!("settled");
+    envelope["settlement"] = response;
+    lts_intake::durable_json(journal, &envelope)?;
+    Ok(())
+}
+fn validated_receipt(row: &str, path: &str, hash: &str) -> Option<u64> {
+    let fields: Vec<_> = row.split('\t').collect();
+    if fields.len() != 8
+        || fields[2] != "live"
+        || fields[4] != path
+        || fields[5] != hash
+        || fields[6] != "receipt"
+    {
+        return None;
+    }
+    fields[7].parse::<u64>().ok().filter(|seq| *seq > 0)
 }
 fn run() -> Result<()> {
     let a = Args::parse();
@@ -149,6 +238,16 @@ fn run() -> Result<()> {
     }
     fs::create_dir_all(&a.state_dir)?;
     let _lock = lts_intake::exclusive_lock(&a.state_dir.join("relay.lock"))?;
+    let receipts = a
+        .receipts_dir
+        .clone()
+        .or_else(|| env::var_os("LTS_RECEIPTS_DIR").map(PathBuf::from))
+        .unwrap_or_else(|| {
+            env::var_os("LTS_ROOT")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")))
+                .join("lts_receipts")
+        });
     let c = client()?;
     let e = a.endpoint.trim_end_matches('/');
     let secret = match env::var("IROH_COORDINATOR_SECRET")
@@ -177,7 +276,7 @@ fn run() -> Result<()> {
         println!("[PUBLIC_RELAY] Synced {} roots", resp["synced"]);
     }
     loop {
-        verify(&c, e, secret, &a.state_dir)?;
+        verify(&c, e, secret, &a.state_dir, &receipts)?;
         if a.once {
             break;
         }

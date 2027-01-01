@@ -400,7 +400,7 @@ pub fn render_with_refresh(d: &Value, period: &str, live: bool) -> String {
             if !v["gpu_pct"].is_null() {
                 pct(&v["gpu_pct"])
             } else if v["gpu_active"].as_bool().unwrap_or(false) {
-                "ACTIVE · % unavailable".into()
+                "Utilization unavailable".into()
             } else {
                 "—".into()
             },
@@ -437,14 +437,14 @@ pub fn render_with_refresh(d: &Value, period: &str, live: bool) -> String {
     put(
         &mut m,
         "activeCnt",
-        format!("{active}/{} working", workers.len()),
+        format!("{active}/{} recent logs", workers.len()),
     );
     let mut out = String::new();
     for w in workers {
-        let _=write!(out,"<div class=\"worker-item {}\"><div><div class=\"prob-tag\">{}</div><div class=\"arm-tag\">{} · {}</div></div><span>{}</span></div>",if w["status"]=="working"{"working"}else{"idle"},esc(&txt(&w["problem"])),esc(&txt(&w["model"])),esc(&txt(&w["id"])),esc(&txt(&w["status"])));
+        let _=write!(out,"<div class=\"worker-item {}\"><div><div class=\"prob-tag\">{}</div><div class=\"arm-tag\">{} · {}</div></div><span>{}</span></div>",if w["status"]=="working"{"working"}else{"idle"},esc(&txt(&w["problem"])),esc(&txt(&w["model"])),esc(&txt(&w["id"])),esc(if w["status"]=="working" {"Recent log"} else if w["status"]=="idle" {"No recent log"} else {"Unknown"}));
     }
     raw(&mut m, "workersList", out);
-    raw(&mut m,"zeroTokenStats",format!("<div><b>Metal search:</b> {}</div><div><b>UHD 770 GPU:</b> {}</div><div><b>NVMe:</b> Linux {} · Mac {}</div><div><b>Iroh leases:</b> {} · <b>Hits:</b> {}</div>",if mac["gpu_active"].as_bool().unwrap_or(false){"recent progress"}else{"no recent progress"},if l["gpu_active"].as_bool().unwrap_or(false){"recent progress"}else{"no recent progress"},esc(&compact(&l["nvme_cur"])),esc(&compact(&mac["nvme_cur"])),esc(&count(&d["leases_issued"])),esc(&count(&d["hits_count"]))));
+    raw(&mut m,"zeroTokenStats",format!("<div><b>Metal search:</b> {}</div><div><b>UHD 770 GPU:</b> {}</div><div><b>NVMe:</b> Linux {} · Mac {}</div><div><b>Iroh leases:</b> {} · <b>Hits:</b> {}</div>",if mac["gpu_active"].as_bool().unwrap_or(false){"recent checkpoint / log"}else{"no recent checkpoint / log"},if l["gpu_active"].as_bool().unwrap_or(false){"recent checkpoint / log"}else{"no recent checkpoint / log"},esc(&compact(&l["nvme_cur"])),esc(&compact(&mac["nvme_cur"])),esc(&count(&d["leases_issued"])),esc(&count(&d["hits_count"]))));
     let mut out = String::new();
     for r in receipts {
         let id = txt(&r["id"]);
@@ -594,7 +594,7 @@ pub fn render_with_refresh(d: &Value, period: &str, live: bool) -> String {
         &mut m,
         "linuxGpuProcess",
         if gp["percent"].is_number() {
-            format!("Rust GPU process engine-time share: {}% across {} process(es), sampled {}s. May exceed 100% across engines.",txt(&gp["percent"]),count(&gp["process_count"]),txt(&gp["sample_seconds"]))
+            format!("Rust GPU process engine-time share: {}% across {} process(es), sampled {}s. Job attribution, not whole-device busy; may exceed 100% across engines.",txt(&gp["percent"]),count(&gp["process_count"]),txt(&gp["sample_seconds"]))
         } else {
             "Rust GPU process engine-time share unavailable".into()
         },
@@ -615,7 +615,7 @@ pub fn render_with_refresh(d: &Value, period: &str, live: bool) -> String {
         let fresh = if engine["active"].as_bool() == Some(true) {
             "recent checkpoint"
         } else {
-            "stale / inactive checkpoint"
+            "checkpoint not recent"
         };
         let _ = write!(
             worker_html,
@@ -632,7 +632,16 @@ pub fn render_with_refresh(d: &Value, period: &str, live: bool) -> String {
             } else {
                 0.0
             };
-            let _=write!(worker_html,"{} · cursor {} / {} · {progress:.1}%<div class=\"meter-track\"><div class=\"meter-fill\" style=\"width:{progress:.2}%;background:var(--cyan)\"></div></div>",esc(&txt(&lease["task"])),esc(&count(&checkpoint["next"])),esc(&count(&lease["end"])));
+            let missing = !(lease["start"].is_number()
+                && lease["end"].is_number()
+                && checkpoint["next"].is_number()
+                && hi > lo);
+            let progress_text = if missing {
+                "completion unavailable".into()
+            } else {
+                format!("{progress:.1}% complete")
+            };
+            let _=write!(worker_html,"{} · cursor {} / {} · {progress_text}<div class=\"meter-track\"><div class=\"meter-fill\" data-missing=\"{missing}\" style=\"width:{progress:.2}%;background:var(--cyan)\"></div></div>",esc(&txt(&lease["task"])),esc(&count(&checkpoint["next"])),esc(&count(&lease["end"])));
         } else if !checkpoint["max_f"].is_null() && n(&checkpoint["max_f"]) > 0.0 {
             let _ = write!(
                 worker_html,
@@ -648,9 +657,50 @@ pub fn render_with_refresh(d: &Value, period: &str, live: bool) -> String {
                 esc(&count(&checkpoint["next"]))
             );
         }
-        let _=write!(worker_html,"<div class=\"worker-note\">Saved {} · activity inferred from checkpoint writes</div></div>",age(&engine["updated"]));
+        let _=write!(worker_html,"<div class=\"worker-note\">Saved {} · checkpoint freshness does not measure CPU/GPU use</div></div>",age(&engine["updated"]));
     }
     raw(&mut m, "macWorker", worker_html);
+    for (key, value) in [
+        ("cpu214BusyBar", &l["cpu_busy_pct"]),
+        ("cpu214Bar", &l["load_per_core_pct"]),
+        ("gpu214Bar", &l["gpu_pct"]),
+        ("ram214Bar", &l["ram_used_pct"]),
+        ("mitm214Bar", &l["mitm_f"]),
+        ("cpuMacBar", &mac["cpu_busy_pct"]),
+        ("gpuMacBar", &mac["gpu_pct"]),
+        ("macRamBar", &mac["ram_used_pct"]),
+        ("mitmMacBar", &mac["mitm_f"]),
+        ("nvmeMacBar", &mac["nvme_cur"]),
+    ] {
+        put(
+            &mut m,
+            &format!("{key}Missing"),
+            if value.is_number() { "false" } else { "true" },
+        );
+    }
+    if !mac["cpu_busy_pct"].is_number() {
+        put(&mut m, "cpuMacPct", "Unavailable");
+    }
+    if !l["cpu_busy_pct"].is_number() {
+        put(&mut m, "cpu214Busy", "Unavailable");
+    }
+    for (device, suffix) in [(l, "214"), (mac, "Mac")] {
+        if !device["gpu_pct"].is_number() {
+            put(&mut m, &format!("gpu{suffix}Pct"), "Unavailable");
+        }
+        if !device["mitm_f"].is_number() {
+            put(&mut m, &format!("mitm{suffix}Text"), "No checkpoint");
+        }
+    }
+    if !mac["ram_used_pct"].is_number() {
+        put(&mut m, "macRam", "Unavailable");
+    }
+    if !l["ram_used_gib"].is_number() {
+        put(&mut m, "ram214Text", "Unavailable");
+    }
+    if !mac["nvme_cur"].is_number() {
+        put(&mut m, "nvmeMacText", "No checkpoint");
+    }
     raw(&mut m, "netCanvas", topology(d));
     raw(&mut m, "sparkCanvas", spark(d));
     // Substitute only template tokens, never recursively interpret feed contents.
@@ -955,6 +1005,15 @@ fn worker_progress(label: &str, checkpoint: &Value, status: &Value) -> String {
     } else {
         0.0
     };
+    let missing = !(checkpoint["start"].is_number()
+        && checkpoint["end"].is_number()
+        && checkpoint["next"].is_number()
+        && end > start);
+    let progress_text = if missing {
+        "completion unavailable".into()
+    } else {
+        format!("{progress:.1}% complete")
+    };
     let fresh = if status["stale"].as_bool() == Some(true) {
         "stale checkpoint"
     } else if status["stale"].as_bool() == Some(false) {
@@ -962,5 +1021,5 @@ fn worker_progress(label: &str, checkpoint: &Value, status: &Value) -> String {
     } else {
         "freshness unavailable"
     };
-    format!("<div class=\"worker-progress\"><b>{}</b> · {}<br>Cursor {} / {} · {:.1}%<div class=\"meter-track\"><div class=\"meter-fill\" style=\"width:{progress:.2}%;background:var(--cyan)\"></div></div><span class=\"worker-note\">{} · {}s old</span></div>",esc(&label.to_uppercase()),esc(&txt(&checkpoint["task"])),esc(&count(&checkpoint["next"])),esc(&count(&checkpoint["end"])),progress,fresh,esc(&txt(&status["age_seconds"])))
+    format!("<div class=\"worker-progress\"><b>{}</b> · {}<br>Cursor {} / {} · {progress_text}<div class=\"meter-track\"><div class=\"meter-fill\" data-missing=\"{missing}\" style=\"width:{progress:.2}%;background:var(--cyan)\"></div></div><span class=\"worker-note\">{} · {}s old</span></div>",esc(&label.to_uppercase()),esc(&txt(&checkpoint["task"])),esc(&count(&checkpoint["next"])),esc(&count(&checkpoint["end"])),fresh,esc(&txt(&status["age_seconds"])))
 }

@@ -89,7 +89,10 @@ pub fn audit(manifest: &Path, oma: &Path, receipts: &Path, brain: &Path) -> Resu
     if receipts.exists() {
         for line in fs::read_to_string(receipts)?.lines().skip(1) {
             let cols: Vec<_> = line.split('\t').collect();
-            if cols.len() >= 8 {
+            if cols.len() >= 8
+                && cols[2] == "live"
+                && ["receipt", "already_received", "identical_to_an_earlier_receipt"].contains(&cols[6])
+            {
                 if let Ok(seq) = cols[7].parse::<u64>() {
                     receipt_map.insert(seq, cols[4].to_owned());
                 }

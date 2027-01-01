@@ -213,39 +213,66 @@ fn llm(
     Ok((text.trim().into(), u))
 }
 fn timed(cmd: &mut Command, seconds: u64) -> Result<Output> {
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(unix)]
-    {
+    use std::io::{Seek, SeekFrom};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CAPTURE_ID: AtomicU64 = AtomicU64::new(0);
+    struct Capture { file: fs::File, path: PathBuf }
+    impl Drop for Capture {
+        fn drop(&mut self) { let _ = fs::remove_file(&self.path); }
+    }
+    fn capture() -> Result<Capture> {
+        for _ in 0..100 {
+            let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+            let path=std::env::temp_dir().join(format!("lts_capture_{}_{}_{}",std::process::id(),stamp,CAPTURE_ID.fetch_add(1,Ordering::Relaxed)));
+            let mut options=fs::OpenOptions::new();
+            options.create_new(true).read(true).write(true);
+            #[cfg(unix)] {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            match options.open(&path) {
+                Ok(file)=>return Ok(Capture{file,path}),
+                Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>continue,
+                Err(e)=>return Err(e.into()),
+            }
+        }
+        anyhow::bail!("could not allocate command capture file")
+    }
+    fn bytes(capture: &mut Capture) -> Result<Vec<u8>> {
+        // Snapshot the length: descendants cannot extend this read indefinitely.
+        let length=capture.file.metadata()?.len();
+        capture.file.seek(SeekFrom::Start(0))?;
+        let mut result=Vec::new();
+        (&mut capture.file).take(length).read_to_end(&mut result)?;
+        Ok(result)
+    }
+    let mut stdout=capture()?;
+    let mut stderr=capture()?;
+    cmd.stdout(Stdio::from(stdout.file.try_clone()?)).stderr(Stdio::from(stderr.file.try_clone()?));
+    #[cfg(unix)] {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    let mut child = cmd.spawn()?;
-    let stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
-    let collect = |mut pipe: Box<dyn Read + Send>| {
-        std::thread::spawn(move || {
-            let mut b = vec![];
-            pipe.read_to_end(&mut b).map(|_| b)
-        })
-    };
-    let a = collect(Box::new(stdout));
-    let b = collect(Box::new(stderr));
-    let start = Instant::now();
+    let mut child=cmd.spawn()?;
+    let start=Instant::now();
     loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(Output {
-                status,
-                stdout: a.join().unwrap()?,
-                stderr: b.join().unwrap()?,
-            });
-        }
-        if start.elapsed() >= Duration::from_secs(seconds) {
-            #[cfg(unix)]
-            unsafe {
-                libc::kill(-(child.id() as i32), libc::SIGKILL);
+        match child.try_wait() {
+            Ok(Some(status))=> {
+                #[cfg(unix)] unsafe { libc::kill(-(child.id() as i32),libc::SIGKILL); }
+                return Ok(Output{status,stdout:bytes(&mut stdout)?,stderr:bytes(&mut stderr)?});
             }
-            let _ = child.kill();
-            let _ = child.wait();
+            Ok(None)=>{},
+            Err(error)=> {
+                #[cfg(unix)] unsafe { libc::kill(-(child.id() as i32),libc::SIGKILL); }
+                let _=child.kill();
+                let _=child.wait();
+                return Err(error.into());
+            }
+        }
+        if start.elapsed()>=Duration::from_secs(seconds) {
+            #[cfg(unix)] unsafe { libc::kill(-(child.id() as i32),libc::SIGKILL); }
+            let _=child.kill();
+            let _=child.wait();
             anyhow::bail!("Command timed out after {seconds}s");
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -311,6 +338,47 @@ fn tail(s: &str, n: usize) -> String {
         .rev()
         .collect()
 }
+fn replace_staged(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path.parent().context("staged file has no parent")?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    use std::io::Write;
+    temporary.write_all(bytes)?;
+    if let Ok(metadata) = fs::metadata(path) {
+        temporary.as_file().set_permissions(metadata.permissions())?;
+    }
+    temporary.as_file().sync_all()?;
+    temporary.persist(path)?;
+    Ok(())
+}
+struct StagingRestore {
+    path: PathBuf,
+    previous: Option<Vec<u8>>,
+    active: bool,
+}
+impl StagingRestore {
+    fn restore(&mut self) -> Result<()> {
+        if self.active {
+            if let Some(bytes) = &self.previous {
+                replace_staged(&self.path, bytes)?;
+            } else {
+                match fs::remove_file(&self.path) {
+                    Ok(()) => {},
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            self.active = false;
+        }
+        Ok(())
+    }
+}
+impl Drop for StagingRestore {
+    fn drop(&mut self) {
+        if let Err(e) = self.restore() {
+            eprintln!("Failed to restore staged proof {}: {e:#}", self.path.display());
+        }
+    }
+}
 fn verify(
     oma: &Path,
     repo: &str,
@@ -349,7 +417,7 @@ fn verify(
         "Unsafe repo path"
     );
     anyhow::ensure!(
-        repo.starts_with("proofs/") && repo.ends_with(".lean"),
+        Regex::new(r"^proofs/[A-Za-z0-9_.'-]+\.lean$")?.is_match(repo),
         "Expected proofs/*.lean path"
     );
     use fs2::FileExt;
@@ -381,8 +449,17 @@ fn verify(
         "Refusing symlink staging path"
     );
     fs::create_dir_all(staged.parent().unwrap())?;
-    let previous = fs::read(&staged).ok();
-    fs::copy(file, &staged)?;
+    anyhow::ensure!(
+        fs::canonicalize(staged.parent().unwrap())?.starts_with(fs::canonicalize(oma)?),
+        "Staging directory escapes repository"
+    );
+    let previous = match fs::read(&staged) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).context("reading preexisting staged proof"),
+    };
+    let mut restore = StagingRestore { path: staged.clone(), previous, active: true };
+    replace_staged(&staged, &fs::read(file)?)?;
     let verdict = std::env::temp_dir().join(format!("harness_verdict_{}.json", std::process::id()));
     let _ = fs::remove_file(&verdict);
     let mut cmd = Command::new("./tools/check.sh");
@@ -400,11 +477,7 @@ fn verify(
         cmd.env("OMA_FC", fc);
     }
     let result = timed(&mut cmd, timeout);
-    if let Some(bytes) = previous {
-        fs::write(&staged, bytes)?;
-    } else {
-        fs::remove_file(&staged)?;
-    }
+    restore.restore()?;
     let v = read(&verdict).unwrap_or(json!({}));
     let _ = fs::remove_file(verdict);
     match result {

@@ -58,6 +58,7 @@ ROUNDS="${LAFTO_ROUNDS:-25}"
 PEER_NAME="${LAFTO_PEER_NAME:-$(hostname -s 2>/dev/null || hostname)}"
 ENABLE_COMPUTE=0
 DRY_RUN=0
+HUNTER_THREADS="${LAFT_HUNTER_THREADS:-}"
 TMP_DIR=""
 
 cleanup() {
@@ -86,6 +87,7 @@ Options:
   --model <MODEL>          Optional model override for your BYO LLM
   --rounds <N>             Number of leased problems to attempt in --public mode (default: 5)
   --peer <NAME>            Custom node name shown in 60FPS Visualizer (default: hostname)
+  --hunter-threads <N>     CPU threads for worker hunters (default: all logical cores)
   --compute                Also start nice-19 0-token native CPU/GPU hunter alongside --public
   --dry-run                Verify OS, hardware, ticket format & checksum table without modifying system
   -h, --help               Show this help
@@ -106,6 +108,7 @@ while [[ $# -gt 0 ]]; do
     --model)     MODEL="${2:-}"; shift 2 ;;
     --rounds)    ROUNDS="${2:-5}"; shift 2 ;;
     --peer)      PEER_NAME="${2:-}"; shift 2 ;;
+    --hunter-threads) HUNTER_THREADS="${2:-}"; shift 2 ;;
     --compute)   ENABLE_COMPUTE=1; shift ;;
     --dry-run)   DRY_RUN=1; shift ;;
     -h|--help)   usage; exit 0 ;;
@@ -308,19 +311,53 @@ fi
 
 start_heartbeat_daemon() {
   mkdir -p "$INSTALL_DIR/runs"
-  nohup python3 - "$ENDPOINT" "$PEER_NAME" "$OS" "$CPU_CORES" "$RAM_GIB" "$GPU_DESC" "$MODE" <<'PYEOF' \
+  nohup python3 - "$ENDPOINT" "$PEER_NAME" "$OS" "$CPU_CORES" "$RAM_GIB" "$GPU_DESC" "$MODE" "$INSTALL_DIR" <<'PYEOF' \
     >> "$INSTALL_DIR/runs/worker_heartbeat.log" 2>&1 &
-import json, os, sys, time, urllib.request
-ep, peer, os_name, cores, ram, gpu, mode = sys.argv[1:8]
+import glob, json, os, re, shutil, subprocess, sys, time, urllib.request
+ep, peer, os_name, cores, ram, gpu, mode, install_dir = sys.argv[1:9]
 tier = "public" if mode == "public" else "private"
+def memory_stats():
+    if sys.platform.startswith("linux"):
+        try:
+            values = {}
+            with open("/proc/meminfo", encoding="ascii") as f:
+                for line in f:
+                    m = re.match(r"(MemTotal|MemAvailable):\s+(\d+)", line)
+                    if m: values[m.group(1)] = int(m.group(2)) * 1024
+            total, avail = values["MemTotal"], values["MemAvailable"]
+            return round((total-avail)/2**30, 2), round(avail/2**30, 2), round((total-avail)*100/total, 1)
+        except Exception: pass
+    return None, None, None
+def gpu_percent():
+    for path in glob.glob("/sys/class/drm/card*/device/gpu_busy_percent"):
+        try: return round(float(open(path, encoding="ascii").read().strip()), 1)
+        except Exception: pass
+    if shutil.which("nvidia-smi"):
+        try:
+            out = subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=1, check=True)
+            vals = [float(x.strip()) for x in out.stdout.splitlines() if x.strip()]
+            return round(sum(vals)/len(vals), 1) if vals else None
+        except Exception: pass
+    return None
+def gpu_active():
+    names = ("worker_gpu_cl.log", "worker_metal.log")
+    for name in names:
+        try:
+            path = os.path.join(install_dir, "runs", name)
+            if os.path.exists(path) and time.time() - os.path.getmtime(path) < 60:
+                return True
+        except Exception: pass
+    return False
 while True:
     try:
         load = os.getloadavg()[0] if hasattr(os, "getloadavg") else 0.0
-        pct = min(99.5, round(100.0 * load / max(1, int(cores)), 1))
+        used, available, ram_pct = memory_stats()
         payload = json.dumps({
             "peer": peer, "tier": tier, "os": os_name.lower(),
             "cpu_cores": int(cores), "ram_gib": int(ram), "gpu": gpu,
-            "cpu_pct": pct, "status": f"iroh_{mode}"
+            "load_1m": round(load, 2), "ram_used_gib": used,
+            "ram_available_gib": available, "ram_used_pct": ram_pct,
+            "gpu_pct": gpu_percent(), "gpu_active": gpu_active(), "status": f"iroh_{mode}"
         }).encode()
         req = urllib.request.Request(f"{ep.rstrip('/')}/heartbeat", data=payload,
                                      headers={"Content-Type": "application/json"}, method="POST")
@@ -335,9 +372,15 @@ PYEOF
 start_compute_worker() {
   local bin_dir="$INSTALL_DIR/.bin"
   mkdir -p "$bin_dir" "$INSTALL_DIR/runs"
-  local safe_threads=$(( CPU_CORES > 4 ? CPU_CORES - 2 : (CPU_CORES > 1 ? CPU_CORES - 1 : 1) ))
+  local safe_threads="${HUNTER_THREADS:-$CPU_CORES}"
+  if [[ ! "$safe_threads" =~ ^[0-9]+$ ]] || (( safe_threads < 1 )); then
+    echo "[ERROR] --hunter-threads must be a positive integer" >&2
+    return 2
+  fi
+  (( safe_threads > CPU_CORES )) && safe_threads="$CPU_CORES"
+  local cpu_threads="$safe_threads"
 
-  echo "[4/4] Building 0-token native compute hunter (${safe_threads}/${CPU_CORES} safe threads, nice 19)..."
+  echo "[4/4] Building 0-token native compute hunters (${safe_threads}/${CPU_CORES} logical cores, nice 19)..."
   if [[ "$OS" == "Darwin" ]] && command -v clang++ >/dev/null 2>&1; then
     if [[ ! -x "$bin_dir/hunter_metal" && -f "$INSTALL_DIR/hunter_metal.mm" ]]; then
       clang++ -O3 -std=c++17 -fobjc-arc -framework Foundation -framework Metal \
@@ -348,13 +391,49 @@ start_compute_worker() {
       echo "      Started Apple Metal + CPU hunter (PID $!)"
     fi
   elif command -v g++ >/dev/null 2>&1 && [[ -f "$INSTALL_DIR/hunter_omp.cpp" ]]; then
+    # The RAM MITM worker uses a 33 GiB working set. Only start it when Linux
+    # reports >=40 GiB available, preserving >=7 GiB for the OS and services.
+    local ram_threads=0
+    local mem_available_gib=0
+    if [[ "$OS" == "Linux" && -f "$INSTALL_DIR/hunter_ram_mitm.cpp" ]]; then
+      mem_available_gib="$(awk '/MemAvailable/{printf "%d", $2 / 1048576; exit}' /proc/meminfo 2>/dev/null || echo 0)"
+      if [[ "$mem_available_gib" =~ ^[0-9]+$ ]] && (( mem_available_gib >= 40 )); then
+        ram_threads="${LAFT_RAM_HUNTER_THREADS:-$((safe_threads / 6))}"
+        [[ ! "$ram_threads" =~ ^[0-9]+$ ]] && ram_threads=0
+        (( ram_threads < 1 )) && ram_threads=1
+        (( ram_threads >= safe_threads )) && ram_threads=$((safe_threads / 4))
+        (( ram_threads < 1 )) && ram_threads=1
+        if [[ ! -x "$bin_dir/hunter_ram_mitm" ]]; then
+          g++ -O3 -march=native -pthread "$INSTALL_DIR/hunter_ram_mitm.cpp" -o "$bin_dir/hunter_ram_mitm" || {
+            echo "[WARN] RAM MITM build failed; keeping CPU/GPU hunters active" >&2
+            ram_threads=0
+          }
+        fi
+        if (( ram_threads > 0 )); then
+          if pgrep -f "$bin_dir/hunter_ram_mitm" >/dev/null 2>&1; then
+            echo "      RAM MITM hunter already running; not starting a duplicate"
+            ram_threads=0
+          else
+            nohup nice -n 19 "$bin_dir/hunter_ram_mitm" "$ram_threads" "${LAFT_RAM_START_F:-100}" \
+              >> "$INSTALL_DIR/runs/worker_ram_mitm.log" 2>&1 &
+            echo "      Started 33 GiB RAM MITM hunter (${ram_threads}T, >=7 GiB launch reserve, PID $!)"
+          fi
+        fi
+      else
+        echo "      RAM MITM skipped: ${mem_available_gib} GiB available; needs >=40 GiB to preserve a 7 GiB reserve"
+      fi
+    fi
+    if (( ram_threads > 0 )); then
+      cpu_threads=$((safe_threads - ram_threads))
+      (( cpu_threads < 1 )) && cpu_threads=1
+    fi
     if [[ ! -x "$bin_dir/hunter_omp" ]]; then
       g++ -O3 -march=native -fopenmp "$INSTALL_DIR/hunter_omp.cpp" -o "$bin_dir/hunter_omp" 2>/dev/null || \
         g++ -O3 -fopenmp "$INSTALL_DIR/hunter_omp.cpp" -o "$bin_dir/hunter_omp"
     fi
-    OMP_NUM_THREADS="$safe_threads" nohup nice -n 19 "$bin_dir/hunter_omp" \
+    OMP_NUM_THREADS="$cpu_threads" nohup nice -n 19 "$bin_dir/hunter_omp" \
       >> "$INSTALL_DIR/runs/worker_omp.log" 2>&1 &
-    echo "      Started OpenMP CPU hunter (${safe_threads}T, PID $!)"
+    echo "      Started OpenMP CPU hunter (${cpu_threads}T, PID $!)"
     if command -v gcc >/dev/null 2>&1 && [[ -f "$INSTALL_DIR/hunter_gpu_cl.c" ]]; then
       if [[ ! -x "$bin_dir/hunter_gpu_cl" ]]; then
         gcc -O3 "$INSTALL_DIR/hunter_gpu_cl.c" -lOpenCL -o "$bin_dir/hunter_gpu_cl" 2>/dev/null || true

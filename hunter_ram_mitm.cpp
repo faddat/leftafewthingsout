@@ -34,10 +34,10 @@ static constexpr u64 SIEVE_BYTES = 1ULL << 30;            // 1 GiB
 static constexpr u64 SIEVE_BITS  = SIEVE_BYTES * 8ULL;    // 8,589,934,592 odd numbers
 static constexpr u64 SIEVE_MAX   = SIEVE_BITS * 2ULL - 1; // 17,179,869,183
 
-// 16 GiB Meet-in-the-Middle open-addressed 64-bit hash table: 2^31 slots x 8 bytes = 16 GiB!
+// 32 GiB Meet-in-the-Middle open-addressed 64-bit hash table: 2^32 slots x 8 bytes = 32 GiB!
 // Each non-zero slot stores packed (hash_tag : 34 bits | a : 10 bits | b : 10 bits | c : 10 bits)
 // for a <= b <= c <= 1023 (or sliding window [BASE, BASE+1024) per epoch -> searches arbitrarily high f!).
-static constexpr u64 MITM_SLOTS = 1ULL << 31;             // 2,147,483,648 slots = 16 GiB
+static constexpr u64 MITM_SLOTS = 1ULL << 32;             // 4,294,967,296 slots = 32 GiB
 static constexpr u64 MITM_MASK  = MITM_SLOTS - 1ULL;
 
 static inline u128 pow6_128(u64 x) {
@@ -180,8 +180,8 @@ int main(int argc, char **argv) {
         std::fflush(stdout);
     }
 
-    // 2. Allocate 16 GiB Meet-in-the-Middle hash table for Euler Sextic (74 pts): a^6+b^6+c^6 = f^6-d^6-e^6
-    // Free 1 GiB sieve first or keep both (total = 17 GiB, super safe on 62-64 GiB RAM!).
+    // 2. Allocate 32 GiB Meet-in-the-Middle hash table for Euler Sextic (74 pts): a^6+b^6+c^6 = f^6-d^6-e^6
+    // Together with the 1 GiB sieve, keep at least 7 GiB available before launching this on a 62-64 GiB host.
     std::vector<u64> table(MITM_SLOTS, 0ULL);
     std::printf("MITM_TABLE_ALLOCATED | bytes=%llu | ts=%ld\n",
                 (unsigned long long)(MITM_SLOTS * sizeof(u64)), (long)std::time(nullptr));
@@ -192,8 +192,8 @@ int main(int argc, char **argv) {
     std::vector<u128> p6(MAX_X + 1, 0);
     for (u32 i = 1; i <= MAX_X; ++i) p6[i] = pow6_128(i);
 
-    // Continuous sliding-window MITM epochs so the 16 GiB RAM table NEVER sits idle or exits!
-    // Epoch e covers a,b,c in [1 + 1024*e, 1024*(e+1)] (~179M triples per 16 GiB epoch, 8.3% load factor).
+    // Continuous sliding-window MITM epochs so the 32 GiB RAM table NEVER sits idle or exits!
+    // Epoch e covers a,b,c in [1 + 1024*e, 1024*(e+1)] (~179M triples per 32 GiB epoch, 4.2% load factor).
     const u32 WIN = 1023;
     for (u32 epoch = 0; ; ++epoch) {
         u32 base = epoch * WIN;

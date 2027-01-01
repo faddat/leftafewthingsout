@@ -165,6 +165,65 @@
   .pub-lb-row .handle { color: #f8fafc; font-weight: 700; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pub-lb-row .credit { color: var(--gold); font-weight: 700; }
   .pub-empty { font-size: 10.5px; color: var(--muted); margin-top: 4px; }
+  body {overflow:auto;background:radial-gradient(ellipse at 28% 0%,#102239,transparent 60%),#050912}
+  .hud {position:relative;min-height:100vh;grid-template-rows:auto 146px minmax(530px,1fr) 164px;gap:12px;padding:14px}
+  .left-col,.right-col,.center-stage {grid-row:3}
+  .left-col,.right-col {max-height:max(530px,calc(100vh - 440px))}
+  .left-col>.panel,.right-col>.panel {flex-shrink:0;min-height:min-content}
+  .bottom-bar {grid-row:4}
+  .panel {border-color:#23354b;border-radius:15px;box-shadow:0 6px 18px #0002}
+  .topbar {background:transparent;border:none;box-shadow:none;padding:5px 6px 9px}
+  .brand h1 {font:650 23px system-ui;letter-spacing:-.8px}
+  .brand span {color:#9bb1ca}
+  .dot {box-shadow:0 0 14px #34d39999}
+  .overview {grid-column:1/-1;display:grid;grid-template-columns:1.12fr 1fr 1fr;gap:12px}
+  .overview article {display:flex;flex-direction:column;justify-content:space-between;padding:13px 17px;background:radial-gradient(ellipse at 0 0,var(--wash),transparent 85%),#0b1422;border-top-color:var(--accent);font:13px system-ui;font-variant-numeric:tabular-nums}
+  .score {--accent:#56e5bc;--wash:#113935}
+  .activity {--accent:#65ceff;--wash:#10334e}
+  .pulse {--accent:#c1adff;--wash:#262448}
+  .overview header,.overview footer,.siteStats {display:flex;align-items:center;justify-content:space-between;gap:6px}
+  .overview header {color:var(--accent);font-weight:650;font-size:14px}
+  .overview footer,.overview header span,.siteStats,.numbers span {font-size:12px;color:#b5c6da;font-weight:450}
+  a {color:inherit;text-decoration:none}
+  a:hover {text-decoration:underline}
+  .tabs {background:#03091480;border-radius:9px;padding:3px}
+  button {font:600 12px system-ui;color:#aac0d3;border:0;background:transparent;padding:4px 10px;border-radius:6px;cursor:pointer}
+  button[aria-pressed=true] {background:#204942;color:#92ffda}
+  .numbers {display:flex;align-items:baseline;gap:7px;color:#b5c6da}
+  .numbers strong {font-size:31px;letter-spacing:-1px;color:var(--accent);margin-right:6px}
+  .numbers b,.siteStats b {display:block;color:white;font-size:23px;letter-spacing:-.6px}
+  .numbers span {margin-left:auto}
+  .rail {height:4px;background:#263644;border-radius:4px}
+  .rail i {display:block;height:100%;background:linear-gradient(90deg,#258f85,#68ffcf);border-radius:4px}
+  #hours {display:flex;gap:3px;align-items:end;height:31px}
+  #hours i {flex:1;border-radius:3px 3px 1px 1px;background:linear-gradient(#83deff,#287fbf)}
+  #hours i:hover {background:white}
+  .siteStats {padding-bottom:8px;border-bottom:1px solid #ffffff14}
+  .receipt-row {gap:6px}
+  .receipt-row .pid {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+  .receipt-row time {color:var(--muted)}
+  @media(max-width:1150px){
+    .hud {grid-template-columns:1fr 1fr;grid-template-rows:auto auto 540px auto auto}
+    .topbar,.center-stage,.bottom-bar {grid-column:1/-1}
+    .left-col,.right-col {grid-row:4;grid-column:auto;max-height:none}
+    .bottom-bar {grid-row:5}
+    .overview {grid-template-columns:1fr 1fr}
+    .overview article {min-height:150px}
+    .pulse {grid-column:1/-1}
+    .topbar {flex-wrap:wrap;gap:12px}
+  }
+  @media(max-width:760px){
+    .hud,.overview,.bottom-bar {display:flex;flex-direction:column}
+    .hud {padding:8px}
+    .center-stage {height:520px;overflow-x:auto}
+    #netCanvas {min-width:670px}
+    .stage-header,.stage-legend {min-width:640px}
+    .top-kpis {flex-wrap:wrap;gap:12px}
+    .kpi {text-align:left}
+    .overview article {padding:12px}
+    .numbers b,.siteStats b {font-size:20px}
+    .overview footer {font-size:11px}
+  }
 </style>
 </head>
 <body>
@@ -174,33 +233,52 @@
     <div class="brand">
       <div class="dot"></div>
       <div>
-        <h1>LEFTAFEWTHINGSOUT // 60FPS IROH SWARM TOPOLOGY</h1>
-        <span id="subStatus">Encrypted Iroh P2P QUIC · Sole Signer &amp; API Key Host: MacBook M2 Max · Credit: @faddat</span>
+        <h1>LeftAFewThingsOut</h1>
+        <span id="subStatus">Iroh swarm &nbsp; / &nbsp; MacBook M2 Max · signer</span>
       </div>
     </div>
     <div class="top-kpis">
-      <div class="kpi"><div class="val emerald" id="kpiPts">4,347</div><div class="lbl">v2 Liquid Pts</div></div>
-      <div class="kpi"><div class="val cyan" id="kpiRoots">105</div><div class="lbl">Full Roots</div></div>
-      <div class="kpi"><div class="val amber" id="kpiReceipts">2,627</div><div class="lbl">Signed Receipts</div></div>
+      <div class="kpi"><div class="val emerald" id="kpiPts">—</div><div class="lbl">Audit pts · Jan 2</div></div>
+      <div class="kpi"><div class="val cyan" id="kpiRoots">—</div><div class="lbl">Audited roots</div></div>
+      <div class="kpi"><div class="val amber" id="kpiReceipts">—</div><div class="lbl">Local receipts</div></div>
       <div class="kpi"><div class="val gold" id="kpiPublic">0</div><div class="lbl">Public BYO-LLM</div></div>
       <div class="kpi"><div class="val emerald" id="kpiFps">60 FPS</div><div class="lbl">Render Rate</div></div>
     </div>
   </div>
 
+  <section class="overview">
+    <article class="panel score">
+      <header><a href="https://lefttosolve.com/a/faddat" target="_blank" rel="noopener">@faddat ↗</a><div class="tabs"><button aria-pressed="true" data-period="all">All time</button><button aria-pressed="false" data-period="week">This week</button></div></header>
+      <div class="numbers"><strong id="rank">—</strong><b id="points">—</b> pts <span id="results"></span></div>
+      <div class="rail"><i id="chase"></i></div>
+      <footer><span id="gap">Reading leaderboard…</span><span id="boardAge"></span></footer>
+    </article>
+    <article class="panel activity">
+      <header>New local receipts <span>Last 24 hours</span></header>
+      <div class="numbers"><strong id="volume">—</strong><span id="delta"></span></div>
+      <div id="hours" role="img" aria-label="New receipts per hour, oldest first"></div>
+      <footer><span id="lastReceipt">Waiting for log…</span><span id="repeats"></span></footer>
+    </article>
+    <article class="panel pulse">
+      <header><a href="https://lefttosolve.com/" target="_blank" rel="noopener">Left to Solve ↗</a><span id="siteAge"></span></header>
+      <div class="siteStats"><div><b id="solved">—</b>Solved today</div><div><b id="claims">—</b>Claims today</div><div><b id="open">—</b>Open catalog</div></div>
+      <footer id="agents">Reading site activity…</footer>
+    </article>
+  </section>
   <!-- LEFT COLUMN: HARDWARE CAPACITY CONSUMED -->
   <div class="left-col">
     <div class="panel">
       <h2><span>Linux .214 (Iroh Hub)</span><span id="load214">Load --</span></h2>
       <div class="meter-row">
-        <div class="meter-head"><span>i5-12600K (16T CPU)</span><span id="cpu214Pct">--%</span></div>
+        <div class="meter-head"><span>System load / 16T CPU</span><span id="cpu214Pct">--</span></div>
         <div class="meter-track"><div class="meter-fill" id="cpu214Bar" style="width:0%;background:var(--cyan)"></div></div>
       </div>
       <div class="meter-row">
-        <div class="meter-head"><span>Intel UHD 770 OpenCL</span><span id="gpu214Pct">--%</span></div>
+        <div class="meter-head"><span>Intel UHD 770 OpenCL</span><span id="gpu214Pct">--</span></div>
         <div class="meter-track"><div class="meter-fill" id="gpu214Bar" style="width:0%;background:var(--amber)"></div></div>
       </div>
       <div class="meter-row">
-        <div class="meter-head"><span>62.5G RAM + Cache</span><span id="ram214Text">--</span></div>
+        <div class="meter-head"><span>Memory</span><span id="ram214Text">--</span></div>
         <div class="meter-track"><div class="meter-fill" id="ram214Bar" style="width:0%;background:var(--emerald)"></div></div>
       </div>
       <div class="meter-row">
@@ -212,11 +290,11 @@
     <div class="panel">
       <h2><span>MacBook M2 Max (Signer)</span><span id="loadMac">Load --</span></h2>
       <div class="meter-row">
-        <div class="meter-head"><span>Apple M2 Max (12C CPU)</span><span id="cpuMacPct">--%</span></div>
+        <div class="meter-head"><span>System load / 12C CPU</span><span id="cpuMacPct">--</span></div>
         <div class="meter-track"><div class="meter-fill" id="cpuMacBar" style="width:0%;background:var(--cyan)"></div></div>
       </div>
       <div class="meter-row">
-        <div class="meter-head"><span>M2 Max Metal GPU</span><span id="gpuMacPct">--%</span></div>
+        <div class="meter-head"><span>M2 Max Metal GPU</span><span id="gpuMacPct">--</span></div>
         <div class="meter-track"><div class="meter-fill" id="gpuMacBar" style="width:0%;background:var(--amber)"></div></div>
       </div>
       <div class="meter-row">
@@ -230,7 +308,7 @@
     </div>
 
     <div class="panel">
-      <h2><span>Pareto: Pts / 1M NC Tok</span><span>v1 = 18.1</span></h2>
+      <h2><span>Audit · pts / 1M noncache</span><span>Jan 2</span></h2>
       <div id="paretoList"></div>
     </div>
   </div>
@@ -281,11 +359,11 @@
   <!-- BOTTOM BAR: 60FPS SPARKLINE + RECEIPTS + WHO-IS-CONNECTED-TO-WHO TABLE -->
   <div class="bottom-bar">
     <div class="panel">
-      <h2><span>60FPS Rolling Capacity (CPU / GPU / RAM)</span><span id="irohBadge">IROH v2</span></h2>
+      <h2><span>Load · GPU · RAM</span><span id="irohBadge">IROH v2</span></h2>
       <div class="spark-wrap"><canvas class="spark" id="sparkCanvas"></canvas></div>
     </div>
     <div class="panel">
-      <h2><span>Latest SSH-Signed Kernel Receipts</span><span id="cascadeBadge">Rescues 9/9</span></h2>
+      <h2><span>Recent receipts</span><span id="cascadeBadge">—</span></h2>
       <div class="receipt-list" id="receiptList"></div>
     </div>
     <div class="panel">
@@ -312,7 +390,7 @@ let W = 600, H = 450, DPR = Math.min(window.devicePixelRatio || 1, 2);
 let SW = 300, SH = 96;
 
 function resize() {
-  const r = stage.getBoundingClientRect();
+  const r = netCanvas.getBoundingClientRect();
   W = Math.max(200, Math.floor(r.width));
   H = Math.max(200, Math.floor(r.height));
   netCanvas.width = Math.floor(W * DPR);
@@ -368,6 +446,11 @@ function buildNodes() {
   const peerKeys = Object.keys(peers);
   const winPeers = peerKeys.filter(k => k.startsWith("win-"));
   const mobPeers = peerKeys.filter(k => k.startsWith("mobile-"));
+  const jacob = peers["jacob-asrock-z690mitx"] || null;
+  const jacobCores = Math.max(1, jacob?.cpu_cores ?? 1);
+  const jacobLoad = jacob?.load_1m ?? (jacob?.cpu_pct != null ? jacob.cpu_pct * jacobCores / 100 : null);
+  const jacobPct = jacobLoad != null ? jacobLoad / jacobCores * 100 : null;
+  const jacobMetric = jacobLoad != null ? `load ${jacobLoad.toFixed(1)}/${jacobCores}` : "connected";
   const l = telemetry?.linux214 || {};
   const m = telemetry?.macbook || {};
   const rtt = telemetry?.iroh_rtt_ms > 0 ? `${telemetry.iroh_rtt_ms} ms` : "QUIC";
@@ -380,26 +463,26 @@ function buildNodes() {
     {
       id: "mac", label: "MacBook M2 Max", ip: "LOCAL · SOLE SIGNER",
       sub: "12C · Metal GPU · API Keys", x: W * 0.24, y: H * 0.44, r: 30,
-      color: "#34d399", online: true, load: m.cpu_pct ?? 92,
-      detail: `Host: macbook-m2-max (Sole Signer & LLM Hub)\nCPU: ${m.cpu_pct ?? 0}% (12C) · GPU: Metal ${m.gpu_pct ?? 0}%\nNVMe: ${fmtB(m.nvme_cur)} / 274.8B · MITM f=${m.mitm_f ?? 0}\nSecurity: Holds ALL API keys & SSH submit key`
+      color: "#34d399", online: true, load: m.load_per_core_pct ?? 0,
+      detail: `Host: macbook-m2-max (Sole Signer & LLM Hub)\n1-minute system load: ${(m.loadavg?.[0] ?? 0).toFixed(1)} / ${m.cpu_cores ?? 12} logical cores\nGPU: Metal ${m.gpu_pct != null ? `${m.gpu_pct}% measured` : (m.gpu_active ? "active; utilization telemetry unavailable" : "idle/not reported")}\nNVMe: ${fmtB(m.nvme_cur)} / 274.8B · MITM f=${m.mitm_f ?? 0}\nSecurity: Holds ALL API keys & SSH submit key`
     },
     {
       id: "hub", label: "Linux .214 Hub", ip: "192.168.18.214 · IROH HUB",
       sub: "16T · UHD 770 · 12 Lean Slots", x: W * 0.60, y: H * 0.44, r: 33,
-      color: "#38bdf8", online: telemetry?.iroh_ok ?? true, load: l.cpu_pct ?? 95,
-      detail: `Host: ${l.host || "onnig-z690mitxax"} (Zero-Cred Worker Hub)\nCPU: ${l.cpu_pct ?? 0}% (16T) · GPU: UHD 770 OpenCL\nRAM: ${l.ram_used_gib ?? 0}G + ${l.ram_cached_gib ?? 0}G cache / 62.5G\nIroh RTT: ${rtt} · Leases: ${telemetry?.leases_issued ?? 0}`
+      color: "#38bdf8", online: telemetry?.iroh_ok ?? true, load: l.load_per_core_pct ?? 0,
+      detail: `Host: ${l.host || "onnig-z690mitxax"} (Zero-Cred Worker Hub)\n1-minute system load: ${(l.loadavg?.[0] ?? 0).toFixed(1)} / ${l.cpu_cores ?? 16} logical cores\nGPU: UHD 770 OpenCL ${l.gpu_pct != null ? `${l.gpu_pct}% measured` : (l.gpu_active ? "active; utilization telemetry unavailable" : "idle/not reported")}\nRAM: ${l.ram_used_gib ?? 0} / ${l.ram_total_gib ?? 62.5} GiB used (${l.ram_available_gib ?? "?"} GiB available)\nIroh RTT: ${rtt} · Leases: ${telemetry?.leases_issued ?? 0}`
     },
     {
-      id: "llm", label: "Gemini LLM Fleet", ip: "10 PROVERS (NEON/HYD/CARB)",
-      sub: "4,347 Liquid Pts · 105 Roots", x: W * 0.22, y: H * 0.16, r: 22,
-      color: "#e879f9", online: true, load: 95,
-      detail: `10 Active Prover Agents (Neon / Hydrogen / Carbon)\nKeys strictly on MacBook M2 Max\nCascade Rescues: 9 / 9 (100%)`
+      id: "llm", label: "Gemini LLM Fleet", ip: "NEON / HYDROGEN / CARBON",
+      sub: `Audit · ${num(telemetry?.v2_summary?.liquid_pts)} pts`, x: W * 0.22, y: H * 0.16, r: 22,
+      color: "#e879f9", online: !!telemetry?.workers?.some(w=>w.status==="working"), load: 0,
+      detail: "Jan 2 local audit · estimated points before site credit"
     },
     {
       id: "lts", label: "lefttosolve.com", ip: "HTTPS /api/submit",
-      sub: `${(telemetry?.total_receipts || 2627).toLocaleString()} Signed Receipts`, x: W * 0.56, y: H * 0.16, r: 22,
-      color: "#34d399", online: true, load: 88,
-      detail: `SSH-signed submissions from MacBook ONLY\nCredit: @faddat\nCumulative Receipts: ${telemetry?.total_receipts || 2627}`
+      sub: `${(telemetry?.total_receipts ?? "—").toLocaleString()} Local receipts`, x: W * 0.56, y: H * 0.16, r: 22,
+      color: "#34d399", online: !!telemetry?.feeds?.site?.value && !telemetry.feeds.site.stale, load: 0,
+      detail: `SSH-signed submissions from MacBook ONLY\nCredit: @faddat\nCumulative Receipts: ${telemetry?.total_receipts ?? "—"}`
     },
     {
       id: "gh", label: "GitHub Public", ip: "faddat/leftafewthingsout",
@@ -421,9 +504,11 @@ function buildNodes() {
     },
     {
       id: "box234", label: "Jacob .234", ip: "192.168.18.234",
-      sub: "Ping OK · Waiting SSH :22", x: W * 0.50, y: H * 0.79, r: 20,
-      color: "#fb7185", online: false, load: 0,
-      detail: `Host: jacob@192.168.18.234\nICMP Ping: UP (ttl=64)\nSSH Port 22: Closed — enable sshd / Remote Login to join`
+      sub: jacob ? `IROH WORKER · ${jacobMetric}` : "IROH peer offline", x: W * 0.50, y: H * 0.79, r: 20,
+      color: jacob ? "#34d399" : "#fb7185", online: Boolean(jacob), load: Math.min(100, jacobPct ?? 0), centerText: jacob && jacobPct == null ? "UP" : null,
+      detail: jacob
+        ? `Host: ${jacob.peer || "jacob-asrock-z690mitx"}\nTransport: private Iroh QUIC via Linux hub\n${jacobMetric}\nRAM: ${jacob.ram_used_gib ?? "?"} / ${jacob.ram_gib ?? "?"} GiB${jacob.ram_available_gib != null ? ` (${jacob.ram_available_gib} GiB available)` : ""}\nGPU: ${jacob.gpu_pct != null ? `${jacob.gpu_pct}% active · ` : ""}${jacob.gpu || "telemetry unavailable"}\nStatus: ${jacob.status || "connected"}`
+        : `Host: Jacob .234\nIroh peer heartbeat is not present in current hub telemetry.`
     },
     {
       id: "mob", label: "Android & iOS", ip: "MOBILE APP (CI SHIPPING)",
@@ -432,6 +517,30 @@ function buildNodes() {
       detail: mobPeers.length ? `Connected mobile peers: ${mobPeers.join(", ")}` : `Android (GLES 3.1) + iOS (Metal) + BYOK LLM\nBuilt via GitHub Actions CI`
     },
   ];
+
+  // Show every live Iroh peer from hub telemetry, including peers that are not
+  // registered as public BYO-LLM nodes. The route is hub-mediated, not a direct
+  // MacBook-to-worker TCP connection.
+  const knownPeerNames = new Set([
+    "macbook-m2-max", "jacob-asrock-z690mitx", l.host || "onnig-z690mitxax",
+    ...peerKeys.filter(k => k.startsWith("win-") || k.startsWith("mobile-")),
+    ...pubNodes.map(pn => pn.handle).filter(Boolean),
+  ]);
+  const extraPeers = Object.entries(peers).filter(([name]) => !knownPeerNames.has(name));
+  extraPeers.forEach(([name, peer], i) => {
+    const cores = Math.max(1, peer.cpu_cores ?? 1);
+    const load = peer.load_1m ?? ((peer.cpu_pct ?? 0) * cores / 100);
+    const slug = name.replace(/[^a-zA-Z0-9_-]/g, "-");
+    nodes.push({
+      id: `peer-${slug}`, label: peer.peer || name,
+      ip: `${String(peer.tier || "private").toUpperCase()} · IROH`,
+      sub: `${peer.status || "connected"} · load ${load.toFixed(1)}/${cores}`,
+      x: W * 0.84, y: H * (0.58 + Math.min(i, 2) * 0.10), r: 19,
+      color: peer.tier === "public" ? gold : "#34d399", online: true,
+      load: Math.min(100, load / cores * 100),
+      detail: `Host: ${peer.peer || name}\nTransport: Iroh QUIC via Linux hub\n1-minute system load: ${load.toFixed(1)} / ${cores} logical cores\nRAM: ${peer.ram_used_gib ?? "?"} / ${peer.ram_gib ?? "?"} GiB${peer.ram_available_gib != null ? ` (${peer.ram_available_gib} GiB available)` : ""}\nGPU: ${peer.gpu_pct != null ? `${peer.gpu_pct}% measured · ` : ""}${peer.gpu || "telemetry unavailable"}\nStatus: ${peer.status || "connected"}`
+    });
+  });
 
   if (pubNodes.length === 0) {
     nodes.push({
@@ -469,16 +578,27 @@ function buildEdges() {
   const rtt = telemetry?.iroh_rtt_ms > 0 ? `${telemetry.iroh_rtt_ms}ms` : "QUIC";
   const proto = publicProtocol();
   const pubNodes = Array.isArray(proto.public_nodes) ? proto.public_nodes : [];
+  const jacobOnline = Boolean(telemetry?.peers?.["jacob-asrock-z690mitx"]);
+  const knownPeerNames = new Set([
+    "macbook-m2-max", "jacob-asrock-z690mitx", telemetry?.linux214?.host || "onnig-z690mitxax",
+    ...Object.keys(telemetry?.peers || {}).filter(k => k.startsWith("win-") || k.startsWith("mobile-")),
+    ...(publicProtocol().public_nodes || []).map(pn => pn.handle).filter(Boolean),
+  ]);
+  const extraPeerNames = Object.keys(telemetry?.peers || {}).filter(name => !knownPeerNames.has(name));
   const edges = [
     { a: "mac", b: "hub",    color: "#38bdf8", label: `IROH QUIC :7420 & SSH :2222 (${rtt})`, curve: -24, thick: 3.0 },
-    { a: "mac", b: "llm",    color: "#e879f9", label: "10× GEMINI API", curve: -18, thick: 2.2 },
+    { a: "mac", b: "llm",    color: "#e879f9", label: "GEMINI API", curve: -18, thick: 2.2 },
     { a: "mac", b: "lts",    color: "#34d399", label: "SSH-SIGNED SUBMIT", curve: -26, thick: 2.2 },
     { a: "lts", b: "gh",     color: "#94a3b8", label: "15m / 1h SYNC", curve: -14, thick: 1.5 },
     { a: "hub", b: "nvme",   color: "#fbbf24", label: "MMAP / SHM", curve: 0,   thick: 2.2 },
     { a: "win", b: "hub",    color: "#fbbf24", label: "IROH QUIC (WIN)", curve: 18, thick: 1.8 },
-    { a: "box234", b: "hub", color: "#fb7185", label: "AWAITING SSH :22", curve: 10, thick: 1.5 },
+    { a: "box234", b: "hub", color: jacobOnline ? "#34d399" : "#64748b", label: jacobOnline ? "IROH QUIC · JACOB" : "JACOB OFFLINE", curve: 10, thick: jacobOnline ? 1.8 : 1.0 },
     { a: "mob", b: "hub",    color: "#fb7185", label: "IROH / HTTP (MOBILE)", curve: 22, thick: 1.8 },
   ];
+  for (const name of extraPeerNames) {
+    const slug = name.replace(/[^a-zA-Z0-9_-]/g, "-");
+    edges.push({ a: `peer-${slug}`, b: "hub", color: "#34d399", label: "IROH QUIC · HUB ROUTE", curve: 8, thick: 1.5 });
+  }
   if (pubNodes.length === 0) {
     edges.push({
       a: "pubgate", b: "hub", color: "#f59e0b",
@@ -670,9 +790,10 @@ function render(now) {
     const drawWave = (arr, color) => {
       sctx.beginPath();
       for (let i = 0; i < arr.length; i++) {
+        if(arr[i] == null) continue;
         const x = (i / (arr.length - 1)) * SW;
         const y = SH - (Math.min(100, Math.max(0, arr[i])) / 100) * (SH - 12) - 6;
-        if (i === 0) sctx.moveTo(x, y); else sctx.lineTo(x, y);
+        if (i === 0 || arr[i-1] == null) sctx.moveTo(x, y); else sctx.lineTo(x, y);
       }
       sctx.strokeStyle = color;
       sctx.lineWidth = 2;
@@ -693,14 +814,67 @@ function fmtB(n) {
   return n.toLocaleString();
 }
 
+const el = id => document.getElementById(id);
+const num = n => n == null ? "—" : n.toLocaleString();
+const age = ts => {
+  const minutes = Math.max(0, Math.floor((Date.now()/1000-ts)/60));
+  return minutes < 1 ? "just now" : minutes < 60 ? minutes+"m ago" : minutes < 1440 ? Math.floor(minutes/60)+"h ago" : Math.floor(minutes/1440)+"d ago";
+};
+let period = "all";
+document.querySelectorAll("[data-period]").forEach(button => button.onclick = () => {
+  period = button.dataset.period;
+  document.querySelectorAll("[data-period]").forEach(b => b.setAttribute("aria-pressed", b === button));
+  overview(telemetry || {});
+});
+function overview(d) {
+  const {board,site} = d.feeds || {};
+  const stamp = (feed, ts=feed?.fetched) => !ts ? (feed?.stale ? "Unavailable" : "Loading…") :
+    (feed.stale || Date.now()/1000-ts>600 ? "Stale · " : "") + age(ts);
+  el("boardAge").textContent = stamp(board);
+  el("siteAge").textContent = stamp(site,site?.value?.counted/1000 || site?.fetched);
+  const row = board?.value?.[period];
+  el("rank").textContent = row ? "#"+row.rank : "—";
+  el("points").textContent = num(row?.points);
+  el("results").textContent = row ? num(row.results)+(period==="all"?" Lean proofs":" accepted results") : "";
+  el("gap").textContent = row?.ahead ? num(row.ahead.points-row.points)+" pts behind "+row.ahead.handle :
+    row ? "Leading the board" : board?.value ? "Outside published standings" : "Standings pending";
+  el("chase").style.width = (row ? Math.min(100,100*row.points/Math.max(1,row.ahead?.points ?? row.points)) : 0)+"%";
+  const s = site?.value;
+  for (const key of ["solved","claims","open"]) el(key).textContent = num(s?.[key]);
+  el("agents").textContent = s ? num(s.agents)+" live agents across "+num(s.problems)+" problems" : "Site activity unavailable";
+  const a = d.activity;
+  if (!a) {
+    for(const key of ["volume","delta","repeats","hours"]) el(key).textContent="";
+    el("lastReceipt").textContent="Receipt log unavailable";
+    return;
+  }
+  const count = a.bins.reduce((x,y)=>x+y,0), diff = count-a.previous;
+  el("volume").textContent = num(count);
+  el("delta").textContent = (diff>0?"+":"")+num(diff)+" vs prior 24h";
+  el("repeats").textContent = num(a.repeats)+" repeats excluded";
+  el("lastReceipt").textContent = d.recent_receipts.length ? "Latest "+age(d.recent_receipts[0].ts) : "No receipts yet";
+  const bars = el("hours");
+  if (bars.dataset.values !== a.bins.join()) {
+    bars.dataset.values = a.bins.join();
+    bars.replaceChildren(...a.bins.map((n,i)=>{
+      const bar = document.createElement("i");
+      bar.style.height = n ? Math.max(10,100*n/Math.max(...a.bins))+"%" : "2px";
+      bar.style.opacity = n ? 1 : .32;
+      bar.title = (24-i)+"–"+(23-i)+" hours ago · "+num(n)+" new receipts";
+      return bar;
+    }));
+  }
+}
 function updateDom(d) {
   telemetry = d;
+  overview(d);
+  el("subStatus").textContent = "Iroh swarm · signer M2 Max · updated "+age(d.ts);
   document.getElementById("kpiPts").textContent = (d.v2_summary?.liquid_pts || 0).toLocaleString();
   document.getElementById("kpiRoots").textContent = (d.v2_summary?.roots || 0).toLocaleString();
-  document.getElementById("kpiReceipts").textContent = (d.total_receipts || 0).toLocaleString();
+  document.getElementById("kpiReceipts").textContent = num(d.total_receipts);
   const proto = d.public_protocol || {};
   document.getElementById("kpiPublic").textContent = String(proto.public_nodes_online ?? 0);
-  document.getElementById("cascadeBadge").textContent = `Rescues ${d.v2_summary?.cascade_rescues || "9/9"}`;
+  document.getElementById("cascadeBadge").textContent = "Local log";
   document.getElementById("irohBadge").textContent = d.iroh_ok ? `IROH v${d.iroh_version} LIVE` : "RECONNECTING";
 
   const peerKeys = Object.keys(d.peers || {});
@@ -712,21 +886,21 @@ function updateDom(d) {
 
   const l = d.linux214 || {};
   document.getElementById("load214").textContent = `Load ${(l.loadavg?.[0] ?? 0).toFixed(1)}/16T`;
-  document.getElementById("cpu214Pct").textContent = `${l.cpu_pct ?? 0}%`;
-  document.getElementById("cpu214Bar").style.width = `${l.cpu_pct ?? 0}%`;
-  document.getElementById("gpu214Pct").textContent = `${l.gpu_pct ?? 0}%`;
+  document.getElementById("cpu214Pct").textContent = `${(l.loadavg?.[0] ?? 0).toFixed(1)} / ${l.cpu_cores ?? 16}`;
+  document.getElementById("cpu214Bar").style.width = `${l.load_per_core_pct ?? 0}%`;
+  document.getElementById("gpu214Pct").textContent = l.gpu_pct != null ? `${l.gpu_pct}%` : (l.gpu_active ? "ACTIVE" : "--");
   document.getElementById("gpu214Bar").style.width = `${l.gpu_pct ?? 0}%`;
-  document.getElementById("ram214Text").textContent = `${l.ram_used_gib ?? 0}G + ${l.ram_cached_gib ?? 0}G`;
-  document.getElementById("ram214Bar").style.width = `${l.ram_active_pct ?? 0}%`;
+  document.getElementById("ram214Text").textContent = `${l.ram_used_gib ?? 0} / ${l.ram_total_gib ?? 62.5}G (${l.ram_available_gib ?? "?"}G free)`;
+  document.getElementById("ram214Bar").style.width = `${l.ram_used_pct ?? 0}%`;
   const m214Pct = Math.min(100, Math.round(((l.mitm_f || 0) / 40000) * 100));
   document.getElementById("mitm214Text").textContent = `f=${(l.mitm_f || 0).toLocaleString()}/40k`;
   document.getElementById("mitm214Bar").style.width = `${m214Pct}%`;
 
   const m = d.macbook || {};
   document.getElementById("loadMac").textContent = `Load ${(m.loadavg?.[0] ?? 0).toFixed(1)}/12C`;
-  document.getElementById("cpuMacPct").textContent = `${m.cpu_pct ?? 0}%`;
-  document.getElementById("cpuMacBar").style.width = `${m.cpu_pct ?? 0}%`;
-  document.getElementById("gpuMacPct").textContent = `${m.gpu_pct ?? 0}%`;
+  document.getElementById("cpuMacPct").textContent = `${(m.loadavg?.[0] ?? 0).toFixed(1)} / ${m.cpu_cores ?? 12}`;
+  document.getElementById("cpuMacBar").style.width = `${m.load_per_core_pct ?? 0}%`;
+  document.getElementById("gpuMacPct").textContent = m.gpu_pct != null ? `${m.gpu_pct}%` : (m.gpu_active ? "ACTIVE" : "--");
   document.getElementById("gpuMacBar").style.width = `${m.gpu_pct ?? 0}%`;
   const nvPct = m.nvme_max ? Math.min(100, Math.round((m.nvme_cur / m.nvme_max) * 100)) : 0;
   document.getElementById("nvmeMacText").textContent = `${fmtB(m.nvme_cur)}/274.8B`;
@@ -735,9 +909,10 @@ function updateDom(d) {
   document.getElementById("mitmMacText").textContent = `f=${(m.mitm_f || 0).toLocaleString()}/40k`;
   document.getElementById("mitmMacBar").style.width = `${mmPct}%`;
 
-  const avgCpu = ((l.cpu_pct || 0) + (m.cpu_pct || 0)) * 0.5;
-  const avgGpu = ((l.gpu_pct || 0) + (m.gpu_pct || 0)) * 0.5;
-  const avgRam = ((l.ram_active_pct || 0) + (m.ram_used_pct || 0)) * 0.5;
+  const avgCpu = ((l.load_per_core_pct || 0) + (m.load_per_core_pct || 0)) * 0.5;
+  const gpu = [l.gpu_pct,m.gpu_pct].filter(Number.isFinite);
+  const avgGpu = gpu.length ? gpu.reduce((a,b)=>a+b)/gpu.length : null;
+  const avgRam = ((l.ram_used_pct || 0) + (m.ram_used_pct || 0)) * 0.5;
   histCpu.push(avgCpu); histCpu.shift();
   histGpu.push(avgGpu); histGpu.shift();
   histRam.push(avgRam); histRam.shift();
@@ -770,10 +945,25 @@ function updateDom(d) {
     <div><b>Iroh Leases:</b> ${d.leases_issued || 0} · <b>Hits:</b> ${d.hits_count || 0}</div>
   `;
 
-  document.getElementById("receiptList").innerHTML = (d.recent_receipts || []).slice(0, 10).map(r => `
-    <div class="receipt-row"><span class="pid">${r.id}</span><span class="seq">seq ${r.seq}</span></div>
-  `).join("");
+  el("receiptList").replaceChildren(...(d.recent_receipts || []).map(r => {
+    const link = document.createElement("a");
+    link.className = "receipt-row";
+    link.href = "https://lefttosolve.com/p/"+encodeURIComponent(r.id);
+    link.target = "_blank";
+    link.rel = "noopener";
+    link.title = r.id+" · "+new Date(r.ts*1000).toLocaleString();
+    link.innerHTML = '<span class="pid"></span><time></time><span class="seq"></span>';
+    link.children[0].textContent = r.id;
+    link.children[1].textContent = age(r.ts);
+    link.children[2].textContent = "#"+r.seq;
+    return link;
+  }));
 
+  const standby = [
+    !peerKeys.some(k => k.startsWith("win-")) && "Windows .233",
+    !d.peers?.["jacob-asrock-z690mitx"] && "Jacob .234",
+    !peerKeys.some(k => k.startsWith("mobile-")) && "Mobile",
+  ].filter(Boolean);
   const peerRows = peerKeys.map(k => `<div><b style="color:#34d399">●</b> <b>${k}</b> &harr; <b>onnig (.214)</b> via Iroh QUIC (${d.iroh_rtt_ms ?? "--"}ms)</div>`).join("");
   const pubList = Array.isArray(proto.public_nodes) ? proto.public_nodes : [];
   const pubRows = pubList.length
@@ -781,9 +971,9 @@ function updateDom(d) {
     : `<div><b style="color:#f59e0b">◌</b> <b>Public BYO-LLM Relay Gate</b> (${proto.public_queue_depth ?? 0} curated roots ready)</div>`;
   document.getElementById("connList").innerHTML = `
     ${peerRows || "<div>Connecting to Iroh Hub...</div>"}
-    <div><b style="color:#e879f9">●</b> <b>MacBook</b> &harr; <b>10× Gemini LLMs</b> &amp; <b>lefttosolve.com</b> (sole signer)</div>
+    <div><b style="color:#e879f9">●</b> <b>MacBook</b> &harr; <b>Gemini LLMs</b> &amp; <b>lefttosolve.com</b> (sole signer)</div>
     ${pubRows}
-    <div><b style="color:#64748b">○</b> <b>Windows .233</b> / <b>Jacob .234</b> / <b>Mobile</b> (standby)</div>
+    ${standby.length ? `<div><b style="color:#64748b">○</b> <b>${standby.join(" / ")}</b> (standby)</div>` : ""}
   `;
 
   const econ = proto.protocol_economics || {};
@@ -810,8 +1000,9 @@ function updateDom(d) {
 async function poll() {
   try {
     const r = await fetch("/api/telemetry");
-    if (r.ok) updateDom(await r.json());
-  } catch {}
+    if (!r.ok) throw Error();
+    updateDom(await r.json());
+  } catch { el("subStatus").textContent = "Telemetry interrupted · reconnecting"; }
 }
 poll();
 setInterval(poll, 1500);

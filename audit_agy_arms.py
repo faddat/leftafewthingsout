@@ -129,6 +129,7 @@ def main() -> None:
     seq_to_path = parse_receipts(args.receipts)
 
     by_arm: dict[str, dict[str, Any]] = {}
+    global_roots: dict[int, tuple[str, int]] = {}
     for w in manifest.get("workers", []):
         cid = w["conversation_id"]
         tpath = args.brain_dir / cid / ".system_generated" / "logs" / "transcript.jsonl"
@@ -146,6 +147,8 @@ def main() -> None:
         agg["output_tokens"] += res.get("output_tokens", 0)
         agg["root_proofs"] += res.get("root_proofs", 0)
         agg["liquid_points"] += res.get("liquid_points", 0)
+        for seq, pid, pts in res.get("roots", []):
+            global_roots[int(seq)] = (str(pid), int(pts))
 
     print(f"{'ARM':28s} {'MODEL':24s} {'ROOTS':5s} {'LIQ_PTS':7s} {'NONCACHE_TOK':12s} {'PTS/1M_NC':10s} {'PTS/1M_ALL':10s}")
     print("-" * 102)
@@ -155,6 +158,18 @@ def main() -> None:
         p_nc = (a["liquid_points"] / nc * 1_000_000.0) if nc else 0.0
         p_tot = (a["liquid_points"] / tot * 1_000_000.0) if tot else 0.0
         print(f"{arm:28s} {a['model'][:24]:24s} {a['root_proofs']:5d} {a['liquid_points']:7d} {nc:12,d} {p_nc:10.2f} {p_tot:10.2f}")
+
+    total_tokens = sum(a["total_tokens"] for a in by_arm.values())
+    noncache_tokens = sum(a["non_cache_tokens"] for a in by_arm.values())
+    unique_points = sum(pts for _, pts in global_roots.values())
+    unique_roots = len(global_roots)
+    dupes = sum(a["root_proofs"] for a in by_arm.values()) - unique_roots
+    p_nc = unique_points / noncache_tokens * 1_000_000.0 if noncache_tokens else 0.0
+    p_tot = unique_points / total_tokens * 1_000_000.0 if total_tokens else 0.0
+    print("-" * 102)
+    print(f"{'ALL ARMS (deduped)':28s} {'':24s} {unique_roots:5d} {unique_points:7d} {noncache_tokens:12,d} {p_nc:10.2f} {p_tot:10.2f}")
+    if dupes:
+        print(f"Note: {dupes} cross-arm duplicate root receipt(s) removed from the combined total.")
 
 
 if __name__ == "__main__":

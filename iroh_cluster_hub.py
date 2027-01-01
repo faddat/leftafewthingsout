@@ -367,6 +367,13 @@ def local_telemetry():
         info["mem_gib"] = mem
     except Exception:
         pass
+    try:
+        busy_files = pathlib.Path("/sys/class/drm").glob("card*/device/gpu_busy_percent")
+        busy = [float(p.read_text().strip()) for p in busy_files]
+        if busy:
+            info["gpu_pct"] = round(sum(busy) / len(busy), 1)
+    except Exception:
+        pass
     home = pathlib.Path.home()
     logs = {
         "nvme_prime": home / "oma_work/nvme_engine/nvme_hits.log",

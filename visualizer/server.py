@@ -12,6 +12,10 @@ Binds strictly to 127.0.0.1:7430 and serves:
   - GET /api/state       : Same JSON payload as /api/telemetry (includes public_protocol)
 """
 import argparse
+if __package__:
+    from . import progress
+else:
+    import progress
 import http.server
 import json
 import os
@@ -50,7 +54,7 @@ def tail_line(path: pathlib.Path) -> str:
 def get_mac_stats():
     load = list(os.getloadavg()) if hasattr(os, "getloadavg") else [0, 0, 0]
     cpu_cores = os.cpu_count() or 12
-    cpu_pct = min(99.5, round((load[0] / cpu_cores) * 100.0, 1))
+    load_per_core_pct = min(99.9, round((load[0] / cpu_cores) * 100.0, 1))
     disk = shutil.disk_usage("/")
     free_gb = round(disk.free / (1024 ** 3), 1)
     total_gb = round(disk.total / (1024 ** 3), 1)
@@ -98,11 +102,12 @@ def get_mac_stats():
         "host": "macbook-m2-max",
         "cpu_cores": cpu_cores,
         "loadavg": [round(x, 2) for x in load],
-        "cpu_pct": cpu_pct,
+        "load_per_core_pct": load_per_core_pct,
         "ram_total_gib": 64.0,
         "ram_used_pct": round(max(10.0, 100.0 - mem_free_pct), 1),
         "gpu_name": "Apple M2 Max Metal GPU",
-        "gpu_pct": 94.0 if metal_line else 0.0,
+        "gpu_pct": None,
+        "gpu_active": bool(metal_line),
         "disk_free_gib": free_gb,
         "disk_total_gib": total_gb,
         "metal_a000215": metal_a215,
@@ -134,7 +139,10 @@ def get_iroh_hub(mac_stats=None):
                 "cpu_cores": mac_stats.get("cpu_cores", 12),
                 "ram_gib": 64,
                 "gpu": "Apple M2 Max Metal",
-                "cpu_pct": mac_stats.get("cpu_pct", 0),
+                "load_1m": (mac_stats.get("loadavg") or [0])[0],
+                "load_per_core_pct": mac_stats.get("load_per_core_pct", 0),
+                "ram_used_pct": mac_stats.get("ram_used_pct"),
+                "gpu_pct": mac_stats.get("gpu_pct"),
                 "nvme_cur": mac_stats.get("nvme_cur", 0),
                 "mitm_f": mac_stats.get("mitm_f", 0),
                 "status": "full_afterburner",
@@ -189,29 +197,6 @@ def build_public_protocol(iroh, leaderboard):
     }
 
 
-def get_recent_receipts(limit=25):
-    if not RECEIPTS_PATH.exists():
-        return 0, []
-    try:
-        lines = RECEIPTS_PATH.read_text(errors="ignore").splitlines()
-        total = len(lines)
-        recent = []
-        for l in lines[-limit:]:
-            ps = l.split("\t")
-            if len(ps) >= 8:
-                pid = ps[4].replace("proofs/", "").replace(".lean", "")
-                recent.append({
-                    "ts": int(ps[0]) if ps[0].isdigit() else 0,
-                    "id": pid,
-                    "status": ps[6],
-                    "seq": ps[7],
-                })
-        recent.reverse()
-        return total, recent
-    except Exception:
-        return 0, []
-
-
 def get_active_llm_workers():
     workers = []
     if not MANIFEST_PATH.exists():
@@ -255,14 +240,23 @@ def get_active_llm_workers():
     return workers
 
 
-def parse_lab_pareto():
-    # Read latest Cycle table from LAB_NOTES.md or fallback to live values
-    arms = [
-        {"arm": "Neon Medium", "roots": 49, "pts": 2017, "pts_per_1m_nc": 476.13, "pts_per_1m_all": 13.92, "color": "#38bdf8"},
-        {"arm": "Hydrogen Medium", "roots": 41, "pts": 1759, "pts_per_1m_nc": 405.93, "pts_per_1m_all": 10.83, "color": "#34d399"},
-        {"arm": "Carbon Medium", "roots": 15, "pts": 571, "pts_per_1m_nc": 146.26, "pts_per_1m_all": 6.31, "color": "#fbbf24"},
-    ]
-    return arms
+def audit_snapshot():
+    notes = (HARNESS_DIR / "LAB_NOTES.md").read_text().rsplit("### Local Receipt Audit Refresh", 1)[-1].split("###", 1)[0]
+    arms = []
+    summary = {}
+    for line in notes.splitlines():
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip().replace("*", "") for c in line.strip("|").split("|")]
+        if len(cells) != 5 or not cells[1].isdigit():
+            continue
+        name, roots, points, tokens, rate = cells
+        row = dict(roots=int(roots), pts=int(points.replace(",", "")), pts_per_1m_nc=float(rate))
+        if name.startswith("Combined"):
+            summary = dict(roots=row["roots"], liquid_pts=row["pts"], rate=row["pts_per_1m_nc"])
+        elif name.startswith("V2-"):
+            arms.append(dict(row, arm=name[5:], color=["#38bdf8", "#34d399", "#fbbf24"][len(arms) % 3]))
+    return arms, summary
 
 
 def build_telemetry():
@@ -274,9 +268,9 @@ def build_telemetry():
     iroh = get_iroh_hub(mac)
     leaderboard = get_public_leaderboard() if iroh.get("ok") else []
     public_protocol = build_public_protocol(iroh, leaderboard)
-    total_receipts, recent_receipts = get_recent_receipts(24)
+    total_receipts, recent_receipts, activity = progress.receipts(RECEIPTS_PATH, 24)
     workers = get_active_llm_workers()
-    pareto = parse_lab_pareto()
+    pareto, summary = audit_snapshot()
 
     # Extract Linux .214 metrics cleanly
     hub = iroh.get("hub", {})
@@ -314,13 +308,15 @@ def build_telemetry():
             "host": hub.get("host", "onnig-z690mitxax"),
             "cpu_cores": 16,
             "loadavg": [round(float(x), 2) for x in load214],
-            "cpu_pct": min(99.5, round((float(load214[0]) / 16.0) * 100.0, 1)) if load214 else 0.0,
+            "load_per_core_pct": min(99.9, round((float(load214[0]) / 16.0) * 100.0, 1)) if load214 else 0.0,
             "ram_total_gib": tot214,
             "ram_used_gib": used214,
+            "ram_available_gib": avail214,
             "ram_cached_gib": cached214,
-            "ram_active_pct": min(98.0, round(((used214 + cached214) / max(1.0, tot214)) * 100.0, 1)),
+            "ram_used_pct": min(99.9, round((used214 / max(1.0, tot214)) * 100.0, 1)),
             "gpu_name": "Intel UHD Graphics 770 (OpenCL)",
-            "gpu_pct": 92.0 if gpu214_a215 > 0 else 0.0,
+            "gpu_pct": hub.get("gpu_pct"),
+            "gpu_active": gpu214_a215 > 0,
             "gpu_a000215": gpu214_a215,
             "gpu_a085053": gpu214_a085,
             "mitm_f": mitm214_f,
@@ -331,11 +327,9 @@ def build_telemetry():
         "recent_receipts": recent_receipts,
         "workers": workers,
         "pareto": pareto,
-        "v2_summary": {
-            "roots": sum(a["roots"] for a in pareto),
-            "liquid_pts": sum(a["pts"] for a in pareto),
-            "cascade_rescues": "9 / 9 (100%)",
-        },
+        "v2_summary": summary,
+        "activity": activity,
+        "feeds": progress.feeds.copy(),
         "public_protocol": public_protocol,
     }
     _CACHE["ts"] = now
@@ -375,6 +369,7 @@ def main():
     args = ap.parse_args()
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", args.port), VisHandler)
     print(f"SWARM_VISUALIZER_LIVE | http://127.0.0.1:{args.port}", flush=True)
+    progress.start()
     srv.serve_forever()
 
 

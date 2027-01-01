@@ -319,3 +319,26 @@ Exact ownership-verified `audit_agy_arms.py` (`283` unique full roots = **`+10,0
 3. **OpenCL 1.2 GPU Compute Kernel v2 (`hunter_gpu_cl.c`) + Linux Auto-GPU `join.bash`:**
    - Upgraded `hunter_gpu_cl.c` with single-instruction `< 2^32` modular product fast path, unrolled 12-prime wheel (`2..37`), hardware `ctz(nm1)`, and O(1) incremental `cand += stepN`; verified OpenCL JIT compile & execution directly on `.214`'s **Intel UHD Graphics 770**.
    - Upgraded `join.bash` (and `join.bash.sha256`) so Linux nodes with OpenCL (`-lOpenCL`, e.g. Intel UHD 770 / AMD / NVIDIA) automatically compile and launch `hunter_gpu_cl` alongside `hunter_omp`.
+
+### Local Receipt Audit Refresh — 2027-01-02 02:43 (+07:00)
+Re-ran `audit_agy_arms.py` against the current Antigravity transcripts and `lts_receipts/receipts.tsv`. This is a local receipt/transcript audit; the latest live website totals were not queried in this refresh.
+
+| Arm | Unique arm roots | Liquid points | Non-cache tokens | Pts / 1M non-cache tokens |
+|---|---:|---:|---:|---:|
+| V2-B Neon Medium | 127 | 4,711 | 8,132,656 | 579.27 |
+| V2-A Hydrogen Medium | 113 | 3,775 | 9,909,822 | 380.94 |
+| V2-C Carbon Medium | 47 | 1,696 | 8,762,391 | 193.55 |
+| **Combined, de-duplicated** | **286** | **10,136** | **26,804,869** | **378.14** |
+
+One 46-point receipt (`seq=211167`, `proofs/mo-357671-c2.lean`) appeared under both Neon and Hydrogen attribution. It remains in each arm's per-arm measurement and is counted once in the combined total. `audit_agy_arms.py` now prints that de-duplicated combined row explicitly.
+
+### Fresh Queue Refresh — 2027-01-02 02:44 (+07:00)
+Ran the one-shot live watcher into `/private/tmp/lts_watch_refresh_20270102` to preserve the existing cycle queues. It harvested `4,674` live/API or recent-commit candidates, filtered `97` already present on live `main`, fetched `203` statements, and passed `202` through the CPU precheck. Compared with every existing JSONL queue, `15` were new; saved only those to [`queues/live_hot_cycle15_fresh.jsonl`](queues/live_hot_cycle15_fresh.jsonl). The other `187` already appeared in prior queues and were left out to avoid adding more duplicate work.
+
+### Iroh Mesh and Worker Telemetry — 2027-01-02 03:12 (+07:00)
+- Queried the MacBook's loopback Iroh tunnel. Hub telemetry reports `macbook-m2-max`, `jacob-asrock-z690mitx`, and `Jacobs-MacBook-Pro-2` as live peers. The Jacob peer is `iroh_worker`; the .214 OpenCL progress counter is advancing.
+- The Jacob heartbeat's legacy `cpu_pct=90.5` is computed as `100 × os.getloadavg()[0] / cpu_cores`, so it represents normalized system load, not Iroh process CPU. The visualizer now labels it as load (`~21.7/24`) and renders all remaining live peers from hub telemetry.
+- Started the workspace visualizer at `http://127.0.0.1:7431/`. Port `7430` remains occupied by the older `~/.leftafewthingsout/visualizer` process; this workspace could not signal that process, so it was left running.
+- Added the Python `iroh_mesh` package as a small controller for the installed `dumbpipe` Iroh transport. The Rust scaffold and its 2.3 GiB build directory were removed from this workspace after its source was copied to `/private/tmp/iroh-mesh-rust-reference/`.
+- Updated future Linux worker joins to use all logical CPU cores by default (still `nice 19`) and to start the 33 GiB RAM MITM engine only when at least 40 GiB is available, preserving at least 7 GiB for the OS. These source changes have not been deployed to the already-running Jacob or .214 workers.
+- Current .214 telemetry: system load `3.87/16`, `20.66/62.55 GiB` used with `41.89 GiB` available, and OpenCL progress advancing. GPU utilization is not measured by the current hub response; the visualizer shows activity without inventing a percentage.

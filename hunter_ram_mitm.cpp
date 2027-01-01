@@ -187,98 +187,108 @@ int main(int argc, char **argv) {
                 (unsigned long long)(MITM_SLOTS * sizeof(u64)), (long)std::time(nullptr));
     std::fflush(stdout);
 
-    // Precompute x^6 up to MAX_X = 20000
-    const u32 MAX_X = 20000;
+    // Precompute x^6 up to MAX_X = 40000
+    const u32 MAX_X = 40000;
     std::vector<u128> p6(MAX_X + 1, 0);
     for (u32 i = 1; i <= MAX_X; ++i) p6[i] = pow6_128(i);
 
-    // Fill 16 GiB table with ALL 1 <= a <= b <= c <= N_ABC (~179M triples for N_ABC=1023, load factor 8.3%!)
-    const u32 N_ABC = 1023;
-    std::atomic<u32> next_a{1};
-    auto fill_worker = [&]() {
-        while (true) {
-            u32 a = next_a.fetch_add(1, std::memory_order_relaxed);
-            if (a > N_ABC) break;
-            u128 pa = p6[a];
-            for (u32 b = a; b <= N_ABC; ++b) {
-                u128 pab = pa + p6[b];
-                for (u32 c = b; c <= N_ABC; ++c) {
-                    u128 s = pab + p6[c];
-                    u64 h = mix64(s);
-                    u64 tag = (h >> 30) | 1ULL; // 34-bit non-zero tag
-                    u64 entry = (tag << 30) | ((u64)a << 20) | ((u64)b << 10) | (u64)c;
-                    u64 idx = h & MITM_MASK;
-                    // Lock-free linear probe (single-writer-per-slot via atomic CAS)
-                    u64 expected = 0ULL;
-                    while (!__atomic_compare_exchange_n(&table[idx], &expected, entry, false,
-                                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
-                        idx = (idx + 1ULL) & MITM_MASK;
-                        expected = 0ULL;
-                    }
-                }
-            }
-        }
-    };
-    {
-        std::vector<std::thread> ts;
-        for (int i = 0; i < nthreads; ++i) ts.emplace_back(fill_worker);
-        for (auto &t : ts) t.join();
-    }
-    std::printf("MITM_TABLE_BUILT | N_ABC=%u | triples=~179M | ts=%ld\n",
-                N_ABC, (long)std::time(nullptr));
-    std::fflush(stdout);
+    // Continuous sliding-window MITM epochs so the 16 GiB RAM table NEVER sits idle or exits!
+    // Epoch e covers a,b,c in [1 + 1024*e, 1024*(e+1)] (~179M triples per 16 GiB epoch, 8.3% load factor).
+    const u32 WIN = 1023;
+    for (u32 epoch = 0; ; ++epoch) {
+        u32 base = epoch * WIN;
+        if (base + WIN > MAX_X) { epoch = 0; base = 0; }
+        if (epoch > 0) std::fill(table.begin(), table.end(), 0ULL);
 
-    // Continuously query f^6 - d^6 - e^6 against the 16 GiB MITM table (searches f up to 20,000!)
-    std::atomic<u32> next_f{(u32)mitm_start_f};
-    auto query_worker = [&]() {
-        while (true) {
-            u32 f = next_f.fetch_add(1, std::memory_order_relaxed);
-            if (f > MAX_X) {
-                // Loop with shifted mod-window or restart cleanly
-                break;
-            }
-            u128 pf = p6[f];
-            u128 max_lhs = 3 * p6[N_ABC];
-            for (u32 d = 1; d < f; ++d) {
-                u128 rem1 = pf - p6[d];
-                for (u32 e = d; e < f; ++e) {
-                    if (p6[e] >= rem1) break;
-                    u128 target = rem1 - p6[e];
-                    if (target > max_lhs) continue;
-                    u64 h = mix64(target);
-                    u64 tag = (h >> 30) | 1ULL;
-                    u64 idx = h & MITM_MASK;
-                    while (true) {
-                        u64 slot = table[idx];
-                        if (slot == 0ULL) break;
-                        if ((slot >> 30) == tag) {
-                            u32 a = (u32)((slot >> 20) & 1023u);
-                            u32 b = (u32)((slot >> 10) & 1023u);
-                            u32 c = (u32)(slot & 1023u);
-                            if (p6[a] + p6[b] + p6[c] == target) {
-                                char buf[160];
-                                std::snprintf(buf, sizeof(buf),
-                                              "a=%u b=%u c=%u d=%u e=%u f=%u",
-                                              a, b, c, d, e, f);
-                                log_hit("opg-a-sextic-counterexample-to-eulers-sum-of-powers-conjecture", 74, buf);
-                            }
+        std::atomic<u32> next_a{1};
+        auto fill_worker = [&]() {
+            while (true) {
+                u32 da = next_a.fetch_add(1, std::memory_order_relaxed);
+                if (da > WIN) break;
+                u32 a = base + da;
+                u128 pa = p6[a];
+                for (u32 db = da; db <= WIN; ++db) {
+                    u32 b = base + db;
+                    u128 pab = pa + p6[b];
+                    for (u32 dc = db; dc <= WIN; ++dc) {
+                        u32 c = base + dc;
+                        u128 s = pab + p6[c];
+                        u64 h = mix64(s);
+                        u64 tag = (h >> 30) | 1ULL; // 34-bit non-zero tag
+                        u64 entry = (tag << 30) | ((u64)da << 20) | ((u64)db << 10) | (u64)dc;
+                        u64 idx = h & MITM_MASK;
+                        u64 expected = 0ULL;
+                        while (!__atomic_compare_exchange_n(&table[idx], &expected, entry, false,
+                                                            __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+                            idx = (idx + 1ULL) & MITM_MASK;
+                            expected = 0ULL;
                         }
-                        idx = (idx + 1ULL) & MITM_MASK;
                     }
                 }
             }
-            if ((f % 25) == 0) {
-                std::printf("MITM_PROGRESS | f=%u | max_a_b_c=%u | ts=%ld\n",
-                            f, N_ABC, (long)std::time(nullptr));
-                std::fflush(stdout);
-            }
+        };
+        {
+            std::vector<std::thread> ts;
+            for (int i = 0; i < nthreads; ++i) ts.emplace_back(fill_worker);
+            for (auto &t : ts) t.join();
         }
-    };
-    {
-        std::vector<std::thread> ts;
-        for (int i = 0; i < nthreads; ++i) ts.emplace_back(query_worker);
-        for (auto &t : ts) t.join();
+        std::printf("MITM_TABLE_BUILT | epoch=%u | abc_range=[%u..%u] | triples=~179M | ts=%ld\n",
+                    epoch, base + 1, base + WIN, (long)std::time(nullptr));
+        std::fflush(stdout);
+
+        u32 start_f = (u32)std::max<u64>(mitm_start_f, (u64)(base + 2));
+        std::atomic<u32> next_f{start_f};
+        auto query_worker = [&]() {
+            while (true) {
+                u32 f = next_f.fetch_add(1, std::memory_order_relaxed);
+                if (f > MAX_X) break;
+                u128 pf = p6[f];
+                u128 max_lhs = 3 * p6[base + WIN];
+                u128 min_lhs = 3 * p6[base + 1];
+                for (u32 d = 1; d < f; ++d) {
+                    u128 rem1 = pf - p6[d];
+                    if (rem1 <= min_lhs) break;
+                    for (u32 e = d; e < f; ++e) {
+                        if (p6[e] >= rem1) break;
+                        u128 target = rem1 - p6[e];
+                        if (target > max_lhs) continue;
+                        if (target < min_lhs) break;
+                        u64 h = mix64(target);
+                        u64 tag = (h >> 30) | 1ULL;
+                        u64 idx = h & MITM_MASK;
+                        while (true) {
+                            u64 slot = table[idx];
+                            if (slot == 0ULL) break;
+                            if ((slot >> 30) == tag) {
+                                u32 a = base + (u32)((slot >> 20) & 1023u);
+                                u32 b = base + (u32)((slot >> 10) & 1023u);
+                                u32 c = base + (u32)(slot & 1023u);
+                                if (p6[a] + p6[b] + p6[c] == target) {
+                                    char buf[160];
+                                    std::snprintf(buf, sizeof(buf),
+                                                  "a=%u b=%u c=%u d=%u e=%u f=%u",
+                                                  a, b, c, d, e, f);
+                                    log_hit("opg-a-sextic-counterexample-to-eulers-sum-of-powers-conjecture", 74, buf);
+                                }
+                            }
+                            idx = (idx + 1ULL) & MITM_MASK;
+                        }
+                    }
+                }
+                if ((f % 200) == 0) {
+                    std::printf("MITM_PROGRESS | epoch=%u | f=%u | abc=[%u..%u] | ts=%ld\n",
+                                epoch, f, base + 1, base + WIN, (long)std::time(nullptr));
+                    std::fflush(stdout);
+                }
+            }
+        };
+        {
+            std::vector<std::thread> ts;
+            for (int i = 0; i < nthreads; ++i) ts.emplace_back(query_worker);
+            for (auto &t : ts) t.join();
+        }
+        std::printf("MITM_EPOCH_DONE | epoch=%u | max_f=%u | ts=%ld\n", epoch, MAX_X, (long)std::time(nullptr));
+        std::fflush(stdout);
     }
-    std::printf("MITM_DONE | max_f=%u | ts=%ld\n", MAX_X, (long)std::time(nullptr));
     return 0;
 }

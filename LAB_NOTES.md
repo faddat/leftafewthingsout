@@ -83,3 +83,22 @@ Exact ownership-verified `audit_agy_arms.py` (`48` unique full roots = **`+2,034
 2. **RAM-Accelerated 0-Token Meet-in-the-Middle + O(1) Prime Bitset (`hunter_ram_mitm.cpp`):** Utilizes **`~17 GiB`** of idle RAM safely on each machine (leaving `35+ GiB` anti-OOM margin on 62–64 GiB hosts) for a **1 GiB O(1) prime bitset up to `17.18B`** (`50×` faster than Miller-Rabin) + **16 GiB Meet-in-the-Middle hash table** hunting Euler's sextic sum-of-powers (`opg-a-sextic-counterexample-to-eulers-sum-of-powers-conjecture`, `74` liquid pts).
 3. **Apple M2 Max Metal GPU Progress:** Already swept **`2.23B`** on `oeis-a000215` & **`1.36B`** on `oeis-a085053` on Metal GPU + **`750M`** on `oeis-a077028` on CPU (`0` LLM tokens, `112 GiB` free SSD).
 4. **Switched Public GitHub Sync Cadence to Every 15 Minutes (`*/15 * * * *`)** per user directive.
+
+### Live Checkpoint — 2027-01-01 22:55 (+07:00) — Cycle 4: **`+2,832` Liquid Pts (`67` Full Roots) — `Neon Medium` Hits `758.68` Pts / 1M Non-Cache Tok (`41.9×` vs `v1`!)**
+Exact ownership-verified `audit_agy_arms.py` (`67` unique full roots = **`+2,832` 100%-liquid points** in ~45 minutes; plus `mse-4906692` `seq=210525` `+40` pts landed seconds after the audit snapshot → **`2,872+` liquid pts**!):
+
+| Arm | Model | Unique Roots | Liquid Pts | Non-Cache Tokens | **Pts / 1M Non-Cache Tok** | **Pts / 1M Total Tok** | vs `v1` (`18.11`) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **V2-B** | **`Gemini Neon (Medium)`** | **35** | **1,524** | 2,008,742 | **758.68** (**#1!**) | **24.15** (**#1!**) | **`41.9×`** |
+| **V2-A** | `Gemini Hydrogen (Medium)` | 21 | 924 | 2,034,094 | 454.26 | 12.86 | `25.1×` |
+| **V2-C** | `Gemini Carbon (Medium)` | 11 | 384 | 1,738,959 | 220.82 | 10.95 | `12.2×` |
+
+#### Key Scientific Findings & Self-Improvement Upgrades Deployed in Cycle 4 (`v2.4 / v2.5`)
+1. **Adaptive `4 → 6` + Cascade Rescue Confirmed `4/4` (`100%` Success = `+165` Liquid Pts Rescued):**
+   - `mo-284804-c2` (`seq=210290`, `+46`), `mo-431236-c2` (`seq=210313`, `+45`), `mse-2363374-c2` (`seq=210307`, `+28`), and `mo-362173-c2` (`seq=210492`, `+46`) ALL landed cleanly; `V2-B3` is finishing `mo-402371-c2` (`+46`) now.
+2. **Solo `V2-B1` (`Gemini Neon Medium`) Record:** **`19/41` solved (`46.3%` solve rate) = `864` liquid points solo** on fresh `mo-*-c2` roots!
+3. **API Pagination Discovery (`offset=0..1800`):** Earlier queries only saw `offset=0` (`200` items), where `100%` of top `mo/mse/arxiv -c2` roots were already merged (`HEAD 200`). Paginating `offset=200..1800` uncovered **`1,520` unique unsolved `mo/mse/arxiv -c2` candidates** (32-thread HTTP-HEAD verification running now) + **`harvest_fresh_mo_mse.py`** already delivered 5 instant `mse-*` lands (`+200` liquid pts in 4 minutes: `mse-4269988`, `mse-5011086`, `mse-3131506`, `mse-511378`, `mse-4906692`).
+4. **Dual-Machine CPU + GPU + RAM Saturation Verified (Safe Sub-85% RAM / Sub-99% CPU, Zero OOM):**
+   - **Linux `.214` (i5-12600K 16T, 62 GiB RAM, `0B` swap):** `hunter-ram.service` swept `oeis-a155904` to **`17.18B`** in 45s via 1 GiB O(1) prime bitset, allocated **17.8 GiB RSS** MITM hash table (running at **`23 GiB` baseline / `~48 GiB` peak with 4 concurrent Lean verifiers = `37–77%` RAM, zero OOM**), and upgraded to continuous sliding-window epochs (`MAX_X=40000`). Intel OpenCL `intel-graphics-compiler` download at `60M`.
+   - **Apple M2 Max MacBook (12C, 64 GiB RAM, Metal GPU):** Metal GPU past **`5.21B`** (`oeis-a000215`, 40 pts) & **`2.85B`** (`oeis-a085053`, 32 pts); upgraded continuous-epoch `hunter_ram_mitm` (17 GiB RAM, disjoint `start_f=10000`) live with **`0` pageouts** and **`113 GiB` free SSD**.
+5. **Repo Renamed to `faddat/leftafewthingsout` + Drop-In `join.txt` Shipped:** Live at `https://raw.githubusercontent.com/faddat/leftafewthingsout/main/join.txt` (`HTTP 200`).

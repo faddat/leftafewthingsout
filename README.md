@@ -96,6 +96,9 @@ chmod +x iroh_mesh.sh
 ./iroh_mesh.sh connect <IROH_NODE_TICKET> # Tunnels 127.0.0.1:7420 -> hub over Iroh QUIC!
 curl -s http://127.0.0.1:7420/health      # Live cross-machine cluster telemetry
 
+# On Windows 10/11 (NVIDIA / AMD / Intel DirectX GPU + RAM + NVMe + Iroh):
+# See ./windows/README.md for the 1-command PowerShell DirectX + Iroh swarm installer!
+
 # Share 16 GiB NVMe prime bitsets or queues across machines at multi-Gbps BLAKE3-verified P2P:
 ./iroh_mesh.sh send ~/oma_work/nvme_engine/primes_16G.bin
 ./iroh_mesh.sh recv <SENDME_TICKET>

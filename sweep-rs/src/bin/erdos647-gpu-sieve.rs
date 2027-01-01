@@ -1,19 +1,35 @@
 //! Port of the CPU divisor sieve actually used by the Python program.
 //! The legacy GPU name is preserved, but no GPU backend was called by its main.
-use std::{collections::BTreeSet, error::Error, time::Instant};
+use std::{error::Error, time::Instant};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-fn wheel(limit: usize, primorial: usize) -> Vec<usize> {
-    let mut candidates = BTreeSet::new();
-    for t in 1..=limit / primorial {
-        let n = primorial * t;
-        if n > 24 { candidates.insert(n); }
+fn next_wheel_value(n: usize, stride: usize, limit: usize) -> Option<usize> {
+    n.checked_add(stride).filter(|&next| next <= limit)
+}
+
+/// Merge the two ascending progressions, keeping only the requested prefix.
+/// Continue counting after the prefix fills so the reported total stays exact.
+fn wheel(limit: usize, primorial: usize, retain: usize) -> Result<(Vec<usize>, usize)> {
+    if primorial == 0 { return Err("wheel stride must be positive".into()); }
+    let mut a = (24 / primorial + 1).checked_mul(primorial).filter(|&n| n <= limit);
+    let mut b = Some(360_360 * 3).filter(|&n| n <= limit);
+    let mut prefix = Vec::new();
+    let mut total = 0;
+    while let Some(n) = match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(n), None) | (None, Some(n)) => Some(n),
+        (None, None) => None,
+    } {
+        if prefix.len() < retain {
+            prefix.try_reserve(1)?;
+            prefix.push(n);
+        }
+        total += 1;
+        // Advance both streams on equality to count overlapping candidates once.
+        if a == Some(n) { a = next_wheel_value(n, primorial, limit); }
+        if b == Some(n) { b = next_wheel_value(n, 360_360 * 8, limit); }
     }
-    for u in 0..=limit / (360_360 * 8) {
-        let n = 360_360 * (8 * u + 3);
-        if n > 24 && n <= limit { candidates.insert(n); }
-    }
-    candidates.into_iter().collect()
+    Ok((prefix, total))
 }
 
 fn divisor_counts(max: usize) -> Result<Vec<u32>> {
@@ -40,6 +56,49 @@ fn divisor_counts(max: usize) -> Result<Vec<u32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
+
+    fn wheel_reference(limit: usize, primorial: usize) -> Vec<usize> {
+        let mut candidates = BTreeSet::new();
+        for t in 1..=limit / primorial {
+            let n = primorial * t;
+            if n > 24 { candidates.insert(n); }
+        }
+        for u in 0..=limit / (360_360 * 8) {
+            let n = 360_360 * (8 * u + 3);
+            if n > 24 && n <= limit { candidates.insert(n); }
+        }
+        candidates.into_iter().collect()
+    }
+
+    #[test]
+    fn wheel_prefix_and_total_match_tree_reference() {
+        let mut cases = vec![(0, 1), (24, 1), (25, 1), (100, usize::MAX)];
+        for limit in [26, 100, 1_000, 10_000] {
+            for stride in [1, 2, 7, 24, 25, 26, 101] { cases.push((limit, stride)); }
+        }
+        for limit in [1_081_079, 1_081_080, 2_162_160, 3_963_960, 100_000_000] {
+            for stride in [360_360, 720_720, 1_081_080, usize::MAX] { cases.push((limit, stride)); }
+        }
+        for (limit, stride) in cases {
+            let expected = wheel_reference(limit, stride);
+            for retain in [0, 1, 3, 1_000] {
+                let (prefix, total) = wheel(limit, stride, retain).unwrap();
+                assert_eq!(prefix, expected[..retain.min(expected.len())], "limit={limit}, stride={stride}, retain={retain}");
+                assert_eq!(total, expected.len());
+                assert!(prefix.len() <= retain);
+            }
+        }
+    }
+
+    #[test]
+    fn wheel_rejects_zero_stride_and_stops_before_overflow() {
+        assert!(wheel(0, 0, 0).is_err());
+        assert!(wheel(100, 0, 10).is_err());
+        assert_eq!(next_wheel_value(usize::MAX - 1, 2, usize::MAX), None);
+        assert_eq!(next_wheel_value(24, 1, 25), Some(25));
+        assert_eq!(next_wheel_value(25, 1, 25), None);
+    }
 
     fn reference(max: usize) -> Vec<u32> {
         let mut counts = vec![0; max + 1];
@@ -92,8 +151,7 @@ fn main() -> Result<()> {
     if !(1..=10_000_000).contains(&max_n) || wheel_limit > 100_000_000 || wheel_count > 1_000 || primorial == 0 {
         return Err("require max-n=1..10000000, wheel-limit<=100000000, wheel-count<=1000, primorial>0".into());
     }
-    let all_wheel = wheel(wheel_limit, primorial);
-    let checked_wheel = &all_wheel[..wheel_count.min(all_wheel.len())];
+    let (checked_wheel, generated_wheel_count) = wheel(wheel_limit, primorial, wheel_count)?;
     // A wheel candidate needs every tau(m) with m<n, including those beyond max_n.
     let sieve_max = max_n.max(checked_wheel.last().copied().unwrap_or(1).saturating_sub(1));
     println!("Erdos647 divisor sieve (CPU backend)");
@@ -134,7 +192,7 @@ fn main() -> Result<()> {
     }
     println!("Contiguous candidates: {}", candidates.len());
     for &(n, maximum, bound) in candidates.iter().take(10) { println!("n={n}: max={maximum}, bound={bound}"); }
-    println!("Wheel candidates tested: {} of {} generated", checked_wheel.len(), all_wheel.len());
+    println!("Wheel candidates tested: {} of {} generated", checked_wheel.len(), generated_wheel_count);
     for &(n, maximum) in &witnesses { println!("NUMERICAL_WITNESS | n={n} | max={maximum}"); }
     if witnesses.is_empty() { println!("No witnesses in wheel candidates tested"); }
     println!("Gap at n={max_n}: {final_gap}");

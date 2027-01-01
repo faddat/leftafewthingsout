@@ -14,16 +14,31 @@ fn choose(n: usize, k: usize) -> u64 {
     (0..k).fold(1u64, |a, i| a * (n - i) as u64 / (i + 1) as u64)
 }
 
-fn combinations<F: FnMut(&[usize]) -> std::io::Result<()>>(values: &[usize], k: usize, mut emit: F) -> std::io::Result<()> {
-    if k > values.len() { return Ok(()); }
-    if k == 0 { return emit(&[]); }
+fn combinations<F: FnMut(&[usize]) -> std::io::Result<()>>(
+    values: &[usize],
+    k: usize,
+    mut emit: F,
+) -> std::io::Result<()> {
+    if k > values.len() {
+        return Ok(());
+    }
+    if k == 0 {
+        return emit(&[]);
+    }
     let mut indices: Vec<_> = (0..k).collect();
+    // Reuse one buffer; only the lexicographic successor suffix changes.
+    let mut selected = values[..k].to_vec();
     loop {
-        let selected: Vec<_> = indices.iter().map(|&i| values[i]).collect();
         emit(&selected)?;
-        let Some(i) = (0..k).rev().find(|&i| indices[i] != i + values.len() - k) else { break; };
+        let Some(i) = (0..k).rev().find(|&i| indices[i] != i + values.len() - k) else {
+            break;
+        };
         indices[i] += 1;
-        for j in i + 1..k { indices[j] = indices[j - 1] + 1; }
+        selected[i] = values[indices[i]];
+        for j in i + 1..k {
+            indices[j] = indices[j - 1] + 1;
+            selected[j] = values[indices[j]];
+        }
     }
     Ok(())
 }
@@ -157,4 +172,113 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn temp(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("erdos64-{}-{tag}.cnf", std::process::id()))
+    }
+    #[test]
+    fn exhaustive_combinations() {
+        for n in 0..=9 {
+            for k in 0..=n + 1 {
+                let values: Vec<_> = (0..n).map(|i| i * 7 + 3).collect();
+                let mut actual = vec![];
+                combinations(&values, k, |c| {
+                    actual.push(c.to_vec());
+                    Ok(())
+                })
+                .unwrap();
+                let mut expected: Vec<Vec<usize>> = (0usize..1usize << n)
+                    .filter(|m| m.count_ones() as usize == k)
+                    .map(|m| {
+                        (0..n)
+                            .filter(|i| m & (1 << i) != 0)
+                            .map(|i| values[i])
+                            .collect()
+                    })
+                    .collect();
+                expected.sort();
+                assert_eq!(actual, expected, "n={n} k={k}");
+            }
+        }
+    }
+    #[test]
+    fn cnf_accepts_petersen_and_rejects_invalid_graphs() {
+        fn accepts(n: usize, edges: &[(usize, usize)]) -> bool {
+            let p = temp(&format!("check-{n}"));
+            write_cnf(n, &p).unwrap();
+            let text = fs::read_to_string(&p).unwrap();
+            fs::remove_file(p).unwrap();
+            let lines: Vec<_> = text.lines().collect();
+            let hdr: Vec<_> = lines[0].split_whitespace().collect();
+            assert_eq!(hdr[3].parse::<usize>().unwrap(), lines.len() - 1);
+            let set: std::collections::HashSet<_> =
+                edges.iter().map(|&(a, b)| var(n, a, b)).collect();
+            lines[1..].iter().all(|line| {
+                line.split_whitespace()
+                    .map(|x| x.parse::<i64>().unwrap())
+                    .take_while(|&x| x != 0)
+                    .any(|x| set.contains(&(x.unsigned_abs() as usize)) == (x > 0))
+            })
+        }
+        let mut p = vec![];
+        for i in 0..5 {
+            p.push((i, (i + 1) % 5));
+            p.push((i, i + 5));
+            p.push((i + 5, ((i + 2) % 5) + 5));
+        }
+        assert!(accepts(10, &p));
+        p.pop();
+        assert!(!accepts(10, &p));
+        let k4: Vec<_> = (0..4)
+            .flat_map(|a| (a + 1..4).map(move |b| (a, b)))
+            .collect();
+        assert!(!accepts(4, &k4));
+    }
+    #[test]
+    fn callback_error_is_preserved() {
+        let mut count = 0;
+        let result = combinations(&[1, 2, 3, 4, 5], 3, |_| {
+            count += 1;
+            if count == 3 {
+                Err(std::io::Error::other("stop"))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(result.is_err());
+        assert_eq!(count, 3);
+    }
+    #[test]
+    #[ignore = "manual local throughput measurement"]
+    fn throughput_benchmark() {
+        let values: Vec<_> = (0..59).collect();
+        let start = Instant::now();
+        let mut checksum = 0usize;
+        for _ in 0..10 {
+            combinations(&values, 4, |c| {
+                checksum = checksum.wrapping_add(std::hint::black_box(c).iter().sum::<usize>());
+                Ok(())
+            })
+            .unwrap();
+        }
+        println!(
+            "combination_ms={:.3} checksum={checksum}",
+            start.elapsed().as_secs_f64() * 1000.
+        );
+        let p = temp("bench");
+        let start = Instant::now();
+        for _ in 0..3 {
+            write_cnf(32, &p).unwrap();
+        }
+        let bytes = fs::metadata(&p).unwrap().len();
+        fs::remove_file(p).unwrap();
+        println!(
+            "cnf_ms={:.3} bytes_per_run={bytes}",
+            start.elapsed().as_secs_f64() * 1000.
+        );
+    }
 }

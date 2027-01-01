@@ -1,5 +1,12 @@
 use super::*;
 use regex::Regex;
+use std::sync::LazyLock;
+
+// These patterns are invariant across the corpus; compiling per problem dominates scoring.
+static VARIANT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.variants?\.").unwrap());
+static PRIZE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[$£](\d+)").unwrap());
+static SETTLED_STATE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(proved|disproved|solved)\b").unwrap());
 fn keys(v: &V) -> BTreeSet<String> {
     v.as_object()
         .map(|o| o.keys().cloned().collect())
@@ -32,7 +39,7 @@ fn utility(p: &V, c: &V) -> f64 {
     if let Some(u) = c[id].as_f64() {
         return u.round_ties_even().clamp(0., 100.);
     }
-    let variant = Regex::new(r"\.variants?\.").unwrap();
+    let variant = &*VARIANT;
     if let Some(m) = variant.find(id) {
         if let Some(u) = c[&id[..m.start()]].as_f64() {
             return (u - 20.).max(10.).round_ties_even().clamp(0., 100.);
@@ -70,7 +77,7 @@ fn fame(p: &V) -> f64 {
         _ => 50.,
     };
     let prize = s(p, "prize").replace(',', "");
-    if let Some(c) = Regex::new(r"[$£](\d+)").unwrap().captures(&prize) {
+    if let Some(c) = PRIZE.captures(&prize) {
         f += (4. * (1. + c[1].parse::<f64>().unwrap_or(0.)).log10()).min(18.);
     }
     f += 8. * n(p, "stars");
@@ -192,10 +199,8 @@ pub fn catalog(dir: &Path) -> Result<(BTreeMap<String, V>, V, BTreeMap<String, S
                 .min(100.));
         }
         if s(&p, "kind") == "open"
-            && Regex::new(r"^(proved|disproved|solved)\b")
-                .unwrap()
-                .is_match(s(&p, "erdosState"))
-            && !Regex::new(r"\.variants?\.").unwrap().is_match(s(&p, "id"))
+            && SETTLED_STATE.is_match(s(&p, "erdosState"))
+            && !VARIANT.is_match(s(&p, "id"))
         {
             p["kind"] = json!("known");
         }
@@ -440,4 +445,136 @@ pub fn build(dir: &Path, receipts: &Path, out: &Path) -> Result<V> {
         serde_json::to_string_pretty(&summary)?,
     )?;
     Ok(summary)
+}
+
+#[cfg(test)]
+mod scorer_cache_tests {
+    use super::*;
+    fn reference_utility(p: &V, c: &V) -> f64 {
+        let id = s(p, "id");
+        if let Some(u) = c[id].as_f64() {
+            return u.round_ties_even().clamp(0., 100.);
+        }
+        let variant = Regex::new(r"\.variants?\.").unwrap();
+        if let Some(m) = variant.find(id) {
+            if let Some(u) = c[&id[..m.start()]].as_f64() {
+                return (u - 20.).max(10.).round_ties_even().clamp(0., 100.);
+            }
+        }
+        let mut u = num(p, "fame", 40.);
+        if !p["prize"].is_null() && p["prize"] != json!("") {
+            u += 10.;
+        }
+        if n(p, "forumPosts") > 0. {
+            u += (2. * (1. + n(p, "forumPosts")).log2()).min(10.);
+        }
+        if variant.is_match(id) {
+            u = (u - 15.).max(10.);
+        }
+        u.round_ties_even().clamp(0., 100.)
+    }
+    fn reference_fame(p: &V) -> f64 {
+        if p["_has_explicit_fame"] == true && p["fame"].is_number() {
+            return n(p, "fame").round_ties_even().clamp(1., 100.);
+        }
+        let mut f: f64 = match s(p, "source") {
+            "Millennium Prize" => 100.,
+            "Related to the Millennium Prize problems" => 90.,
+            "Hilbert's Problems" => 95.,
+            "Wikipedia" => 85.,
+            "Green's 100 Open Problems" => 78.,
+            "Kourovka Notebook" => 60.,
+            "MathOverflow" => 58.,
+            "Erdős Problems" => 62.,
+            "OEIS" => 42.,
+            "Wikipedia list (not formalized)" => 80.,
+            "Open Problem Garden" => 45.,
+            "Erdős Problems (not formalized)" => 58.,
+            _ => 50.,
+        };
+        let prize = s(p, "prize").replace(',', "");
+        if let Some(c) = Regex::new(r"[$£](\d+)").unwrap().captures(&prize) {
+            f += (4. * (1. + c[1].parse::<f64>().unwrap_or(0.)).log10()).min(18.);
+        }
+        f += 8. * n(p, "stars");
+        f.round_ties_even().clamp(1., 100.)
+    }
+
+    fn corpus() -> Vec<V> {
+        vec![
+            json!({"id":"Exercise.root","source":"OEIS","forumPosts":0}),
+            json!({"id":"Exercise.root.variant.one","source":"Wikipedia","prize":"$1,000","stars":1,"forumPosts":7}),
+            json!({"id":"Exercise.root.variants.two","source":"Erdős Problems","prize":"£250","stars":0,"forumPosts":1}),
+            json!({"id":"Exercise.variantish.one","source":"MathOverflow","prize":"none","fame":37.5,"_has_explicit_fame":true}),
+            json!({"id":"Exercise.variants.three.variant.four","source":"unknown","prize":"$٣٠","fame":99,"forumPosts":100}),
+            json!({"id":"Exercise.variant.end","source":"Millennium Prize","prize":null,"stars":5}),
+        ]
+    }
+    #[test]
+    fn scoring_matches_original_for_curated_variants_prizes_and_fallbacks() {
+        let curated = json!({"Exercise.root":67.5,"Exercise.variant.end":103,"Exercise":23.5});
+        for mut row in corpus() {
+            assert_eq!(fame(&row), reference_fame(&row));
+            row["fame"] = json!(fame(&row));
+            assert_eq!(utility(&row, &curated), reference_utility(&row, &curated));
+            assert_eq!(
+                utility(&row, &json!({})),
+                reference_utility(&row, &json!({}))
+            );
+        }
+        assert_eq!(
+            utility(&json!({"id":"Exercise.root.variant.one"}), &curated),
+            48.
+        );
+        for text in [
+            "proved",
+            "disproved yesterday",
+            "solved!",
+            "solvedness",
+            "PROVED",
+            "solved_thing",
+            "solvedé",
+        ] {
+            assert_eq!(
+                SETTLED_STATE.is_match(text),
+                Regex::new(r"^(proved|disproved|solved)\b")
+                    .unwrap()
+                    .is_match(text)
+            );
+        }
+    }
+    #[test]
+    #[ignore = "local scoring microbenchmark; no repository or network access"]
+    fn time_cached_and_original_scoring() {
+        use std::{hint::black_box, time::Instant};
+        let rows = corpus();
+        let curated = json!({"Exercise.root":67.5});
+        let rounds = 500;
+        let start = Instant::now();
+        let mut before = 0.;
+        for _ in 0..rounds {
+            for row in &rows {
+                before += black_box(reference_fame(black_box(row)))
+                    + black_box(reference_utility(black_box(row), &curated));
+            }
+        }
+        let original = start.elapsed();
+        let start = Instant::now();
+        let mut after = 0.;
+        for _ in 0..rounds {
+            for row in &rows {
+                after +=
+                    black_box(fame(black_box(row))) + black_box(utility(black_box(row), &curated));
+            }
+        }
+        let cached = start.elapsed();
+        assert_eq!(before, after);
+        println!(
+            "scorer {} rows: original={:?}, cached={:?}, speedup={:.2}x",
+            rounds * rows.len(),
+            original,
+            cached,
+            original.as_secs_f64() / cached.as_secs_f64()
+        );
+    }
 }

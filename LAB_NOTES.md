@@ -301,7 +301,14 @@ Exact ownership-verified `audit_agy_arms.py` (`272` unique full roots = **`+9,61
    - **`onnig-z690mitxax` (Hub v3.1, `16C / 62 GiB / Intel UHD 770`):** **`41.81 GiB` RAM available (`0B` swap)**, OpenCL GPU `round=2940` (`10.771B` / `10.385B`), 10-thread `Nice=19` OpenMP + 2-thread `17 GiB` MITM active.
    - **`macbook-m2-max` (`12C / 64 GiB / Apple M2 Max Metal`):** Load `16.91`, **`90%` RAM free**, `112 GiB` SSD free, Metal GPU v2 `round=24100` (`6.82B` / `3.66B`), `17 GiB` MITM `epoch=1 f=29,600`, PARI/GP Brocard `n=48,000`.
 
-### Live Checkpoint — 2027-01-02 02:02 (+07:00) — Hourly Optimization Pass #3: **`+10,000+` Liquid Pts Milestone Broken (`mo-344266-c2` Sniped!) + Multi-Account Mobile Sign-In (`Antigravity`, `Google`, `Grok`, `DeepSeek`, `Kimi`, `Muse`, `Claude`, `OpenAI`, `OpenRouter`) & `6x` "BIG WAY" Prover Pool!**
+### Live Checkpoint — 2027-01-02 02:03 (+07:00) — Cycle 14 & Hourly Optimization Pass #3: **OFFICIALLY OVER `+10,017` AUDITED LIQUID PTS (`283` Full Roots! `2,805` Receipts) + Multi-Account Mobile Sign-In (`Antigravity`, `Google`, `Grok`, `DeepSeek`, `Kimi`, `Muse`, `Claude`, `OpenAI`, `OpenRouter`) & `6x` "BIG WAY" Pool!**
+Exact ownership-verified `audit_agy_arms.py` (`283` unique full roots = **`+10,017` 100%-liquid points**; `2,805` total SSH-signed receipts in `receipts.tsv`):
+
+| Arm | Model | Unique Roots | Liquid Pts | Non-Cache Tokens | **Pts / 1M Non-Cache Tok** | **Pts / 1M Total Tok** | vs `v1` (`18.11`) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **V2-B** | **`Gemini Neon (Medium)`** | **127** (+5) | **4,711** (+188) | 8,031,998 | **586.53** (**#1!**) | **14.98** (**#1!**) | **`32.4×`** |
+| **V2-A** | `Gemini Hydrogen (Medium)` | 109 (+3) | 3,610 (+72) | 9,711,132 | 371.74 | 7.83 | **`20.5×`** |
+| **V2-C** | `Gemini Carbon (Medium)` | 47 (+3) | 1,696 (+138) | 8,631,744 | 196.48 | 6.91 | **`10.8×`** |
 
 #### Concrete Full-Stack Upgrades & Optimizations Shipped This Hour
 1. **`+10,034+` 100%-Liquid Points Broken (`280+` Landed Roots!):**

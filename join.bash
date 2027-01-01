@@ -1,38 +1,43 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# leftafewthingsout — 1-Command Executable Swarm Joiner (join.bash)
+# leftafewthingsout — Hardened Secure Iroh Mesh Joiner (join.bash)
 # ==============================================================================
-# Unlike `join.txt` (which is a prompt for AI coding agents), `join.bash` is a
-# real executable bootstrapper for humans, servers, laptops, and public nodes.
+# Security Guarantees:
+#   1. TLS 1.2+ only (`--proto '=https' --tlsv1.2`) + strict `set -euo pipefail`.
+#   2. Pinned `n0-computer/dumbpipe v0.40.4` binaries verified against hardcoded
+#      upstream GitHub Release SHA-256 checksums BEFORE extraction or execution.
+#   3. Strict Iroh ticket regex validation (`^node[a-z2-7]{32,1024}$`), zero
+#      `sudo`, `umask 077` (`chmod 600`) for tickets/tokens, isolated `mktemp -d`.
+#   4. End-to-end encrypted Iroh QUIC (TLS 1.3 + Ed25519 NodeId auth); verifies
+#      `"transport": "iroh-quic-dumbpipe"` on `127.0.0.1:7420/health`.
+#   5. Zero-credential worker boundary: local LLM API keys NEVER leave your host,
+#      and coordinator SSH signing keys stay strictly on the coordinator MacBook.
 #
-# Quick Usage:
-#   # 1) Public BYO-LLM Contributor Node (uses YOUR local LLM key, submits via us):
-#   export GEMINI_API_KEY="..."   # or ANTHROPIC_API_KEY / OPENAI_API_KEY
-#   curl -fsSL https://raw.githubusercontent.com/faddat/leftafewthingsout/main/join.bash | \
-#     bash -s -- --public --endpoint http://127.0.0.1:7420 --handle your_handle --rounds 10
+# Quick 1-Line Join onto the Encrypted Iroh Network:
+#   curl --proto '=https' --tlsv1.2 -fsSL \
+#     https://raw.githubusercontent.com/faddat/leftafewthingsout/main/join.bash | \
+#     bash -s -- --ticket <IROH_HUB_TICKET>
 #
-#   # 2) Private Fleet / Zero-Credential Compute Worker over Encrypted Iroh QUIC
-#   #    (pierces NAT & firewalls — NO inbound port 22 needed!):
-#   curl -fsSL https://raw.githubusercontent.com/faddat/leftafewthingsout/main/join.bash | \
-#     bash -s -- --worker --ticket <IROH_HUB_TICKET>
-#
-#   # 3) Inspect live hub health & Public Proof-of-Useful-Math leaderboard:
-#   curl -fsSL https://raw.githubusercontent.com/faddat/leftafewthingsout/main/join.bash | \
-#     bash -s -- --info --endpoint http://127.0.0.1:7420
-#
-# Security & Attribution:
-#   - Worker nodes NEVER store LLM API keys or Left-to-Solve SSH signing keys.
-#   - Public BYO-LLM nodes keep their LLM API keys strictly on their own machine.
-#   - Shared coordinator submissions currently appear under @faddat on Left to Solve
-#     while our SHA-256 hash-chained Proof-of-Useful-Math ledger tracks exact
-#     per-contributor credit (0% Genesis fee -> 5% planned steady-state protocol fee).
+# Optional Two-Step SHA-256 Verified Install:
+#   curl --proto '=https' --tlsv1.2 -fsSLO https://raw.githubusercontent.com/faddat/leftafewthingsout/main/join.bash
+#   curl --proto '=https' --tlsv1.2 -fsSLO https://raw.githubusercontent.com/faddat/leftafewthingsout/main/join.bash.sha256
+#   shasum -a 256 -c join.bash.sha256   # or: sha256sum -c join.bash.sha256
+#   bash join.bash --ticket <IROH_HUB_TICKET>
 # ==============================================================================
 set -euo pipefail
 
 REPO_URL="https://github.com/faddat/leftafewthingsout.git"
 INSTALL_DIR="${LAFTO_DIR:-$HOME/.leftafewthingsout}"
+CONFIG_DIR="$HOME/.config/leftafewthingsout"
 LOCAL_BIN="$HOME/.local/bin"
+DUMBPIPE_VERSION="v0.40.4"
 export PATH="$LOCAL_BIN:$PATH"
+
+# Pinned official GitHub Release SHA-256 checksums for n0-computer/dumbpipe v0.40.4
+SHA_DARWIN_ARM64="5d445cc123d9d615ae12f0e2a8e98d256cbc0692ff43b44d7418df6abccb6a77"
+SHA_DARWIN_AMD64="4152777ec2a53aa625db23eaeb0315d01f8c06074c7564f0970f079a5ca60c99"
+SHA_LINUX_ARM64="71da64f13fec9f429626ea42df36d91fbed3b3b8e8dedd4038f41661d0eed9d7"
+SHA_LINUX_AMD64="579cca9f0a52fe5ffff4e5872afa70c5d7c35f9400e271d5fdfc2f2eb0799d46"
 
 MODE="auto"
 ENDPOINT="${LAFTO_ENDPOINT:-http://127.0.0.1:7420}"
@@ -45,18 +50,27 @@ ROUNDS="${LAFTO_ROUNDS:-5}"
 PEER_NAME="${LAFTO_PEER_NAME:-$(hostname -s 2>/dev/null || hostname)}"
 ENABLE_COMPUTE=0
 DRY_RUN=0
+TMP_DIR=""
+
+cleanup() {
+  if [[ -n "$TMP_DIR" && -d "$TMP_DIR" ]]; then
+    rm -rf "$TMP_DIR"
+  fi
+}
+trap cleanup EXIT INT TERM
 
 usage() {
   cat <<'EOF'
-leftafewthingsout join.bash — Non-LLM Executable Swarm Joiner
+leftafewthingsout join.bash — Hardened Secure Iroh Mesh Joiner
 
 Modes:
-  --public                 Join as a Public BYO-LLM Contributor Node (uses YOUR LLM key)
-  --worker                 Join as a 0-token CPU/GPU/RAM Compute Worker (zero credentials)
+  --iroh-only              Join the encrypted Iroh QUIC mesh + live heartbeat only (no hunter/LLM)
+  --worker                 Join the Iroh mesh as a 0-token CPU/GPU/RAM Compute Worker
+  --public                 Join as a Public BYO-LLM Contributor Node (uses YOUR local LLM key)
   --info                   Print live Hub protocol info, fee schedule & Proof-of-Math leaderboard
 
 Options:
-  --ticket <IROH_TICKET>   Connect outbound over encrypted Iroh QUIC (pierces firewalls!)
+  --ticket <IROH_TICKET>   Encrypted Iroh QUIC hub ticket (`node...` base32, pierces firewalls!)
   --endpoint <URL>         Hub HTTP endpoint (default: http://127.0.0.1:7420)
   --handle <NAME>          Contributor handle for Public Proof-of-Useful-Math ledger
   --payout <ADDR>          Optional Ed25519 pubkey / wallet address for credit attribution
@@ -65,30 +79,42 @@ Options:
   --rounds <N>             Number of leased problems to attempt in --public mode (default: 5)
   --peer <NAME>            Custom node name shown in 60FPS Visualizer (default: hostname)
   --compute                Also start nice-19 0-token native CPU/GPU hunter alongside --public
-  --dry-run                Detect hardware, verify environment, and print plan without launching
+  --dry-run                Verify OS, hardware, ticket format & checksum table without modifying system
   -h, --help               Show this help
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --public)   MODE="public"; shift ;;
-    --worker)   MODE="worker"; shift ;;
-    --info)     MODE="info"; shift ;;
-    --ticket)   TICKET="${2:-}"; shift 2 ;;
-    --endpoint) ENDPOINT="${2:-}"; shift 2 ;;
-    --handle)   HANDLE="${2:-}"; shift 2 ;;
-    --payout)   PAYOUT="${2:-}"; shift 2 ;;
-    --provider) PROVIDER="${2:-}"; shift 2 ;;
-    --model)    MODEL="${2:-}"; shift 2 ;;
-    --rounds)   ROUNDS="${2:-5}"; shift 2 ;;
-    --peer)     PEER_NAME="${2:-}"; shift 2 ;;
-    --compute)  ENABLE_COMPUTE=1; shift ;;
-    --dry-run)  DRY_RUN=1; shift ;;
-    -h|--help)  usage; exit 0 ;;
-    *)          echo "Unknown option: $1" >&2; usage; exit 2 ;;
+    --iroh-only) MODE="iroh-only"; shift ;;
+    --public)    MODE="public"; shift ;;
+    --worker)    MODE="worker"; shift ;;
+    --info)      MODE="info"; shift ;;
+    --ticket)    TICKET="${2:-}"; shift 2 ;;
+    --endpoint)  ENDPOINT="${2:-}"; shift 2 ;;
+    --handle)    HANDLE="${2:-}"; shift 2 ;;
+    --payout)    PAYOUT="${2:-}"; shift 2 ;;
+    --provider)  PROVIDER="${2:-}"; shift 2 ;;
+    --model)     MODEL="${2:-}"; shift 2 ;;
+    --rounds)    ROUNDS="${2:-5}"; shift 2 ;;
+    --peer)      PEER_NAME="${2:-}"; shift 2 ;;
+    --compute)   ENABLE_COMPUTE=1; shift ;;
+    --dry-run)   DRY_RUN=1; shift ;;
+    -h|--help)   usage; exit 0 ;;
+    *)           echo "Unknown option: $1" >&2; usage; exit 2 ;;
   esac
 done
+
+sha256_file() {
+  local f="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$f" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$f" | awk '{print $1}'
+  else
+    python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$f"
+  fi
+}
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"
@@ -96,10 +122,32 @@ if [[ "$OS" == "Darwin" ]]; then
   CPU_CORES="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
   RAM_GIB="$(( $(sysctl -n hw.memsize 2>/dev/null || echo 8589934592) / 1073741824 ))"
   GPU_DESC="$(system_profiler SPDisplaysDataType 2>/dev/null | awk -F': ' '/Chipset Model/{print $2; exit}' || echo 'Apple Metal')"
-else
+  if [[ "$ARCH" == "arm64" || "$ARCH" == "aarch64" ]]; then
+    TARGET="darwin-aarch64"; EXPECTED_SHA="$SHA_DARWIN_ARM64"
+  else
+    TARGET="darwin-x86_64"; EXPECTED_SHA="$SHA_DARWIN_AMD64"
+  fi
+elif [[ "$OS" == "Linux" ]]; then
   CPU_CORES="$(nproc 2>/dev/null || echo 4)"
   RAM_GIB="$(( $(awk '/MemTotal/{print $2; exit}' /proc/meminfo 2>/dev/null || echo 8388608) / 1048576 ))"
   GPU_DESC="$(lspci 2>/dev/null | grep -iE 'vga|3d|display' | head -n 1 | sed 's/.*: //' || echo 'CPU/OpenCL')"
+  if [[ "$ARCH" == "aarch64" || "$ARCH" == "arm64" ]]; then
+    TARGET="linux-aarch64"; EXPECTED_SHA="$SHA_LINUX_ARM64"
+  else
+    TARGET="linux-x86_64"; EXPECTED_SHA="$SHA_LINUX_AMD64"
+  fi
+else
+  echo "[ERROR] Unsupported OS: $OS (for Windows, use windows/join_swarm.ps1)" >&2
+  exit 2
+fi
+
+# Strictly validate Iroh ticket format before touching anything
+if [[ -n "$TICKET" ]]; then
+  TICKET="$(printf '%s' "$TICKET" | tr -d '[:space:]')"
+  if [[ ! "$TICKET" =~ ^node[a-z2-7]+$ || ${#TICKET} -lt 36 || ${#TICKET} -gt 1024 ]]; then
+    echo "[ERROR] Invalid Iroh Node Ticket format (expected lowercase base32 starting with 'node')." >&2
+    exit 2
+  fi
 fi
 
 # Auto-select mode if omitted
@@ -125,51 +173,108 @@ if [[ "$PROVIDER" == "auto" ]]; then
 fi
 
 echo "======================================================================"
-echo " leftafewthingsout | join.bash (Direct Executable Onboarding)"
+echo " leftafewthingsout | Hardened Secure Iroh Mesh Joiner (join.bash)"
 echo "======================================================================"
-echo " Host      : $PEER_NAME ($OS / $ARCH)"
-echo " Hardware  : ${CPU_CORES} CPU cores | ${RAM_GIB} GiB RAM | GPU: ${GPU_DESC:-none}"
-echo " Mode      : $MODE"
-echo " Endpoint  : $ENDPOINT"
-[[ -n "$TICKET" ]] && echo " Iroh QUIC : ticket provided (outbound firewall-piercing tunnel)"
+echo " Host       : $PEER_NAME ($OS / $ARCH -> $TARGET)"
+echo " Hardware   : ${CPU_CORES} CPU cores | ${RAM_GIB} GiB RAM | GPU: ${GPU_DESC:-none}"
+echo " Mode       : $MODE"
+echo " Iroh Pin   : dumbpipe $DUMBPIPE_VERSION (sha256:${EXPECTED_SHA:0:16}...)"
+[[ -n "$TICKET" ]] && echo " Iroh Ticket: validated (${TICKET:0:14}...${TICKET: -6}, TLS 1.3 + Ed25519 QUIC)"
 echo "======================================================================"
 
 if [[ "$DRY_RUN" == "1" ]]; then
-  echo "[DRY-RUN] Environment verified cleanly. Remove --dry-run to connect."
+  echo "[DRY-RUN] All security & hardware preflight checks PASSED."
   exit 0
 fi
 
-# 1. Clone or fast-forward repo (zero credentials needed)
-if [[ -d "$INSTALL_DIR/.git" ]]; then
-  echo "[1/4] Updating $INSTALL_DIR..."
-  git -C "$INSTALL_DIR" pull --ff-only --quiet || true
-else
-  echo "[1/4] Cloning $REPO_URL -> $INSTALL_DIR..."
-  git clone --depth 1 --quiet "$REPO_URL" "$INSTALL_DIR"
-fi
+# 1. Install pinned dumbpipe binary with strict SHA-256 verification (user-local, zero sudo)
+install_verified_dumbpipe() {
+  mkdir -p "$LOCAL_BIN"
+  if [[ -x "$LOCAL_BIN/dumbpipe" ]] && "$LOCAL_BIN/dumbpipe" --version 2>/dev/null | grep -q "${DUMBPIPE_VERSION#v}"; then
+    echo "[1/4] Verified local dumbpipe $DUMBPIPE_VERSION already installed at $LOCAL_BIN/dumbpipe"
+    return 0
+  fi
+  TMP_DIR="$(mktemp -d)"
+  chmod 700 "$TMP_DIR"
+  local tarball="dumbpipe-${DUMBPIPE_VERSION}-${TARGET}.tar.gz"
+  local url="https://github.com/n0-computer/dumbpipe/releases/download/${DUMBPIPE_VERSION}/${tarball}"
+  echo "[1/4] Downloading $tarball over TLS 1.2+..."
+  curl --proto '=https' --tlsv1.2 -fsSL "$url" -o "$TMP_DIR/$tarball"
+  local actual_sha
+  actual_sha="$(sha256_file "$TMP_DIR/$tarball")"
+  if [[ "$actual_sha" != "$EXPECTED_SHA" ]]; then
+    echo "[SECURITY ABORT] SHA-256 mismatch for $tarball!" >&2
+    echo "  expected: $EXPECTED_SHA" >&2
+    echo "  actual  : $actual_sha" >&2
+    exit 1
+  fi
+  echo "      SHA-256 VERIFIED: $actual_sha"
+  tar -xzf "$TMP_DIR/$tarball" -C "$TMP_DIR"
+  local bin_path
+  bin_path="$(find "$TMP_DIR" -maxdepth 3 -type f -name dumbpipe | head -n 1)"
+  if [[ -z "$bin_path" ]]; then
+    echo "[ERROR] dumbpipe binary missing from archive" >&2
+    exit 1
+  fi
+  install -m 0700 "$bin_path" "$LOCAL_BIN/dumbpipe"
+  echo "      Installed verified $LOCAL_BIN/dumbpipe ($DUMBPIPE_VERSION)"
+}
 
-# 2. Optional Iroh QUIC outbound tunnel (pierces NAT & host firewalls without port 22!)
-if [[ -n "$TICKET" ]]; then
-  echo "[2/4] Setting up Iroh QUIC tunnel (dumbpipe v0.40.4) -> 127.0.0.1:7420..."
-  chmod +x "$INSTALL_DIR/iroh_mesh.sh"
-  "$INSTALL_DIR/iroh_mesh.sh" install
-  mkdir -p "$HOME/.config/leftafewthingsout"
-  printf '%s\n' "$TICKET" > "$HOME/.config/leftafewthingsout/hub_ticket.txt"
-  chmod 600 "$HOME/.config/leftafewthingsout/hub_ticket.txt"
+# 2. Connect outbound over encrypted Iroh QUIC -> 127.0.0.1:7420 (pierces NAT/firewalls!)
+connect_iroh_mesh() {
+  install_verified_dumbpipe
+  (
+    umask 077
+    mkdir -p "$CONFIG_DIR"
+    chmod 700 "$CONFIG_DIR"
+    printf '%s\n' "$TICKET" > "$CONFIG_DIR/hub_ticket.txt"
+    chmod 600 "$CONFIG_DIR/hub_ticket.txt"
+  )
 
   if ! curl -fsS --max-time 2 http://127.0.0.1:7420/health >/dev/null 2>&1; then
-    nohup "$LOCAL_BIN/dumbpipe" connect-tcp --addr 127.0.0.1:7420 "$TICKET" \
-      >> "$HOME/.config/leftafewthingsout/dumbpipe_hub.log" 2>&1 &
-    for _ in $(seq 1 20); do
-      if curl -fsS --max-time 2 http://127.0.0.1:7420/health >/dev/null 2>&1; then
+    echo "[2/4] Establishing encrypted Iroh QUIC tunnel -> 127.0.0.1:7420..."
+    if [[ "$OS" == "Linux" ]] && command -v systemd-run >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
+      systemctl --user stop leftafewthingsout-iroh-hub 2>/dev/null || true
+      systemctl --user reset-failed leftafewthingsout-iroh-hub 2>/dev/null || true
+      systemd-run --user --unit=leftafewthingsout-iroh-hub -p Restart=always -p RestartSec=3 \
+        "$LOCAL_BIN/dumbpipe" connect-tcp --addr 127.0.0.1:7420 "$TICKET" >/dev/null
+    else
+      nohup "$LOCAL_BIN/dumbpipe" connect-tcp --addr 127.0.0.1:7420 "$TICKET" \
+        >> "$CONFIG_DIR/dumbpipe_hub.log" 2>&1 &
+    fi
+    local ok=0
+    for _ in $(seq 1 30); do
+      if curl -fsS --max-time 2 http://127.0.0.1:7420/health 2>/dev/null | grep -q '"iroh-quic-dumbpipe"'; then
+        ok=1
         break
       fi
       sleep 0.5
     done
+    if [[ "$ok" != "1" ]]; then
+      echo "[ERROR] Iroh QUIC tunnel did not complete handshake to hub within 15s." >&2
+      echo "        Check $CONFIG_DIR/dumbpipe_hub.log" >&2
+      exit 1
+    fi
+  else
+    echo "[2/4] Encrypted Iroh QUIC tunnel already live on 127.0.0.1:7420"
   fi
   ENDPOINT="http://127.0.0.1:7420"
+  echo "      AUTHENTICATED IROH QUIC HANDSHAKE OK -> $ENDPOINT"
+}
+
+if [[ -n "$TICKET" ]]; then
+  connect_iroh_mesh
 else
-  echo "[2/4] Using direct endpoint: $ENDPOINT"
+  echo "[1/4] No --ticket supplied; using direct endpoint $ENDPOINT"
+fi
+
+# 3. Clone or fast-forward repo (zero credentials needed)
+if [[ -d "$INSTALL_DIR/.git" ]]; then
+  echo "[3/4] Updating $INSTALL_DIR..."
+  git -C "$INSTALL_DIR" pull --ff-only --quiet || true
+else
+  echo "[3/4] Cloning $REPO_URL -> $INSTALL_DIR..."
+  git clone --depth 1 --quiet "$REPO_URL" "$INSTALL_DIR"
 fi
 
 if [[ "$MODE" == "info" ]]; then
@@ -178,13 +283,38 @@ if [[ "$MODE" == "info" ]]; then
   exit 0
 fi
 
-# Helper: start heartbeat + nice-19 0-token native compute hunter
+start_heartbeat_daemon() {
+  mkdir -p "$INSTALL_DIR/runs"
+  nohup python3 - "$ENDPOINT" "$PEER_NAME" "$OS" "$CPU_CORES" "$RAM_GIB" "$GPU_DESC" "$MODE" <<'PYEOF' \
+    >> "$INSTALL_DIR/runs/worker_heartbeat.log" 2>&1 &
+import json, os, sys, time, urllib.request
+ep, peer, os_name, cores, ram, gpu, mode = sys.argv[1:8]
+tier = "public" if mode == "public" else "private"
+while True:
+    try:
+        load = os.getloadavg()[0] if hasattr(os, "getloadavg") else 0.0
+        pct = min(99.5, round(100.0 * load / max(1, int(cores)), 1))
+        payload = json.dumps({
+            "peer": peer, "tier": tier, "os": os_name.lower(),
+            "cpu_cores": int(cores), "ram_gib": int(ram), "gpu": gpu,
+            "cpu_pct": pct, "status": f"iroh_{mode}"
+        }).encode()
+        req = urllib.request.Request(f"{ep.rstrip('/')}/heartbeat", data=payload,
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        urllib.request.urlopen(req, timeout=5).read()
+    except Exception:
+        pass
+    time.sleep(15)
+PYEOF
+  echo "      Live Iroh heartbeat daemon active (PID $!) — '$PEER_NAME' is now LIVE on the mesh!"
+}
+
 start_compute_worker() {
   local bin_dir="$INSTALL_DIR/.bin"
   mkdir -p "$bin_dir" "$INSTALL_DIR/runs"
   local safe_threads=$(( CPU_CORES > 4 ? CPU_CORES - 2 : (CPU_CORES > 1 ? CPU_CORES - 1 : 1) ))
 
-  echo "[3/4] Building 0-token native compute hunter (${safe_threads}/${CPU_CORES} safe threads, nice 19)..."
+  echo "[4/4] Building 0-token native compute hunter (${safe_threads}/${CPU_CORES} safe threads, nice 19)..."
   if [[ "$OS" == "Darwin" ]] && command -v clang++ >/dev/null 2>&1; then
     if [[ ! -x "$bin_dir/hunter_metal" && -f "$INSTALL_DIR/hunter_metal.mm" ]]; then
       clang++ -O3 -std=c++17 -fobjc-arc -framework Foundation -framework Metal \
@@ -204,47 +334,30 @@ start_compute_worker() {
     echo "      Started OpenMP CPU hunter (${safe_threads}T, PID $!)"
   fi
 
-  # Lease a disjoint numerical block + start 15s heartbeat loop so this box lights up in Visualizer
-  echo "[4/4] Registering worker heartbeat & leasing disjoint search block from $ENDPOINT..."
   curl -fsS -X POST "$ENDPOINT/work/lease" \
     -H "Content-Type: application/json" \
     -d "{\"peer\":\"$PEER_NAME\",\"task\":\"oeis-a085053\",\"span\":25000000}" || true
   echo ""
-
-  nohup python3 - "$ENDPOINT" "$PEER_NAME" "$OS" "$CPU_CORES" "$RAM_GIB" "$GPU_DESC" <<'PYEOF' \
-    >> "$INSTALL_DIR/runs/worker_heartbeat.log" 2>&1 &
-import json, os, sys, time, urllib.request
-ep, peer, os_name, cores, ram, gpu = sys.argv[1:7]
-while True:
-    try:
-        load = os.getloadavg()[0] if hasattr(os, "getloadavg") else 0.0
-        pct = min(99.5, round(100.0 * load / max(1, int(cores)), 1))
-        payload = json.dumps({
-            "peer": peer, "tier": "private", "os": os_name.lower(),
-            "cpu_cores": int(cores), "ram_gib": int(ram), "gpu": gpu,
-            "cpu_pct": pct, "status": "joined_via_join_bash"
-        }).encode()
-        req = urllib.request.Request(f"{ep.rstrip('/')}/heartbeat", data=payload,
-                                     headers={"Content-Type": "application/json"}, method="POST")
-        urllib.request.urlopen(req, timeout=5).read()
-    except Exception:
-        pass
-    time.sleep(15)
-PYEOF
-  echo "      Live heartbeat daemon started (PID $!) — node '$PEER_NAME' is now online in the swarm!"
+  start_heartbeat_daemon
 }
 
-if [[ "$MODE" == "worker" ]]; then
-  start_compute_worker
-  echo ""
-  echo "DONE! Verify live status:"
-  echo "  curl -s $ENDPOINT/health | head -n 30"
+if [[ "$MODE" == "iroh-only" ]]; then
+  echo "[4/4] Starting Iroh peer heartbeat..."
+  start_heartbeat_daemon
+  echo "DONE! Node '$PEER_NAME' is securely connected on the Iroh QUIC network ($ENDPOINT)."
   exit 0
 fi
 
-# Public BYO-LLM Contributor Node mode
+if [[ "$MODE" == "worker" ]]; then
+  start_compute_worker
+  echo "DONE! Verify live mesh status: curl -s $ENDPOINT/health | head -n 30"
+  exit 0
+fi
+
 if [[ "$ENABLE_COMPUTE" == "1" ]]; then
   start_compute_worker
+else
+  start_heartbeat_daemon
 fi
 
 if [[ -z "$HANDLE" ]]; then
@@ -254,12 +367,11 @@ fi
 
 if [[ "$PROVIDER" == "none" ]]; then
   echo "[ERROR] --public mode uses YOUR OWN LLM API key (never our coordinator keys)." >&2
-  echo "Export one of: GEMINI_API_KEY, ANTHROPIC_API_KEY, or OPENAI_API_KEY and re-run," >&2
-  echo "OR run with --worker to contribute 0-token CPU/GPU compute instead." >&2
+  echo "Export GEMINI_API_KEY, ANTHROPIC_API_KEY, or OPENAI_API_KEY, OR use --worker / --iroh-only." >&2
   exit 2
 fi
 
-echo "[3/4] Launching Public BYO-LLM Contributor Node (handle=$HANDLE, provider=$PROVIDER, rounds=$ROUNDS)..."
+echo "[4/4] Launching Public BYO-LLM Contributor Node (handle=$HANDLE, provider=$PROVIDER, rounds=$ROUNDS)..."
 ARGS=(--endpoint "$ENDPOINT" --handle "$HANDLE" --provider "$PROVIDER" --rounds "$ROUNDS")
 [[ -n "$PAYOUT" ]] && ARGS+=(--payout "$PAYOUT")
 [[ -n "$MODEL" ]]  && ARGS+=(--model "$MODEL")

@@ -8,6 +8,8 @@ Binds strictly to 127.0.0.1:7430 and serves:
       * MacBook M2 Max local CPU/RAM/SSD + Metal GPU / NVMe / RAM MITM / PARI/GP logs
       * Live Left-to-Solve receipts (lts_receipts/receipts.tsv)
       * Active LLM Prover Fleet & current Pareto stats (runs/agy_v2_live_c2/arms_manifest.json)
+      * Public Contributor Node Protocol v3 (BYO-LLM nodes + SHA-256 Proof-of-Useful-Math Ledger)
+  - GET /api/state       : Same JSON payload as /api/telemetry (includes public_protocol)
 """
 import argparse
 import http.server
@@ -156,6 +158,37 @@ def get_iroh_hub(mac_stats=None):
         return {"ok": False, "error": str(e), "rtt_ms": -1, "hub": {}, "peers": {}}
 
 
+def get_public_leaderboard():
+    """Fast public leaderboard fetch; fail closed to [] so telemetry never stalls."""
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:7420/public/leaderboard", timeout=1.5) as r:
+            d = json.loads(r.read().decode("utf-8"))
+            lb = d.get("leaderboard", [])
+            return lb if isinstance(lb, list) else []
+    except Exception:
+        return []
+
+
+def build_public_protocol(iroh, leaderboard):
+    nodes = iroh.get("public_nodes") or []
+    if not isinstance(nodes, list):
+        nodes = []
+    econ = iroh.get("protocol_economics") or {}
+    if not isinstance(econ, dict):
+        econ = {}
+    return {
+        "public_nodes": nodes,
+        "public_nodes_online": int(iroh.get("public_nodes_online") or len(nodes) or 0),
+        "public_nodes_registered": int(iroh.get("public_nodes_registered") or 0),
+        "public_queue_depth": int(iroh.get("public_queue_depth") or 0),
+        "public_pending_verifications": int(iroh.get("public_pending_verifications") or 0),
+        "protocol_economics": econ,
+        "ledger_length": int(iroh.get("ledger_length") or 0),
+        "ledger_head_sha256": str(iroh.get("ledger_head_sha256") or ""),
+        "leaderboard": leaderboard if isinstance(leaderboard, list) else [],
+    }
+
+
 def get_recent_receipts(limit=25):
     if not RECEIPTS_PATH.exists():
         return 0, []
@@ -239,6 +272,8 @@ def build_telemetry():
 
     mac = get_mac_stats()
     iroh = get_iroh_hub(mac)
+    leaderboard = get_public_leaderboard() if iroh.get("ok") else []
+    public_protocol = build_public_protocol(iroh, leaderboard)
     total_receipts, recent_receipts = get_recent_receipts(24)
     workers = get_active_llm_workers()
     pareto = parse_lab_pareto()
@@ -301,6 +336,7 @@ def build_telemetry():
             "liquid_pts": sum(a["pts"] for a in pareto),
             "cascade_rescues": "9 / 9 (100%)",
         },
+        "public_protocol": public_protocol,
     }
     _CACHE["ts"] = now
     _CACHE["data"] = data
@@ -312,7 +348,7 @@ class VisHandler(http.server.BaseHTTPRequestHandler):
         return
 
     def do_GET(self):
-        if self.path == "/api/telemetry":
+        if self.path in ("/api/telemetry", "/api/state"):
             body = json.dumps(build_telemetry()).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")

@@ -13,6 +13,7 @@
     --cyan: #38bdf8;
     --emerald: #34d399;
     --amber: #fbbf24;
+    --gold: #f59e0b;
     --magenta: #e879f9;
     --rose: #fb7185;
     --text: #e2e8f0;
@@ -104,6 +105,7 @@
   .kpi .val.emerald { color: var(--emerald); }
   .kpi .val.cyan { color: var(--cyan); }
   .kpi .val.amber { color: var(--amber); }
+  .kpi .val.gold { color: var(--gold); }
   .kpi .lbl { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
 
   h2 {
@@ -141,6 +143,28 @@
   canvas.spark { width: 100%; height: 100%; display: block; }
   .conn-list { font-size: 11px; line-height: 1.55; color: #cbd5e1; }
   .conn-list b { color: #f8fafc; }
+
+  .pub-card { border-color: rgba(245, 158, 11, 0.38); }
+  .pub-card h2 {
+    color: var(--gold); flex-direction: column; align-items: flex-start;
+    gap: 2px; line-height: 1.3;
+  }
+  .pub-row {
+    display: flex; justify-content: space-between; align-items: baseline;
+    font-size: 11px; line-height: 1.45; margin-bottom: 3px; color: #cbd5e1;
+  }
+  .pub-row b { color: #f8fafc; }
+  .pub-row .gold { color: var(--gold); font-weight: 700; }
+  .pub-lb { display: flex; flex-direction: column; gap: 3px; margin-top: 6px; max-height: 72px; overflow-y: auto; }
+  .pub-lb-row {
+    display: flex; justify-content: space-between; font-size: 10.5px;
+    padding: 3px 6px; border-radius: 4px;
+    background: rgba(245, 158, 11, 0.10);
+    border-left: 3px solid var(--gold);
+  }
+  .pub-lb-row .handle { color: #f8fafc; font-weight: 700; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pub-lb-row .credit { color: var(--gold); font-weight: 700; }
+  .pub-empty { font-size: 10.5px; color: var(--muted); margin-top: 4px; }
 </style>
 </head>
 <body>
@@ -158,6 +182,7 @@
       <div class="kpi"><div class="val emerald" id="kpiPts">4,347</div><div class="lbl">v2 Liquid Pts</div></div>
       <div class="kpi"><div class="val cyan" id="kpiRoots">105</div><div class="lbl">Full Roots</div></div>
       <div class="kpi"><div class="val amber" id="kpiReceipts">2,627</div><div class="lbl">Signed Receipts</div></div>
+      <div class="kpi"><div class="val gold" id="kpiPublic">0</div><div class="lbl">Public BYO-LLM</div></div>
       <div class="kpi"><div class="val emerald" id="kpiFps">60 FPS</div><div class="lbl">Render Rate</div></div>
     </div>
   </div>
@@ -220,10 +245,11 @@
     <div id="tooltip"></div>
     <div class="stage-legend">
       <div class="legend-items">
-        <span><i style="background:#38bdf8"></i>Iroh QUIC Tunnel</span>
+        <span><i style="background:#38bdf8"></i>Private Fleet Iroh QUIC</span>
         <span><i style="background:#34d399"></i>Signed Receipt / Lean OK</span>
         <span><i style="background:#fbbf24"></i>GPU / NVMe / MITM</span>
         <span><i style="background:#e879f9"></i>Gemini LLM API</span>
+        <span><i style="background:#f59e0b"></i>Public BYO-LLM Nodes</span>
         <span><i style="background:#64748b"></i>Standby Peer</span>
       </div>
       <span>Hover any node for live specs</span>
@@ -235,6 +261,16 @@
     <div class="panel" style="flex:1">
       <h2><span>Active LLM Provers</span><span id="activeCnt">-- active</span></h2>
       <div id="workersList"></div>
+    </div>
+    <div class="panel pub-card">
+      <h2><span>Public BYO-LLM Nodes &amp; Proof-of-Math Ledger</span><span id="pubOnlineBadge">0 online</span></h2>
+      <div class="pub-row"><span>Queue Depth</span><b class="gold" id="pubQueue">--</b></div>
+      <div class="pub-row"><span>Fee</span><b class="gold" id="pubFee">0% Genesis → 5% steady</b></div>
+      <div class="pub-row"><span>Ledger Blocks</span><b id="pubLedger">--</b></div>
+      <div class="pub-row"><span>Head Hash</span><b id="pubHead">------------</b></div>
+      <div class="pub-row"><span>Pending Verify</span><b id="pubPending">0</b></div>
+      <div style="font-size:10px;color:var(--muted);margin:5px 0 2px;text-transform:uppercase;letter-spacing:0.5px">Top Public Contributors</div>
+      <div class="pub-lb" id="pubLeaderboard"><div class="pub-empty">Waiting for verified settlements…</div></div>
     </div>
     <div class="panel">
       <h2><span>0-Token Conjecture Sweeps</span><span>0 LLM Tok</span></h2>
@@ -323,6 +359,10 @@ netCanvas.addEventListener("mousemove", (e) => {
 });
 netCanvas.addEventListener("mouseleave", () => { mousePos.x = -999; mousePos.y = -999; tooltip.style.display = "none"; });
 
+function publicProtocol() {
+  return telemetry?.public_protocol || {};
+}
+
 function buildNodes() {
   const peers = telemetry?.peers || {};
   const peerKeys = Object.keys(peers);
@@ -331,8 +371,12 @@ function buildNodes() {
   const l = telemetry?.linux214 || {};
   const m = telemetry?.macbook || {};
   const rtt = telemetry?.iroh_rtt_ms > 0 ? `${telemetry.iroh_rtt_ms} ms` : "QUIC";
+  const proto = publicProtocol();
+  const pubNodes = Array.isArray(proto.public_nodes) ? proto.public_nodes : [];
+  const queueDepth = proto.public_queue_depth ?? 0;
+  const gold = "#f59e0b";
 
-  return [
+  const nodes = [
     {
       id: "mac", label: "MacBook M2 Max", ip: "LOCAL · SOLE SIGNER",
       sub: "12C · Metal GPU · API Keys", x: W * 0.24, y: H * 0.44, r: 30,
@@ -388,11 +432,44 @@ function buildNodes() {
       detail: mobPeers.length ? `Connected mobile peers: ${mobPeers.join(", ")}` : `Android (GLES 3.1) + iOS (Metal) + BYOK LLM\nBuilt via GitHub Actions CI`
     },
   ];
+
+  if (pubNodes.length === 0) {
+    nodes.push({
+      id: "pubgate",
+      label: "Public BYO-LLM Relay Gate",
+      ip: "PROTOCOL v3 · BYO-LLM",
+      sub: `(${queueDepth} curated roots ready)`,
+      x: W * 0.40, y: H * 0.60, r: 22,
+      color: gold, online: true, faint: true, dashed: true,
+      load: queueDepth > 0 ? 36 : 8,
+      centerText: String(queueDepth),
+      detail: `Public BYO-LLM Relay Gate (${queueDepth} curated roots ready)\nContributor keys stay on their own machines\nQueue: ${queueDepth} · Registered: ${proto.public_nodes_registered ?? 0}\nFee: 0% Genesis → 5% steady · Ledger blocks: ${proto.ledger_length ?? 0}`
+    });
+  } else {
+    const shown = pubNodes.slice(0, 6);
+    shown.forEach((pn, i) => {
+      const n = shown.length;
+      const y = n === 1 ? H * 0.60 : H * (0.32 + (i / Math.max(1, n - 1)) * 0.38);
+      const handle = pn.handle || pn.node_id || `pub-${i + 1}`;
+      nodes.push({
+        id: `pub-${pn.node_id || i}`,
+        label: handle,
+        ip: `PUBLIC · ${(pn.llm_provider || "byo-llm").toUpperCase()}`,
+        sub: `${pn.leases_count ?? 0} leases · ${pn.submissions_count ?? 0} submits`,
+        x: W * 0.18, y, r: 20,
+        color: gold, online: true, dashed: true, load: 70,
+        detail: `Public BYO-LLM node: ${handle}\nProvider: ${pn.llm_provider || "byo-llm"}\nLeases: ${pn.leases_count ?? 0} · Submissions: ${pn.submissions_count ?? 0}\nPayout: ${pn.payout_address || "(unbound)"}\nKeys never leave the contributor machine`
+      });
+    });
+  }
+  return nodes;
 }
 
 function buildEdges() {
   const rtt = telemetry?.iroh_rtt_ms > 0 ? `${telemetry.iroh_rtt_ms}ms` : "QUIC";
-  return [
+  const proto = publicProtocol();
+  const pubNodes = Array.isArray(proto.public_nodes) ? proto.public_nodes : [];
+  const edges = [
     { a: "mac", b: "hub",    color: "#38bdf8", label: `IROH QUIC :7420 & SSH :2222 (${rtt})`, curve: -24, thick: 3.0 },
     { a: "mac", b: "llm",    color: "#e879f9", label: "10× GEMINI API", curve: -18, thick: 2.2 },
     { a: "mac", b: "lts",    color: "#34d399", label: "SSH-SIGNED SUBMIT", curve: -26, thick: 2.2 },
@@ -402,6 +479,21 @@ function buildEdges() {
     { a: "box234", b: "hub", color: "#fb7185", label: "AWAITING SSH :22", curve: 10, thick: 1.5 },
     { a: "mob", b: "hub",    color: "#fb7185", label: "IROH / HTTP (MOBILE)", curve: 22, thick: 1.8 },
   ];
+  if (pubNodes.length === 0) {
+    edges.push({
+      a: "pubgate", b: "hub", color: "#f59e0b",
+      label: "PUBLIC BYO-LLM RELAY", curve: 34, thick: 1.8, dashed: true, public: true,
+    });
+  } else {
+    pubNodes.slice(0, 6).forEach((pn, i) => {
+      edges.push({
+        a: `pub-${pn.node_id || i}`, b: "hub", color: "#f59e0b",
+        label: i === 0 ? "PUBLIC BYO-LLM LEASE" : "BYO-LLM",
+        curve: 18 + i * 6, thick: 1.8, dashed: true, public: true,
+      });
+    });
+  }
+  return edges;
 }
 
 function drawPill(ctx, x, y, text, color, active) {
@@ -443,7 +535,7 @@ function render(now) {
 
   // Spawn animated packets on ACTIVE edges only
   if (packets.length < 55 && Math.random() < 0.55) {
-    const liveEdges = edges.filter(e => map[e.a]?.online && map[e.b]?.online);
+    const liveEdges = edges.filter(e => (e.public && map[e.b]?.online) || (map[e.a]?.online && map[e.b]?.online));
     if (liveEdges.length) {
       const e = liveEdges[Math.floor(Math.random() * liveEdges.length)];
       const rev = Math.random() < 0.45;
@@ -469,10 +561,10 @@ function render(now) {
     nctx.beginPath();
     nctx.moveTo(na.x, na.y);
     nctx.quadraticCurveTo(mx, my, nb.x, nb.y);
-    nctx.strokeStyle = active ? e.color : "rgba(100,116,139,0.28)";
-    nctx.lineWidth = active ? e.thick : 1.2;
-    nctx.globalAlpha = active ? 0.55 : 0.45;
-    if (!active) nctx.setLineDash([5, 5]);
+    nctx.strokeStyle = active || e.public ? e.color : "rgba(100,116,139,0.28)";
+    nctx.lineWidth = active || e.public ? e.thick : 1.2;
+    nctx.globalAlpha = e.public ? (map[e.a]?.faint ? 0.42 : 0.70) : (active ? 0.55 : 0.45);
+    if (!active || e.dashed) nctx.setLineDash([6, 5]);
     nctx.stroke();
     nctx.setLineDash([]);
     nctx.globalAlpha = 1;
@@ -510,12 +602,14 @@ function render(now) {
     const dx = mousePos.x - n.x, dy = mousePos.y - n.y;
     if (dx*dx + dy*dy <= (n.r + 12)*(n.r + 12)) hovered = n;
 
+    if (n.faint) nctx.globalAlpha = 0.55;
+
     if (n.online) {
       // Soft halo (no shadowBlur!)
       nctx.fillStyle = n.color;
-      nctx.globalAlpha = 0.09 + pulse * 0.06;
+      nctx.globalAlpha = (n.faint ? 0.05 : 0.09) + pulse * 0.06;
       nctx.beginPath(); nctx.arc(n.x, n.y, n.r + 12 + pulse * 3, 0, Math.PI * 2); nctx.fill();
-      nctx.globalAlpha = 1;
+      nctx.globalAlpha = n.faint ? 0.55 : 1;
 
       // Live load arc
       const frac = Math.min(1, Math.max(0.08, (n.load || 50) / 100));
@@ -533,12 +627,14 @@ function render(now) {
     nctx.fill();
     nctx.strokeStyle = n.online ? n.color : "#475569";
     nctx.lineWidth = hovered === n ? 3.5 : 2;
+    if (n.dashed) nctx.setLineDash([5, 4]);
     nctx.stroke();
+    nctx.setLineDash([]);
 
     // Status LED
     nctx.beginPath();
     nctx.arc(n.x + n.r * 0.72, n.y - n.r * 0.72, 4.5, 0, Math.PI * 2);
-    nctx.fillStyle = n.online ? "#34d399" : "#475569";
+    nctx.fillStyle = n.faint ? "#f59e0b" : (n.online ? (n.color === "#f59e0b" ? "#f59e0b" : "#34d399") : "#475569");
     nctx.fill();
 
     // Center percentage
@@ -546,7 +642,7 @@ function render(now) {
     nctx.textBaseline = "middle";
     nctx.fillStyle = n.online ? n.color : "#64748b";
     nctx.font = "bold 11px ui-monospace, monospace";
-    nctx.fillText(n.online ? `${Math.round(n.load)}%` : "IDLE", n.x, n.y);
+    nctx.fillText(n.centerText || (n.online ? `${Math.round(n.load)}%` : "IDLE"), n.x, n.y);
 
     // Node title & IP/role below
     nctx.fillStyle = n.online ? "#f8fafc" : "#64748b";
@@ -555,6 +651,7 @@ function render(now) {
     nctx.fillStyle = n.online ? "#94a3b8" : "#475569";
     nctx.font = "9.5px ui-monospace, monospace";
     nctx.fillText(n.sub, n.x, n.y + n.r + 26);
+    nctx.globalAlpha = 1;
   }
 
   if (hovered) {
@@ -601,12 +698,15 @@ function updateDom(d) {
   document.getElementById("kpiPts").textContent = (d.v2_summary?.liquid_pts || 0).toLocaleString();
   document.getElementById("kpiRoots").textContent = (d.v2_summary?.roots || 0).toLocaleString();
   document.getElementById("kpiReceipts").textContent = (d.total_receipts || 0).toLocaleString();
+  const proto = d.public_protocol || {};
+  document.getElementById("kpiPublic").textContent = String(proto.public_nodes_online ?? 0);
   document.getElementById("cascadeBadge").textContent = `Rescues ${d.v2_summary?.cascade_rescues || "9/9"}`;
   document.getElementById("irohBadge").textContent = d.iroh_ok ? `IROH v${d.iroh_version} LIVE` : "RECONNECTING";
 
   const peerKeys = Object.keys(d.peers || {});
-  const totalNodes = (d.iroh_ok ? 1 : 0) + peerKeys.length;
-  document.getElementById("stageNetTitle").textContent = `LIVE IROH P2P MESH — ${totalNodes} CONNECTED NODES`;
+  const pubOnline = proto.public_nodes_online ?? 0;
+  const totalNodes = (d.iroh_ok ? 1 : 0) + peerKeys.length + pubOnline;
+  document.getElementById("stageNetTitle").textContent = `LIVE IROH P2P MESH — ${totalNodes} CONNECTED NODES · ${pubOnline} PUBLIC BYO-LLM`;
   document.getElementById("stageRtt").textContent = d.iroh_rtt_ms > 0 ? `IROH QUIC RTT: ${d.iroh_rtt_ms} ms` : "IROH QUIC";
   document.getElementById("peerCountBadge").textContent = `${totalNodes} Live Nodes`;
 
@@ -675,11 +775,36 @@ function updateDom(d) {
   `).join("");
 
   const peerRows = peerKeys.map(k => `<div><b style="color:#34d399">●</b> <b>${k}</b> &harr; <b>onnig (.214)</b> via Iroh QUIC (${d.iroh_rtt_ms ?? "--"}ms)</div>`).join("");
+  const pubList = Array.isArray(proto.public_nodes) ? proto.public_nodes : [];
+  const pubRows = pubList.length
+    ? pubList.slice(0, 4).map(pn => `<div><b style="color:#f59e0b">●</b> <b>${pn.handle || pn.node_id}</b> &harr; <b>onnig (.214)</b> via Public BYO-LLM relay</div>`).join("")
+    : `<div><b style="color:#f59e0b">◌</b> <b>Public BYO-LLM Relay Gate</b> (${proto.public_queue_depth ?? 0} curated roots ready)</div>`;
   document.getElementById("connList").innerHTML = `
     ${peerRows || "<div>Connecting to Iroh Hub...</div>"}
     <div><b style="color:#e879f9">●</b> <b>MacBook</b> &harr; <b>10× Gemini LLMs</b> &amp; <b>lefttosolve.com</b> (sole signer)</div>
+    ${pubRows}
     <div><b style="color:#64748b">○</b> <b>Windows .233</b> / <b>Jacob .234</b> / <b>Mobile</b> (standby)</div>
   `;
+
+  const econ = proto.protocol_economics || {};
+  const feeNow = ((econ.current_fee_bps ?? 0) / 100);
+  const feeSteady = ((econ.planned_steady_fee_bps ?? 500) / 100);
+  const feeNowTxt = Number.isInteger(feeNow) ? String(feeNow) : feeNow.toFixed(2);
+  const feeSteadyTxt = Number.isInteger(feeSteady) ? String(feeSteady) : feeSteady.toFixed(2);
+  document.getElementById("pubOnlineBadge").textContent = `${proto.public_nodes_online ?? 0} online / ${proto.public_nodes_registered ?? 0} registered`;
+  document.getElementById("pubQueue").textContent = `${proto.public_queue_depth ?? 0} curated roots`;
+  document.getElementById("pubFee").textContent = `${feeNowTxt}% Genesis → ${feeSteadyTxt}% steady`;
+  document.getElementById("pubLedger").textContent = `${proto.ledger_length ?? 0} blocks`;
+  document.getElementById("pubHead").textContent = String(proto.ledger_head_sha256 || "").slice(0, 12) || "------------";
+  document.getElementById("pubPending").textContent = String(proto.public_pending_verifications ?? 0);
+  const lb = Array.isArray(proto.leaderboard) ? proto.leaderboard : [];
+  document.getElementById("pubLeaderboard").innerHTML = lb.length
+    ? lb.slice(0, 5).map(row => `
+        <div class="pub-lb-row">
+          <span class="handle">${row.handle || "anonymous"}</span>
+          <span class="credit">${Number(row.net_contributor_credit || 0).toFixed(1)} pts · ${row.verified_proofs || 0}✓</span>
+        </div>`).join("")
+    : `<div class="pub-empty">No verified public settlements yet · genesis fee 0%</div>`;
 }
 
 async function poll() {

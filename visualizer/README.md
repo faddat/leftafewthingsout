@@ -1,0 +1,67 @@
+# Swarm dashboard
+
+Standalone Rust HTTP server with server-rendered HTML and SVG. From this directory:
+
+```sh
+cargo build --release
+./target/release/swarm-visualizer --port 7430
+```
+
+Open `http://127.0.0.1:7430/`. The server binds only to loopback; `--port`
+changes the port. Stop it with Ctrl-C. With dependencies already cached, add
+`--offline` to the build command.
+
+The page refreshes every 30 seconds. Use its pause/refresh controls, or append
+`?live=0` to pause automatic page reloads. `?period=week` selects weekly standings;
+the default is all-time. `/api/telemetry` and `/api/state` return the same JSON.
+Pausing the page does not stop workers or the server's public-feed refreshes.
+
+## Paths and overrides
+
+`SWARM_VIS_DIR` overrides the dashboard directory. It supplies `index.html`,
+while its parent supplies the harness data directory. Keep the existing layout:
+
+```text
+last-math/
+  lts_receipts/receipts.tsv
+  lts_harness/
+    LAB_NOTES.md
+    runs/
+      mac-worker/
+      metal-worker/
+      agy_v2_live_c2/arms_manifest.json
+    visualizer/index.html
+```
+
+Without the override, paths use the crate directory recorded at build time.
+The HTML template is read on each request, with an embedded fallback if the file
+cannot be read. `HOME` selects the local worker transcript root under
+`.gemini/antigravity-cli/brain`. `CARGO_HOME` is Cargo's optional build-cache
+location; it does not change dashboard data paths.
+
+The Iroh HTTP endpoint is currently fixed at `http://127.0.0.1:7420`.
+The dashboard reads its health and public leaderboard and periodically sends a
+Mac heartbeat while telemetry is requested. Public site standings/statistics are
+fetched independently from `https://lefttosolve.com/` every 180 seconds.
+
+## Reading the numbers
+
+- **CPU busy** is measured across the whole host. **Load / cores** is a separate
+  load-average ratio, not CPU utilization, and can exceed 100%.
+- **GPU utilization** describes the whole device, including other applications.
+  Linux **GPU process share** describes `lts-gpu` DRM engine time divided by wall
+  time; multiple engines can sum above 100%. It is not device utilization.
+- **Job activity** is inferred from recent, valid checkpoint writes. A fresh
+  checkpoint does not establish that its process is still running. Stale progress
+  may remain visible as historical progress; it is not a current utilization reading.
+- **Unavailable** measurements remain null rather than becoming zero. CPU needs
+  two samples; a polling gap over 75 seconds makes the next CPU reading unavailable.
+  Remote samples and CPU/GPU process sampling windows also have a 75-second limit.
+- **Stale public feeds** retain their last successful value after a fetch failure.
+  Their fetch timestamp and stale label are independent of worker activity or hub
+  connectivity. Local checkpoint/legacy-log freshness uses a 120-second window.
+
+Telemetry is collected on demand and cached briefly. In-memory history contains
+up to 120 requested Mac utilization samples and resets when the server restarts.
+The dashboard reports local state and public data; it does not start jobs or submit
+proofs. Checkpoint cursors and screening progress are not proof verification.

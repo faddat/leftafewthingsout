@@ -131,6 +131,42 @@ pub use imp::*;
 // Compile this parser on macOS too; only Linux calls it. Missing, malformed,
 // zero/sentinel and implausible readings never count as evidence of cooling.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn compute_thermal_zone(name: &str) -> bool {
+    let name = name.trim().to_ascii_lowercase().replace('-', "_");
+    if name == "x86_pkg_temp" {
+        return true;
+    }
+    ["cpu", "gpu", "soc", "package", "cluster"]
+        .iter()
+        .any(|prefix| {
+            name.strip_prefix(prefix).is_some_and(|suffix| {
+                suffix.is_empty()
+                    || suffix.starts_with('_')
+                    || suffix.as_bytes().first().is_some_and(u8::is_ascii_digit)
+            })
+        })
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn compute_hwmon_driver(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "coretemp"
+            | "k10temp"
+            | "zenpower"
+            | "amdgpu"
+            | "nouveau"
+            | "nvidia"
+            | "i915"
+            | "xe"
+            | "cpu_thermal"
+            | "gpu_thermal"
+            | "soc_thermal"
+            | "intel_soc_dts_thermal"
+    )
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn linux_thermal() -> Option<u8> {
     let mut readings = Vec::new();
     let mut read = |path: std::path::PathBuf| {
@@ -147,12 +183,26 @@ pub fn linux_thermal() -> Option<u8> {
             .flatten()
             .filter(|z| z.file_name().to_string_lossy().starts_with("thermal_zone"))
         {
-            read(z.path().join("temp"));
+            if std::fs::read_to_string(z.path().join("type"))
+                .ok()
+                .is_some_and(|name| compute_thermal_zone(&name))
+            {
+                read(z.path().join("temp"));
+            }
         }
     }
     // GPU/CPU sensors are often exposed only by hwmon (e.g. amdgpu/coretemp).
     if let Ok(devices) = std::fs::read_dir("/sys/class/hwmon") {
         for device in devices.flatten() {
+            // Labels like "Sensor 2" do not establish CPU/GPU relevance.
+            // Filter by driver identity so NVMe, battery and board sensors
+            // cannot hold a cool compute device in thermal hysteresis.
+            if !std::fs::read_to_string(device.path().join("name"))
+                .ok()
+                .is_some_and(|name| compute_hwmon_driver(&name))
+            {
+                continue;
+            }
             if let Ok(files) = std::fs::read_dir(device.path()) {
                 for file in files.flatten() {
                     let name = file.file_name();

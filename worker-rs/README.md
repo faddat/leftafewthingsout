@@ -98,6 +98,36 @@ below 72°C, independently of memory/load pressure hysteresis. Sextic table
 construction is single-threaded and retains the existing pressure guard.
 Missing thermal telemetry leaves the configured budget in effect.
 
+### Optional shared Linux cooldown
+
+Set the same absolute `LTS_THERMAL_STATE_DIR` for every CPU worker on one Linux
+host, for example `LTS_THERMAL_STATE_DIR=/run/user/1000/lts-thermal`. The parent
+directory must already exist on a local filesystem. Workers create the final
+directory with mode 0700 if absent; an existing directory must be private and
+owned by the worker user. Different hosts should use different directories.
+
+Participating workers share one cooldown latch: any observed CPU/package reading
+at or above 82°C pauses them, and a reading below 72°C clears the latch for all.
+This prevents independent local hysteresis from leaving one worker paused while
+another sustains a temperature between those thresholds. Reads retain the existing
+two-second sample cache, so this is coordinated checkpoint backoff, not immediate
+hardware thermal enforcement. Missing sensors preserve an existing shared latch.
+
+A separate private `flock` file serializes updates; state replacement uses an
+exclusive temporary file, data sync, atomic rename, and directory sync. Files
+must be regular and owned by the current user with no group/other permissions;
+symlink files and a symlink final directory are rejected. Do not replace the
+directory or remove its lock file while workers run. Use a trusted parent path.
+Errors retain the original local guard and report a one-time warning; lock
+contention retries at the next sample. An unpublished hot observation is retained
+for the next successful shared update. Leaving the variable unset preserves the
+previous behavior, and macOS ignores it.
+
+This option shares only the cooldown latch. Thread budgets, lane permits,
+memory/load checks, and nonparticipating CPU/GPU processes remain independent;
+it does not provide host-wide lane quotas or fair scheduling. Compilation only
+was performed for this change; no workers were launched.
+
 macOS telemetry first uses native `getloadavg`, `sysctlbyname`, and Mach
 `host_statistics(HOST_VM_INFO)` with `getpagesize`, retaining command
 fallbacks. Native free-page accounting includes speculative pages once.

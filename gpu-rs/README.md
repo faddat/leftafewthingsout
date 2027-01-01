@@ -22,12 +22,23 @@ bounded screening. No full counterexample claims, Lean proofs, points claims,
 site submission, or remote candidate publication occur. Independent CPU/full
 predicate verification is still required. Cursor saves follow durable event
 writes; crashes may duplicate candidate records, but do not skip their range.
+Checkpoint saves sync the file, atomically rename it, then sync its parent
+directory so the replacement directory entry is persisted. Errors propagate
+instead of reporting a successful checkpoint save.
 Keep state attached to its original hub allocator and do not clone it across
-hosts. A local advisory lock prevents simultaneous use of one state directory.
+hosts. The process holds both `gpu.lock` and `lease.lock` using nonblocking
+exclusive advisory locks until exit. The latter matches `lts-worker lease`,
+preventing simultaneous CPU/GPU lease workers from modifying one directory.
+Their checkpoint schemas remain different: use separate state directories;
+the shared lock does not make checkpoints interchangeable.
 
 Before GPU initialization and between dispatches, the worker pauses on macOS
 serious/critical thermal pressure or a Linux sensor reading >=80 C. Linux reads
-both thermal-zone and hwmon temperature inputs; unavailable, malformed, zero,
+compute-related thermal zones (CPU/GPU/SoC/package/cluster) and recognized
+CPU/GPU hwmon drivers such as coretemp, k10temp, amdgpu, nouveau, i915 and xe.
+Unrelated devices such as NVMe, battery and generic board sensors are excluded;
+an unrecognized driver does not establish usable compute thermal telemetry.
+For selected inputs, unavailable, malformed, zero,
 negative and implausible readings do not establish a cool state. With no valid
 telemetry the worker pauses rather than dispatching. It rechecks every five
 seconds and logs once per minute. After a hot or unknown state it resumes only

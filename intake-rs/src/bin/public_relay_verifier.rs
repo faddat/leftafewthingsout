@@ -78,7 +78,7 @@ fn verify(
         let hash = format!("{:x}", Sha256::digest(code.as_bytes()));
         let journal = state.join(format!("{sid}.json"));
         if journal.exists() {
-            let prior: Value = serde_json::from_slice(&fs::read(&journal)?)?;
+            let mut prior: Value = serde_json::from_slice(&fs::read(&journal)?)?;
             anyhow::ensure!(
                 prior["phase"] != "settlement_in_progress",
                 "Ambiguous settlement for {sid}; reconcile hub ledger before retrying"
@@ -105,16 +105,36 @@ fn verify(
                     .any(|l| l == row),
                 "Journal receipt no longer exists in local archive"
             );
-            let payload = prior["payload"].clone();
-            anyhow::ensure!(
-                payload["submission_id"] == sid
-                    && payload["status"] == "verified_submitted"
-                    && payload["lts_receipt_seq"] == seq,
-                "Invalid journal settlement"
-            );
-            if prior["phase"] != "settled" {
-                settle(c, e, secret, &journal, prior)?;
+            if prior["phase"] == "awaiting_credit_evidence" {
+                anyhow::ensure!(
+                    prior["submission_id"] == sid && prior["lts_receipt_seq"] == seq,
+                    "Pending journal identity mismatch"
+                );
+            } else {
+                let payload = &prior["payload"];
+                anyhow::ensure!(
+                    payload["submission_id"] == sid
+                        && payload["status"] == "verified_submitted"
+                        && payload["lts_receipt_seq"] == seq,
+                    "Invalid legacy journal"
+                );
+                anyhow::ensure!(
+                    prior["phase"] == "result_ready" || prior["phase"] == "settled",
+                    "Unknown journal phase; reconcile manually"
+                );
+                if prior["phase"] == "settled" {
+                    println!(
+                        "[SKIP PREVIOUSLY SETTLED] {sid}; no submission or settlement repeated"
+                    );
+                    continue;
+                }
+                prior["phase"] = json!("awaiting_credit_evidence");
+                prior["submission_id"] = json!(sid);
+                prior["lts_receipt_seq"] = json!(seq);
+                prior.as_object_mut().unwrap().remove("payload");
+                lts_intake::durable_json(&journal, &prior)?;
             }
+            pending_guidance(sid, &journal);
             continue;
         }
         let mut tmp = tempfile::Builder::new()
@@ -179,44 +199,14 @@ fn verify(
             matches.len()
         );
         let (row, seq) = matches[0];
-        let payload = json!({"submission_id":sid,"status":"verified_submitted","liquid_points":sub.get("estimated_liquid_points").unwrap_or(&json!(46)),"lts_receipt_seq":seq,"feedback":"Verified and matched to a new local live receipt for the exact proof path and SHA256."});
-        let envelope = json!({"version":1,"endpoint":e,"repo_path":path,"sha256":hash,"receipt":row,"payload":payload,"phase":"result_ready"});
+        let envelope = json!({"version":1,"endpoint":e,"submission_id":sid,"repo_path":path,"sha256":hash,"receipt":row,"lts_receipt_seq":seq,"phase":"awaiting_credit_evidence","guidance":"Retain this journal. Obtain authoritative upstream awarded-credit evidence bound to receipt sequence, proof path/hash and credited owner. A submission receipt is not awarded liquid credit. Do not resubmit or settle using queue estimates."});
         lts_intake::durable_json(&journal, &envelope)?;
-        settle(c, e, secret, &journal, envelope)?;
-        println!(
-            "[SETTLED] {} ({})",
-            s(sub, "submission_id"),
-            s(sub, "problem_id")
-        );
+        pending_guidance(sid, &journal);
     }
     Ok(())
 }
-fn settle(
-    c: &reqwest::blocking::Client,
-    e: &str,
-    secret: &str,
-    journal: &std::path::Path,
-    mut envelope: Value,
-) -> Result<()> {
-    envelope["phase"] = json!("settlement_in_progress");
-    lts_intake::durable_json(journal, &envelope)?;
-    let response = call(
-        c,
-        e,
-        secret,
-        "/public/settle",
-        Some(envelope["payload"].clone()),
-    )?;
-    anyhow::ensure!(
-        response["ok"] == true
-            && response["submission_id"] == envelope["payload"]["submission_id"]
-            && response["status"] == "verified_submitted",
-        "Hub did not confirm the exact settlement; reconciliation required"
-    );
-    envelope["phase"] = json!("settled");
-    envelope["settlement"] = response;
-    lts_intake::durable_json(journal, &envelope)?;
-    Ok(())
+fn pending_guidance(sid: &str, journal: &std::path::Path) {
+    println!("[AWAITING CREDIT EVIDENCE] {sid}: receipt archived at {}. Retain this journal; no resubmission or settlement will occur on revisits. Obtain authoritative upstream awarded-credit evidence bound to receipt sequence, proof path/hash and credited owner. Queue estimates are not earned points.", journal.display());
 }
 fn validated_receipt(row: &str, path: &str, hash: &str) -> Option<u64> {
     let fields: Vec<_> = row.split('\t').collect();
@@ -233,7 +223,7 @@ fn validated_receipt(row: &str, path: &str, hash: &str) -> Option<u64> {
 fn run() -> Result<()> {
     let a = Args::parse();
     if a.dry || !a.execute {
-        println!("Preview only: --execute is required to sync, verify, sign, submit or settle public proofs.");
+        println!("Preview only: --execute is required to sync, verify, sign or submit public proofs. Receipts are archived awaiting credit evidence; this relay never settles credit.");
         return Ok(());
     }
     fs::create_dir_all(&a.state_dir)?;

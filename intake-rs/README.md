@@ -93,3 +93,19 @@ public credit. Journals bind endpoint, path, hash and the archived receipt.
 Settlement writes an intent before POST; uncertain responses require manual
 ledger reconciliation instead of repeating a non-idempotent settlement. This
 supersedes the earlier description of automatic settlement retries.
+
+### Current credit policy (supersedes settlement behavior above)
+
+The relay no longer calls `/public/settle`. A matching new live receipt is
+archived locally with phase `awaiting_credit_evidence`, exact endpoint,
+submission ID, proof path/hash, receipt row and sequence. It assigns no liquid
+points. Queue revisits validate and skip matching pending records, so they do
+not reverify, resubmit or settle them. Legacy `result_ready` journals migrate
+into this state; already-settled journals are skipped, and ambiguous old
+settlements still require reconciliation.
+
+Keep the journal and receipt archive. Obtain authoritative upstream awarded
+credit evidence tied to the receipt sequence, proof path/hash and credited
+owner before any future credit settlement implementation is enabled. Submission
+acceptance and queue estimates do not establish earned liquid points. The hub
+may continue listing these items as queued; the local journal prevents replay.

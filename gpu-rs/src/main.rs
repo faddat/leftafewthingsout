@@ -25,6 +25,12 @@ fn save(path: &Path, s: &State) -> Result<()> {
     f.write_all(&serde_json::to_vec(s)?)?;
     f.sync_all()?;
     fs::rename(tmp, path)?;
+    // Persist the directory entry as well as the checkpoint contents.
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::File::open(parent)?.sync_all()?;
     Ok(())
 }
 fn event(dir: &Path, value: Value) -> Result<()> {
@@ -136,6 +142,20 @@ fn main() -> Result<()> {
     use std::os::fd::AsRawFd;
     if unsafe { flock(lock.as_raw_fd(), 2 | 4) } != 0 {
         return Err(std::io::Error::last_os_error().into());
+    }
+    // Match CPU `lts-worker lease` exactly: shared filename, nontruncating
+    // writable descriptor, LOCK_EX | LOCK_NB; hold both descriptors until exit.
+    let lease_lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("lease.lock"))?;
+    if unsafe { flock(lease_lock.as_raw_fd(), 2 | 4) } != 0 {
+        return Err(format!(
+            "state directory is already in use by a lease worker: {}",
+            std::io::Error::last_os_error()
+        )
+        .into());
     }
     let span = number("LTS_SPAN", 100000)?.clamp(1000, 500000000);
     let batch = number("LTS_GPU_BATCH", 1024)?.clamp(1, 16384);

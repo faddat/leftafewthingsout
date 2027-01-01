@@ -462,6 +462,54 @@ impl State {
                 sample["gpu_process"] = Value::Null;
             }
         }
+        // Checkpoint ages are reported relative to the hub snapshot, not this request.
+        // Missing, malformed or future-dated observations must never imply activity.
+        if sample.is_object() {
+            if !sample["rust_worker_status"].is_object() {
+                sample["rust_worker_status"] = json!({});
+            }
+            for key in ["cpu", "gpu", "ram", "mixed"] {
+                let row = &sample["rust_workers"][key];
+                let valid_checkpoint = if key == "cpu" || key == "gpu" {
+                    row["start"]
+                        .as_u64()
+                        .zip(row["end"].as_u64())
+                        .zip(row["next"].as_u64())
+                        .is_some_and(|((start, end), next)| {
+                            end > start && next >= start && next <= end
+                        })
+                } else {
+                    ["epoch", "f", "max_f", "window"]
+                        .iter()
+                        .all(|field| row[*field].as_u64().is_some())
+                        && row["max_f"].as_u64().is_some_and(|v| v > 0)
+                        && row["window"].as_u64().is_some_and(|v| v > 0)
+                };
+                let reported = &sample["rust_worker_status"][key];
+                let reported_fresh = reported["stale"] == false;
+                let age = reported["age_seconds"]
+                    .as_f64()
+                    .filter(|age| age.is_finite() && *age >= 0.)
+                    .zip(sample_age.filter(|age| age.is_finite() && *age >= 0.))
+                    .map(|(age, delay)| age + delay);
+                // Match the hub's five-minute checkpoint freshness window.
+                let active = hub_fresh
+                    && reported_fresh
+                    && valid_checkpoint
+                    && age.is_some_and(|age| age <= 300.);
+                let mut status = reported
+                    .as_object()
+                    .cloned()
+                    .map(Value::Object)
+                    .unwrap_or_else(|| json!({}));
+                status["stale"] = json!(!active);
+                status["active"] = json!(active);
+                status["age_seconds"] = json!(age);
+                status["checkpoint_valid"] = json!(valid_checkpoint);
+                status["activity_source"] = json!("valid checkpoint and age; not process liveness");
+                sample["rust_worker_status"][key] = status;
+            }
+        }
         let h = &sample;
         let mem = &h["mem_gib"];
         let total = mem["MemTotal"].as_f64();
@@ -480,7 +528,7 @@ impl State {
         let status = &h["rust_worker_status"];
         let gpu_active = status["gpu"]["stale"] == false;
         let cpu_active = status["cpu"]["stale"] == false;
-        let linux = json!({"host":h["host"],"cpu_cores":cores,"cpu_busy_pct":h["cpu_pct"],"telemetry_stale":!hub_fresh,"sample_age_seconds":sample_age,"cpu_scope":"whole host, all jobs","gpu_scope":"whole device, all jobs","gpu_process_scope":"lts-gpu DRM engine-time share; not whole-device utilization","cpu_sample_seconds":h["cpu_sample_seconds"],"cpu_source":h["cpu_source"],"loadavg":load,"load_per_core_pct":load_pct,"ram_total_gib":total,"ram_used_gib":used,"ram_available_gib":avail,"ram_cached_gib":cached,"ram_used_pct":used.zip(total.filter(|t|*t>0.)).map(|(u,t)|round(u/t*100.,1)),"gpu_name":"Intel GPU","gpu_pct":h["gpu_pct"],"gpu_process":h["gpu_process"],"gpu_active":gpu_active,"cpu_worker_active":cpu_active,"gpu_a000215":null,"gpu_a085053":null,"package_celsius":h["package_celsius"],"mitm_f":if status["ram"]["stale"]==false{workers["ram"]["f"].clone()}else{Value::Null},"engines":engines,"engine_status":h["engine_status"],"rust_workers":workers,"rust_worker_status":status});
+        let linux = json!({"host":h["host"],"cpu_cores":cores,"cpu_busy_pct":h["cpu_pct"],"telemetry_stale":!hub_fresh,"sample_age_seconds":sample_age,"cpu_scope":"whole host, all jobs","gpu_scope":"whole device, all jobs","gpu_process_scope":"lts-gpu DRM engine-time share; not whole-device utilization","cpu_sample_seconds":h["cpu_sample_seconds"],"cpu_source":h["cpu_source"],"loadavg":load,"load_per_core_pct":load_pct,"ram_total_gib":total,"ram_used_gib":used,"ram_available_gib":avail,"ram_cached_gib":cached,"ram_used_pct":used.zip(total.filter(|t|*t>0.)).map(|(u,t)|round(u/t*100.,1)),"gpu_name":"Intel GPU","gpu_pct":h["gpu_pct"],"gpu_process":h["gpu_process"],"gpu_active":gpu_active,"cpu_worker_active":cpu_active,"ram_worker_active":status["ram"]["active"]==true,"mixed_worker_active":status["mixed"]["active"]==true,"gpu_a000215":null,"gpu_a085053":null,"package_celsius":h["package_celsius"],"mitm_f":if status["ram"]["stale"]==false{workers["ram"]["f"].clone()}else{Value::Null},"engines":engines,"engine_status":h["engine_status"],"rust_workers":workers,"rust_worker_status":status});
         let (count, recent, activity) = receipts(
             &self
                 .harness

@@ -1,5 +1,7 @@
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(unix)]
+mod thermal_shared;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -226,6 +228,8 @@ fn linux_thermal() -> (Option<u32>, bool) {
     }
     let temp = temps.into_iter().max();
     let hot = temp.is_some_and(|t| t >= if was_hot { 72000 } else { 82000 });
+    #[cfg(unix)]
+    let hot = thermal_shared::cooldown(temp, was_hot, hot);
     *cache = Some((Instant::now(), temp, hot));
     (temp, hot)
 }

@@ -624,6 +624,7 @@ pub fn render_with_refresh(d: &Value, period: &str, live: bool) -> String {
         );
         if !checkpoint["lease"].is_null() {
             let lease = &checkpoint["lease"];
+            worker_html.push_str(&screen_depth_note(key, &lease["task"]));
             let lo = n(&lease["start"]);
             let hi = n(&lease["end"]);
             let next = n(&checkpoint["next"]);
@@ -1021,5 +1022,20 @@ fn worker_progress(label: &str, checkpoint: &Value, status: &Value) -> String {
     } else {
         "freshness unavailable"
     };
-    format!("<div class=\"worker-progress\"><b>{}</b> · {}<br>Cursor {} / {} · {progress_text}<div class=\"meter-track\"><div class=\"meter-fill\" data-missing=\"{missing}\" style=\"width:{progress:.2}%;background:var(--cyan)\"></div></div><span class=\"worker-note\">{} · {}s old</span></div>",esc(&label.to_uppercase()),esc(&txt(&checkpoint["task"])),esc(&count(&checkpoint["next"])),esc(&count(&checkpoint["end"])),fresh,esc(&txt(&status["age_seconds"])))
+    let depth_note = screen_depth_note(label, &checkpoint["task"]);
+    format!("<div class=\"worker-progress\"><b>{}</b> · {}{depth_note}<br>Cursor {} / {} · {progress_text}<div class=\"meter-track\"><div class=\"meter-fill\" data-missing=\"{missing}\" style=\"width:{progress:.2}%;background:var(--cyan)\"></div></div><span class=\"worker-note\">{} · {}s old</span></div>",esc(&label.to_uppercase()),esc(&txt(&checkpoint["task"])),esc(&count(&checkpoint["next"])),esc(&count(&checkpoint["end"])),fresh,esc(&txt(&status["age_seconds"])))
+}
+
+fn screen_depth_note(engine: &str, task: &Value) -> String {
+    if task.as_str() != Some("oeis-a085053") {
+        return String::new();
+    }
+    let depth = if engine.eq_ignore_ascii_case("cpu") {
+        4096
+    } else if engine.eq_ignore_ascii_case("gpu") {
+        512
+    } else {
+        return String::new();
+    };
+    format!("<div class=\"worker-note\">OEIS A085053 · {} bounded screen · k ≤ {depth}. Candidate screening only; full predicate not verified.</div>",esc(&engine.to_uppercase()))
 }

@@ -21,9 +21,17 @@ struct Args {
     info: bool,
     #[arg(long)]
     leaderboard: bool,
+    #[arg(long)]
+    dry: bool,
+    #[arg(long, conflicts_with = "dry")]
+    execute: bool,
 }
 fn run() -> Result<()> {
     let a = Args::parse();
+    if a.dry || (!a.execute && !a.info && !a.leaderboard) {
+        println!("Preview only: --execute is required to register, lease, call an LLM or submit.");
+        return Ok(());
+    }
     let c = client()?;
     let e = a.endpoint.trim_end_matches('/');
     if a.info || a.leaderboard {

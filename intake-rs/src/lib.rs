@@ -560,3 +560,22 @@ pub fn entry(f: fn() -> Result<()>) {
         std::process::exit(1)
     }
 }
+
+pub fn exclusive_lock(path: &Path) -> Result<fs::File> {
+    let f = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)?;
+    fs2::FileExt::try_lock_exclusive(&f)
+        .map_err(|e| anyhow::anyhow!("Another process owns {}: {e}", path.display()))?;
+    Ok(f)
+}
+pub fn durable_json(path: &Path, value: &Value) -> Result<()> {
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    tmp.write_all(serde_json::to_string_pretty(value)?.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path)?;
+    Ok(())
+}

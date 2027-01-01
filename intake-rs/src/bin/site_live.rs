@@ -28,6 +28,8 @@ struct Args {
     key: Option<PathBuf>,
     #[arg(long)]
     dry: bool,
+    #[arg(long, conflicts_with = "dry")]
+    execute: bool,
     #[arg(long)]
     once: bool,
     #[arg(long, default_value_t = 3)]
@@ -172,13 +174,20 @@ fn run() -> Result<()> {
         .lines()
         .map(str::to_owned)
         .collect();
-    if a.dry {
+    if a.dry || !a.execute {
         for id in eligible(&a, &done)? {
             println!("ELIGIBLE proofs/{id}.lean")
         }
         return Ok(());
     }
     fs::create_dir_all(&a.watch_dir)?;
+    let _lock = lts_intake::exclusive_lock(&a.watch_dir.join(".site_live.lock"))?;
+    let pending = a.watch_dir.join("site_live_pending.json");
+    anyhow::ensure!(
+        !pending.exists(),
+        "Unresolved prior send in {}; reconcile receipts before removing this journal",
+        pending.display()
+    );
     let c = lts_intake::client()?;
     log(
         &a,
@@ -197,7 +206,7 @@ fn run() -> Result<()> {
         .collect();
     let mut last = String::new();
     let mut shadow_t = None;
-    let mut batch = 200;
+    let batch = 200;
     let mut submitted = Vec::<Instant>::new();
     loop {
         fs::write(a.watch_dir.join(".site_live_heartbeat"), "")?;
@@ -235,11 +244,17 @@ fn run() -> Result<()> {
                     break;
                 }
                 submitted.push(Instant::now());
+                lts_intake::durable_json(
+                    &pending,
+                    &json!({"ids":chunk,"mode":mode,"time":chrono::Utc::now().to_rfc3339()}),
+                )?;
                 match send(&a, &c, chunk) {
                     Ok(v) if v["ok"] == true => {
                         if live && v["mode"] != "live" {
-                            log(&a, "Site answered non-live mode; waiting")?;
-                            break;
+                            bail!(
+                                "Site answered non-live mode; reconcile {} before retrying",
+                                pending.display()
+                            );
                         }
                         let receipts = v["receipts"].as_array().cloned().unwrap_or_default();
                         let rejected = v["rejected"].as_array().cloned().unwrap_or_default();
@@ -300,6 +315,17 @@ fn run() -> Result<()> {
                             ),
                         )?;
                         k += chunk.len();
+                        anyhow::ensure!(
+                            rejected.iter().all(|r| [
+                                "already_received",
+                                "identical_to_an_earlier_receipt",
+                                "identical_to_a_queued_receipt"
+                            ]
+                            .contains(&lts_intake::s(r, "reason"))),
+                            "Unresolved rejection; reconcile {} before retrying",
+                            pending.display()
+                        );
+                        fs::remove_file(&pending)?;
                         std::thread::sleep(Duration::from_secs(1));
                     }
                     other => {
@@ -308,20 +334,10 @@ fn run() -> Result<()> {
                             Err(e) => e.to_string(),
                         };
                         log(&a, &format!("send failed: {error}"))?;
-                        if error.contains("a day") && batch > 5 {
-                            batch = (batch / 2).max(5);
-                            std::thread::sleep(Duration::from_secs(4));
-                            continue;
-                        }
-                        delay = if error.contains("a day") {
-                            batch = 40;
-                            900
-                        } else if error.contains("429") {
-                            120
-                        } else {
-                            15
-                        };
-                        break;
+                        bail!(
+                            "Send outcome needs reconciliation; retained {}: {error}",
+                            pending.display()
+                        );
                     }
                 }
             }

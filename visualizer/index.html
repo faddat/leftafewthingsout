@@ -2,9 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<meta http-equiv="refresh" content="5" />
+{{refreshMeta}}
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>LeftAFewThingsOut — Live Iroh Swarm & Theorem Prover Visualizer</title>
+<title>LeftAFewThingsOut — Iroh Swarm & Theorem Prover Dashboard</title>
 <style>
   :root {
     --bg: #05080f;
@@ -244,6 +244,40 @@
   @keyframes flow {to {stroke-dashoffset:-100}}
   @keyframes breathe {50% {opacity:.24}}
   @media(prefers-reduced-motion:reduce){.packet,.halo{animation:none}}
+
+  /* Keep document scrolling stable; the network alone owns horizontal overflow. */
+  html {overflow:auto;height:auto;min-height:100%}
+  body {height:auto;min-height:100vh;overflow:visible}
+  .hud {width:100%;min-width:0;grid-template-rows:auto minmax(146px,auto) minmax(530px,1fr) minmax(164px,auto)}
+  .hud>*,.overview>*,.bottom-bar>*,.brand>div,.worker-item>div {min-width:0}
+  .topbar {flex-wrap:wrap;gap:14px}
+  .brand span {display:block;line-height:1.6}
+  .refresh-controls {display:flex;flex-wrap:wrap;gap:8px;font:12px system-ui}
+  .refresh-controls a {padding:8px 10px;border:1px solid #34516b;border-radius:8px;background:#102033}
+  a:focus-visible,.mesh-node:focus-visible {outline:2px solid #83deff;outline-offset:3px}
+  .meter-head,h2,.pub-row {gap:8px;flex-wrap:wrap;line-height:1.5}
+  .meter-head>span:last-child {margin-left:auto;text-align:right}
+  .numbers,.overview header,.overview footer {flex-wrap:wrap}
+  .numbers {row-gap:2px}
+  .overview article {gap:8px}
+  .conn-list,.arm-tag {overflow-wrap:anywhere}
+  .left-col,.right-col {max-height:none;overflow:visible}
+  .stage-header,.stage-legend {position:relative;inset:auto;margin:10px 12px;min-width:0;flex-wrap:wrap;gap:8px}
+  .stage-header {order:-1}
+  .center-stage {display:flex;flex-direction:column}
+  #netCanvas {flex:1;height:auto}
+  .stage-pill {line-height:1.5;white-space:normal}
+  @media(max-width:1150px){.hud{grid-template-rows:auto auto auto auto auto}.center-stage{min-height:530px}}
+  @media(max-width:760px){
+    .hud {gap:10px}.topbar{padding:8px}.brand h1{font-size:21px}
+    .top-kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%;gap:12px}
+    .kpi .val{font-size:17px}.kpi .lbl{line-height:1.5;font-size:9px}
+    .center-stage{height:auto;min-height:530px;max-width:100%;overflow-x:auto}
+    .stage-header,.stage-legend{min-width:0;width:calc(100% - 24px)}
+    .bottom-bar>.panel{min-height:150px}.siteStats{flex-wrap:wrap;gap:12px}
+    .numbers strong{font-size:28px}.tabs{display:flex;flex-wrap:wrap}.period{padding:8px 10px}
+    .receipt-row{font-size:10px}.receipt-row time,.receipt-row .seq{white-space:nowrap}
+  }
 </style>
 </head>
 <body>
@@ -257,18 +291,19 @@
         <span id="subStatus">{{subStatus}}</span>
       </div>
     </div>
+    <div class="refresh-controls" aria-label="Dashboard refresh"><a href="{{refreshUrl}}">Refresh now</a><a href="{{toggleUrl}}">{{toggleLabel}}</a></div>
     <div class="top-kpis">
       <div class="kpi"><div class="val emerald" id="kpiPts">{{kpiPts}}</div><div class="lbl">Audit pts · Jan 2</div></div>
       <div class="kpi"><div class="val cyan" id="kpiRoots">{{kpiRoots}}</div><div class="lbl">Audited roots</div></div>
       <div class="kpi"><div class="val amber" id="kpiReceipts">{{kpiReceipts}}</div><div class="lbl">Local receipts</div></div>
       <div class="kpi"><div class="val gold" id="kpiPublic">{{kpiPublic}}</div><div class="lbl">Public BYO-LLM</div></div>
-      <div class="kpi"><div class="val emerald" id="kpiFps">{{kpiFps}}</div><div class="lbl">Rust refresh</div></div>
+      <div class="kpi"><div class="val emerald" id="kpiFps">{{kpiFps}}</div><div class="lbl">Page refresh</div></div>
     </div>
   </div>
 
   <section class="overview">
     <article class="panel score">
-      <header><a href="https://lefttosolve.com/a/faddat" target="_blank" rel="noopener">@faddat ↗</a><div class="tabs"><a class="period" aria-current="{{allPressed}}" href="?period=all">All time</a><a class="period" aria-current="{{weekPressed}}" href="?period=week">This week</a></div></header>
+      <header><a href="https://lefttosolve.com/a/faddat" target="_blank" rel="noopener">@faddat ↗</a><div class="tabs"><a class="period" aria-current="{{allPressed}}" href="{{allUrl}}">All time</a><a class="period" aria-current="{{weekPressed}}" href="{{weekUrl}}">This week</a></div></header>
       <div class="numbers"><strong id="rank">{{rank}}</strong><b id="points">{{points}}</b> pts <span id="results">{{results}}</span></div>
       <div class="rail"><i id="chase" style="width:{{chase}}%;"></i></div>
       <footer><span id="gap">{{gap}}</span><span id="boardAge">{{boardAge}}</span></footer>
@@ -288,10 +323,10 @@
   <!-- LEFT COLUMN: HARDWARE CAPACITY CONSUMED -->
   <div class="left-col">
     <div class="panel">
-      <h2><span>Linux .214 (Iroh Hub)</span><span id="load214">{{load214}}</span></h2>
+      <h2><span>Linux .214 · Iroh hub</span><span id="load214">{{load214}}</span></h2>
       <div class="meter-row"><div class="meter-head"><span>CPU busy · measured</span><span>{{cpu214Busy}}</span></div><div class="meter-track"><div class="meter-fill" style="width:{{cpu214BusyBar}}%;background:var(--emerald)"></div></div></div>
       <div class="meter-row">
-        <div class="meter-head"><span>System load / 16T CPU</span><span id="cpu214Pct">{{cpu214Pct}}</span></div>
+        <div class="meter-head"><span>System load / logical cores</span><span id="cpu214Pct">{{cpu214Pct}}</span></div>
         <div class="meter-track"><div class="meter-fill" id="cpu214Bar" style="width:{{cpu214Bar}}%;background:var(--cyan)"></div></div>
       </div>
       <div class="meter-row">

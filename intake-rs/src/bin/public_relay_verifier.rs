@@ -19,6 +19,12 @@ struct Args {
     once: bool,
     #[arg(long, default_value_t = 20)]
     interval: u64,
+    #[arg(long)]
+    dry: bool,
+    #[arg(long, conflicts_with = "dry")]
+    execute: bool,
+    #[arg(long,default_value=concat!(env!("CARGO_MANIFEST_DIR"),"/../runs/public_relay"))]
+    state_dir: PathBuf,
 }
 fn call(
     c: &reqwest::blocking::Client,
@@ -38,7 +44,12 @@ fn call(
         .error_for_status()?
         .json()?)
 }
-fn verify(c: &reqwest::blocking::Client, e: &str, secret: &str) -> Result<()> {
+fn verify(
+    c: &reqwest::blocking::Client,
+    e: &str,
+    secret: &str,
+    state: &std::path::Path,
+) -> Result<()> {
     let r = call(
         c,
         e,
@@ -47,6 +58,18 @@ fn verify(c: &reqwest::blocking::Client, e: &str, secret: &str) -> Result<()> {
         None,
     )?;
     for sub in r["submissions"].as_array().into_iter().flatten() {
+        let sid = s(sub, "submission_id");
+        anyhow::ensure!(lts_intake::valid(sid), "Invalid submission identifier");
+        let journal = state.join(format!("{sid}.json"));
+        if journal.exists() {
+            let prior: Value = serde_json::from_slice(&fs::read(&journal)?)?;
+            anyhow::ensure!(
+                prior["status"] != "in_progress",
+                "Ambiguous prior verification for {sid}; reconcile journal before retrying"
+            );
+            call(c, e, secret, "/public/settle", Some(prior))?;
+            continue;
+        }
         let mut tmp = tempfile::Builder::new()
             .prefix("pub_")
             .suffix(".lean")
@@ -65,6 +88,10 @@ fn verify(c: &reqwest::blocking::Client, e: &str, secret: &str) -> Result<()> {
             .as_str()
             .map(str::to_owned)
             .unwrap_or(format!("proofs/{}.lean", s(sub, "problem_id")));
+        lts_intake::durable_json(
+            &journal,
+            &json!({"submission_id":sid,"status":"in_progress"}),
+        )?;
         let mut child = Command::new(checker)
             .arg(path)
             .arg(tmp.path())
@@ -91,24 +118,20 @@ fn verify(c: &reqwest::blocking::Client, e: &str, secret: &str) -> Result<()> {
             combined.push('\n');
         }
         if status.is_none() {
-            combined.push_str("Verification timed out after 620 seconds");
+            anyhow::bail!(
+                "Verification timed out for {sid}; retained intent journal for reconciliation"
+            );
         }
         let payload = if status.is_some_and(|s| s.success()) {
             let seq = regex::Regex::new(r#""seq"\s*:\s*(\d+)"#)?
                 .captures(&combined)
                 .and_then(|c| c[1].parse::<u64>().ok());
+            anyhow::ensure!(seq.is_some(), "Checker returned success without a receipt sequence for {sid}; reconciliation required");
             json!({"submission_id":sub["submission_id"],"status":"verified_submitted","liquid_points":sub.get("estimated_liquid_points").unwrap_or(&json!(46)),"lts_receipt_seq":seq,"feedback":"Verified in Lean 4.33.1 and relayed to lefttosolve.com/api/submit."})
         } else {
-            let feedback = combined
-                .chars()
-                .rev()
-                .take(1800)
-                .collect::<String>()
-                .chars()
-                .rev()
-                .collect::<String>();
-            json!({"submission_id":sub["submission_id"],"status":"rejected","feedback":feedback})
+            anyhow::bail!("Checker failed for {sid}; retained intent journal for reconciliation rather than assuming no submission occurred");
         };
+        lts_intake::durable_json(&journal, &payload)?;
         call(c, e, secret, "/public/settle", Some(payload))?;
         println!(
             "[SETTLED] {} ({})",
@@ -120,6 +143,12 @@ fn verify(c: &reqwest::blocking::Client, e: &str, secret: &str) -> Result<()> {
 }
 fn run() -> Result<()> {
     let a = Args::parse();
+    if a.dry || !a.execute {
+        println!("Preview only: --execute is required to sync, verify, sign, submit or settle public proofs.");
+        return Ok(());
+    }
+    fs::create_dir_all(&a.state_dir)?;
+    let _lock = lts_intake::exclusive_lock(&a.state_dir.join("relay.lock"))?;
     let c = client()?;
     let e = a.endpoint.trim_end_matches('/');
     let secret = match env::var("IROH_COORDINATOR_SECRET")
@@ -148,9 +177,7 @@ fn run() -> Result<()> {
         println!("[PUBLIC_RELAY] Synced {} roots", resp["synced"]);
     }
     loop {
-        if let Err(e) = verify(&c, e, secret) {
-            eprintln!("[PUBLIC_RELAY WARN] {e:#}")
-        }
+        verify(&c, e, secret, &a.state_dir)?;
         if a.once {
             break;
         }

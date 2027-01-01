@@ -641,10 +641,20 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                         } else {
                             "all"
                         };
+                        let live = !request
+                            .url()
+                            .split_once('?')
+                            .map(|(_, q)| q.split('&').any(|p| p == "live=0"))
+                            .unwrap_or(false);
                         let data = state.lock().unwrap().telemetry();
                         (
                             200,
-                            ui::render(&data, period).into_bytes(),
+                            if live {
+                                ui::render(&data, period)
+                            } else {
+                                ui::render_with_refresh(&data, period, false)
+                            }
+                            .into_bytes(),
                             "text/html; charset=utf-8",
                             false,
                         )

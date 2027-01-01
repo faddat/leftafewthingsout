@@ -62,7 +62,14 @@ fn stamp(feed: &Value, ts: &Value) -> String {
     }
     format!(
         "{}{}",
-        if feed["stale"].as_bool().unwrap_or(false) {
+        if feed["stale"].as_bool().unwrap_or(false)
+            || SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs_f64()
+                - n(ts)
+                > 600.0
+        {
             "Stale · "
         } else {
             ""
@@ -135,8 +142,51 @@ fn safe_color(v: &Value) -> &str {
 }
 
 pub fn render(d: &Value, period: &str) -> String {
+    render_with_refresh(d, period, true)
+}
+
+/// Live mode can be paused because document reloads reset keyboard focus and scroll.
+pub fn render_with_refresh(d: &Value, period: &str, live: bool) -> String {
     let period = if period == "week" { "week" } else { "all" };
     let mut m = BTreeMap::new();
+    raw(
+        &mut m,
+        "refreshMeta",
+        if live {
+            "<meta http-equiv=\"refresh\" content=\"30\" />".into()
+        } else {
+            String::new()
+        },
+    );
+    put(
+        &mut m,
+        "allUrl",
+        format!("?period=all&live={}", u8::from(live)),
+    );
+    put(
+        &mut m,
+        "weekUrl",
+        format!("?period=week&live={}", u8::from(live)),
+    );
+    put(
+        &mut m,
+        "refreshUrl",
+        format!("?period={period}&live={}", u8::from(live)),
+    );
+    put(
+        &mut m,
+        "toggleUrl",
+        format!("?period={period}&live={}", u8::from(!live)),
+    );
+    put(
+        &mut m,
+        "toggleLabel",
+        if live {
+            "Pause refresh"
+        } else {
+            "Auto-refresh: 30s"
+        },
+    );
     let l = &d["linux214"];
     let mac = &d["macbook"];
     let p = &d["public_protocol"];
@@ -163,7 +213,11 @@ pub fn render(d: &Value, period: &str) -> String {
     ] {
         put(&mut m, key, count(value));
     }
-    put(&mut m, "kpiFps", "5s live");
+    put(
+        &mut m,
+        "kpiFps",
+        if live { "30s refresh" } else { "Paused" },
+    );
     put(&mut m, "cascadeBadge", "Local log");
     let board = &d["feeds"]["board"];
     let site = &d["feeds"]["site"];
@@ -399,20 +453,25 @@ pub fn render(d: &Value, period: &str) -> String {
     raw(&mut m, "receiptList", out);
     let peers = d["peers"].as_object();
     let online = d["iroh_ok"].as_bool().unwrap_or(false);
-    let total = usize::from(online)
-        + peers.map_or(0, |v| v.len())
-        + p["public_nodes_online"].as_u64().unwrap_or(0) as usize;
+    let total = peers.map_or(0, |v| v.len());
     put(
         &mut m,
         "stageNetTitle",
-        format!("LIVE IROH P2P MESH — {total} CONNECTED NODES"),
+        format!(
+            "IROH MESH · HUB {} · {total} REPORTED PEERS",
+            if online { "REACHABLE" } else { "UNAVAILABLE" }
+        ),
     );
     put(
         &mut m,
         "stageRtt",
-        format!("IROH RTT: {} ms", txt(&d["iroh_rtt_ms"])),
+        if n(&d["iroh_rtt_ms"]) > 0.0 {
+            format!("IROH RTT: {} ms", txt(&d["iroh_rtt_ms"]))
+        } else {
+            "RTT unavailable".into()
+        },
     );
-    put(&mut m, "peerCountBadge", format!("{total} live nodes"));
+    put(&mut m, "peerCountBadge", format!("{total} reported peers"));
     put(
         &mut m,
         "irohBadge",
@@ -824,7 +883,7 @@ fn topology(d: &Value) -> String {
         let state = node
             .load
             .map(|v| format!("{v:.0}%"))
-            .unwrap_or_else(|| if node.online { "UP" } else { "IDLE" }.into());
+            .unwrap_or_else(|| if node.online { "SEEN" } else { "—" }.into());
         let _ = write!(
             svg,
             "<g class=\"mesh-node\" tabindex=\"0\"><title>{}: {}</title>",

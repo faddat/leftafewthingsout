@@ -62,3 +62,24 @@ Three additional binaries replace the useful local tools formerly under `watch/`
 Watch defaults resolve to the repository's `watch` directory. Credit/site-live
 checkout defaults resolve to `open-math-agents`; rivals defaults to the current
 worktree. These programs were compiled only, never launched during migration.
+
+### Submission opt-in and recovery
+
+`site_live`, `public_node_client` and `public_relay_verifier` now default to
+preview-only operation. Pass `--execute` explicitly for registration, paid LLM
+calls, leases, queue synchronization, signing, submission or settlement.
+`--dry` conflicts with `--execute`; it never signs or mutates remote state.
+The public client's `--info` and `--leaderboard` remain read-only queries.
+
+Site-live and relay hold exclusive local process locks. Before external work,
+site-live persists `site_live_pending.json`; an uncertain send, unexpected mode
+or unresolved rejection halts execution and leaves this journal. Reconcile
+upstream receipts before removing it. Successful receipts and permanent
+duplicates are persisted before clearing the journal.
+
+Relay uses `--state-dir` (default `runs/public_relay`) with per-submission
+intent/result journals. A failed settlement reuses the recorded result without
+rerunning verification/submission. Interrupted, timed-out or failed checkers and
+success without a receipt sequence require manual reconciliation. These
+failures halt the relay instead of retrying potentially completed submissions.
+Watchers and harvesters do not sign or submit. No Python runtime paths remain.

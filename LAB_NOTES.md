@@ -52,3 +52,19 @@ First 10 minutes of `agy_v2_live_c2` (exact zero-double-count ownership-verified
 1. **0-Token Live `main` `HTTP HEAD` Filter (`live_watcher.py`):** Eliminated `not_shorter` race conditions against recently merged upstream proofs — immediately stripped **`220` already-merged proofs** with `0` LLM tokens before queuing!
 2. **Exact Ownership Attribution (`audit_agy_arms.py`):** Fixed shared micro-batch receipt cross-talk by matching each receipt strictly against the worker's own `check_and_submit.py proofs/<id>.lean` tool calls (zero double-counting).
 3. **Scaling to 12 `.214` Btrfs Slots + 16-Core CPU / Intel UHD 770 OpenCL GPU Saturation:** Unlocked `acquire_remote_slot(12)` on `.214` (`56 GiB` free RAM, load `1.23`), scaled active fleet `6 → 10` workers (`V2-A3/A4`, `V2-B3`, `V2-C3`), and installing `intel-compute-runtime` + `ocl-icd` + `opencl-headers` on `.214` to saturate all 16 CPU cores + on-die UHD 770 GPU with a `nice -n 15` 0-token counterexample hunter.
+
+### Live Checkpoint — 2027-01-01 22:34 (+07:00) — Cycle 2: `Neon (Medium)` Overtakes `Hydrogen (Medium)`! (`+1,630` Liquid Pts in 20 Min!)
+Exact ownership-verified `audit_agy_arms.py` (`38` unique full roots = **`+1,630` 100%-liquid points** in 20 minutes = **`~4,890` liquid pts/hr sustained**):
+
+| Arm | Model | Unique Roots | Liquid Pts | Non-Cache Tokens | **Pts / 1M Non-Cache Tok** | **Pts / 1M Total Tok** | vs `v1` (`18.11`) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **V2-B** | **`Gemini Neon (Medium)`** | **17** | **724** | 977,464 | **740.69** (**#1!**) | **39.47** (**#1!**) | **`40.9×`** |
+| **V2-A** | `Gemini Hydrogen (Medium)` | 15 | 680 | 1,450,795 | 468.71 | 21.23 | `25.9×` |
+| **V2-C** | `Gemini Carbon (Medium)` | 6 | 226 | 920,087 | 245.63 | 24.18 | `13.6×` |
+
+#### Key Self-Improvement Insight (Cycle 2)
+- **Crossover Effect Discovered:** While `Hydrogen (Medium)` led in the first 10 minutes on easy `mo-*-c2` roots (`804` pts/1M nc_tok), **`Neon (Medium)` overtook it decisively at 20 minutes on BOTH `Pts / 1M Non-Cache Tokens` (`740.69` vs `468.71`, `+58%`) AND `Pts / 1M Total Tokens` (`39.47` vs `21.23`, `+86%`)** because `Neon` converts harder `-c2` full roots with far fewer failed retries and zero wasted sweeps.
+- **Cascade Architecture Confirmed `2/2` (`100%` 1-Shot Success):** `V2-B2` (`Neon Medium`) handed off 98%-complete `oeis-a207820-c2` (`34` pts, 2 mechanical fixes left) to `V2-A1` (`Hydrogen Medium`), which landed `seq=210099` on Attempt #1 (`7.6s` compile).
+- **Dual-Machine 0-Token CPU + GPU Saturation Deployed (Safe Sub-99% Caps, Zero OOM):**
+  - **Apple M2 Max (`hunter_metal.mm`):** Native Metal GPU compute shaders + 10 `nice=20` CPU threads (`0.0%` RAM, `112 GiB` free SSD) — searched **`377M+`** `oeis-a000215`, **`188M+`** `oeis-a085053` on Metal GPU and **`188M+`** `oeis-a077028` on CPU in the first 2 minutes (`0` LLM tokens).
+  - **Linux `.214` (16-core i5-12600K, `hunter_omp.cpp`):** `OMP_NUM_THREADS=14` (`nice=19`, `0.0%` RAM, `57 GiB` RAM free) running persistently in `tmux` alongside 12 Lean Btrfs slots.

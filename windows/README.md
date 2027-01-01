@@ -1,3 +1,5 @@
+**Historical documentation.** These launchers are retired. See the [Rust setup guide](../README.md).
+
 # Windows DirectX GPU + CPU + RAM + NVMe + Iroh Swarm Client
 
 Connect any Windows 10/11 PC (**NVIDIA, AMD, or Intel DirectX 11/12 GPU** — zero CUDA or Visual Studio required!) to the encrypted **Iroh P2P QUIC swarm** in one PowerShell command.

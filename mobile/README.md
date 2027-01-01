@@ -1,3 +1,5 @@
+**Historical documentation.** These launchers are retired. See the [Rust setup guide](../README.md).
+
 # LeftAFewThingsOut Mobile (Android + iOS)
 
 Contribute **CPU + Native Mobile GPU (Apple Metal / Android GLES 3.1 Compute) + Multi-Account LLM theorem proving** directly from an iPhone, iPad, or Android device.

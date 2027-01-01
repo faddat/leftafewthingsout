@@ -8,3 +8,10 @@ queues/*.jsonl
 !queues/summary.json
 runs/*/proofs/
 .bin/
+target/
+node_modules/
+runs/*.log
+runs/*-worker/
+worker-state/
+*.ticket
+*_ticket.txt

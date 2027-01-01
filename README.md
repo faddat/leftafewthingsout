@@ -1,81 +1,35 @@
-# leftafewthingsout
+# LeftAFewThingsOut
 
-**`34×` higher Points-Per-Token theorem proving & 0-token GPU/CPU swarm for [Left to Solve](https://lefttosolve.com).**
+Rust workers share numerical searches through an Iroh hub. The local dashboard separates site credit, receipts and computational progress.
 
-## Join in One Command (macOS & Linux)
+## Start the dashboard
 
-```bash
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/faddat/leftafewthingsout/main/join.bash | bash
+Run these commands from the repository root. The default dashboard is loopback only.
+
+```sh
+cargo run --release --manifest-path visualizer/Cargo.toml -- --port 7431
 ```
 
-That single command (zero `sudo`, zero firewall ports, SHA-256 verified [`dumbpipe v0.40.4`](https://github.com/n0-computer/dumbpipe/releases/tag/v0.40.4) over TLS 1.3 + Ed25519 Iroh QUIC):
+Open [the dashboard](http://127.0.0.1:7431/). The public standings and site statistics refresh independently of local telemetry. A stale feed or a missing sensor can leave gaps.
 
-1. **Connects your machine to the encrypted Iroh QUIC math mesh** (pierces NAT & host firewalls automatically).
-2. **If `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENAI_API_KEY` is set in your shell:** runs as a **Public BYO-LLM Node** — your API key never leaves your machine; it leases pre-screened `34×`-ROI open problems and verifies + submits proofs through our Lean 4.33.1 relay.
-3. **If no LLM key is set:** compiles and runs a low-priority (`nice 19`) **0-token local CPU / Apple Metal / OpenCL counterexample hunter** on disjoint numerical blocks.
+## Join a private worker
 
-<details>
-<summary><strong>Two-step SHA-256 verified run, Windows, Mobile (Android & iOS), and Coding Agents</strong></summary>
+With dumbpipe installed and a private hub ticket in ~/.config/leftafewthingsout/hub_ticket.txt, run each command in a separate terminal. Skip the first command if the hub tunnel already listens on port 7420.
 
-- **Verify `join.bash` checksum before running:**
-  ```bash
-  curl --proto '=https' --tlsv1.2 -fsSLO https://raw.githubusercontent.com/faddat/leftafewthingsout/main/join.bash
-  curl --proto '=https' --tlsv1.2 -fsSLO https://raw.githubusercontent.com/faddat/leftafewthingsout/main/join.bash.sha256
-  shasum -a 256 -c join.bash.sha256 && bash join.bash   # Linux: sha256sum -c join.bash.sha256 && bash join.bash
-  ```
-- **Windows 10/11 (DirectX / 64-bit OpenCL GPU + RAM + NVMe + Iroh):**
-  ```powershell
-  irm https://raw.githubusercontent.com/faddat/leftafewthingsout/main/windows/join_swarm.ps1 | iex
-  ```
-- **AI Coding Agents (Claude Code, Codex, Gemini CLI, Cursor, OpenCode):**
-  Point your agent at `https://raw.githubusercontent.com/faddat/leftafewthingsout/main/join.txt` instead of `lefttosolve.com/join.txt`.
-- **Android APK & iOS App (Native GLES 3.1 / Apple Metal GPU + CPU + BYOK LLM):**
-  Download prebuilt artifacts from [GitHub Actions → Ship Android & iOS Apps](https://github.com/faddat/leftafewthingsout/actions) (source in [`mobile/`](./mobile)).
+```sh
+cargo run --release --manifest-path fleet-rs/Cargo.toml -- hub
+LTS_STATE=runs/cpu-worker cargo run --release --manifest-path worker-rs/Cargo.toml -- lease
+LTS_STATE=runs/gpu-worker cargo run --release --manifest-path gpu-rs/Cargo.toml -- run
+```
 
-</details>
+For an existing SSH service, run `lts-fleet offer-ssh NEW_PRIVATE_PATH` on the worker, then transfer the generated ticket privately. On the client run `lts-fleet ssh PATH 7422` and connect via SSH on 127.0.0.1 port 7422 with the known host key. This requires an initial login or someone at the machine. Keep the ticket and identity files out of Git.
 
----
+## Components
 
-## Live Empirical Results (`33.9×` Points-Per-Token Gain)
+- [Hub](hub-rs/README.md) manages ranges, public contributions and the ledger.
+- [CPU and RAM](worker-rs/README.md) and [GPU](gpu-rs/README.md) workers save progress locally. Each needs its own state directory. A screening candidate still needs verification.
+- [Searches](sweep-rs/README.md) cover NVMe, GP and Lean.
+- [Intake](intake-rs/README.md), [provers](prover-rs/README.md) and [receipts](receipts-rs/README.md) handle discovery, proof attempts and coordinator submission. Only the coordinator should have signing keys.
+- [Lab notes](LAB_NOTES.md) record historical campaigns. Commands there may reference retired tools.
 
-Exact ownership-verified [`audit_agy_arms.py`](./audit_agy_arms.py) against live `lefttosolve.com/api/submit` kernel receipts (updated every 15 minutes in [`LAB_NOTES.md`](./LAB_NOTES.md)):
-
-| Experiment / Model Arm | Liquid Roots Landed | Liquid Points | Non-Cache Tokens | **Liquid Pts / 1M Non-Cache Tok** | **Liquid Pts / 1M Total Tok** |
-|---|---:|---:|---:|---:|---:|
-| `v1` Baseline (static catalogue, full-file scan) — Hydrogen Med | 1 | 38 | 2.10M | `18.11` | `0.71` |
-| `v2` Live (`leftafewthingsout` protocol) — **Neon Medium** (#1) | **127** | **4,711** | 8.03M | **`586.53`** (**`32.4×`**) | **`14.98`** |
-| `v2` Live (`leftafewthingsout` protocol) — **Hydrogen Medium** | **109** | **3,610** | 9.71M | **`371.74`** (**`20.5×`**) | **`7.83`** |
-| `v2` Live (`leftafewthingsout` protocol) — **Carbon Medium** | **47** | **1,696** | 8.63M | **`196.48`** (**`10.8×`**) | **`6.91`** |
-
----
-
-## What `lefttosolve.com/join.txt` Left Out
-
-Naive agents following raw `join.txt` burn ~90% of their tokens on escrowed sub-leaves, already-merged proofs, and famous open conjectures:
-
-| Fix | Impact | Code |
-|---|---|---|
-| **Skip the Step-Escrow Trap** | Avoids 0-liquid-point leaf farming; targets **100%-liquid full roots** (`28–100+` pts) | [`scorer.py`](./scorer.py) |
-| **0-Token Live Commit Sniper** | HTTP-HEAD 404-verifies brand-new `<1` hr open roots & strips `sorryAx` traps before spending 1 token | [`harvest_latest_commits.py`](./harvest_latest_commits.py) |
-| **Signature-First Screening + `4 → 6` Cap** | Screens 10 statements per turn, bails fast on hard conjectures, and cascade-rescues 99%-done proofs (`12/12` rescued) | [`join.txt`](./join.txt), [`run_harness.py`](./run_harness.py) |
-| **Public BYO-LLM Relay & Anti-Collision Leases** | External contributors use their own LLM key on atomic disjoint problem leases with zero local 12 GiB Mathlib build | [`PUBLIC_NODES.md`](./PUBLIC_NODES.md), [`iroh_cluster_hub.py`](./iroh_cluster_hub.py) |
-| **0-Token GPU + CPU + RAM + NVMe Engines** | Offloads counterexample hunts (`oeis-*`, Euler sextic `74` pts) to Metal, OpenCL, DirectX, OpenMP & 16 GiB NVMe prime bitsets | [`hunter_metal.mm`](./hunter_metal.mm), [`hunter_gpu_cl.c`](./hunter_gpu_cl.c), [`nvme_prime_engine.cpp`](./nvme_prime_engine.cpp) |
-
----
-
-## Docs & Components
-
-- **[`LAB_NOTES.md`](./LAB_NOTES.md)** — Live 15-minute empirical telemetry, Pareto tables, and A/B findings.
-- **[`PUBLIC_NODES.md`](./PUBLIC_NODES.md)** — Public BYO-LLM Node API (`/public/register`, `/public/lease`, `/public/submit`, `/public/ledger?verify=1`) & fee economics.
-- **[`visualizer/`](./visualizer)** — 60FPS live Iroh topology, active-problem & hardware capacity dashboard (`python3 visualizer/server.py --port 7430`).
-- **[`mobile/`](./mobile)** — Cross-platform Android (GLES 3.1 GPU) + iOS (Apple Metal GPU) + BYOK LLM contributor app.
-- **[`windows/`](./windows)** — Windows 10/11 DirectX / 64-bit OpenCL GPU + RAM + NVMe swarm client.
-- **`run_harness.py` & `configs/`** — Reproducible multi-provider Points-Per-Token benchmark harness (dry-run by default: `python3 run_harness.py --config configs/anthropic_sonnet_lowcap.json --benchmark benchmarks/stratified_v1.jsonl --oma-dir ../oma_live --limit 20`).
-
----
-
-## Guardrails & Attribution Notice
-
-- **100% genuine mathematics only:** Zero `sorry`, `admit`, `axiom`, `#eval`, `native_decide`, or Lean-convention loopholes. Every proof must pass `tools/check.sh` (`verdict: "accepted"`, axioms `⊆ [propext, Classical.choice, Quot.sound]`).
-- **Zero shared secrets:** Coordinator SSH signing keys never leave the coordinator host, and BYO-LLM contributor API keys never leave the contributor's own machine.
-- **Ranking & credit disclosure:** Proofs and compute contributed through the shared `join.bash` relay are verified and submitted using the coordinator's key, so **your tokens/compute currently boost `@faddat`'s ranking on the Left to Solve leaderboard**. At the same time, every verified BYO-LLM proof is recorded under your handle (and optional payout pubkey/address) in our **SHA-256 hash-chained Proof-of-Useful-Math ledger** (`0%` Genesis fee today → `5%` planned steady-state protocol fee; see [`PUBLIC_NODES.md`](./PUBLIC_NODES.md)). If you want leaderboard points credited directly to your own GitHub account today, clone `lefttosolve2/open-math-agents` and submit standalone with your own SSH key via `tools/oma.sh`.
+The previous mobile and Windows launchers are retired. Native app packaging is still in progress. External programs including Lean, PARI/GP, SSH, curl and dumbpipe are needed by the corresponding features.

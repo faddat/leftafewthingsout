@@ -1,3 +1,5 @@
+**Historical documentation.** These launchers are retired. See the [Rust setup guide](../README.md).
+
 # Python Iroh mesh control
 
 This package replaces the new Rust `iroh-mesh` control layer with Python orchestration over

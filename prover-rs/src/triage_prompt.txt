@@ -1,0 +1,7 @@
+Quickly triage this Lean 4 problem for points-per-token efficiency.
+Respond with EXACTLY ONE LINE:
+  SOLVE: <1-sentence proof/counterexample strategy>
+or
+  BAIL: <1-sentence reason it is a deep open conjecture or infeasible>
+
+Only output SOLVE if you see a concrete, genuine Lean 4 / Mathlib proof or counterexample likely to succeed in <= 4 compiler iterations.

@@ -2,8 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
+<meta http-equiv="refresh" content="5" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>LeftAFewThingsOut — 60FPS Iroh Swarm & Theorem Prover Visualizer</title>
+<title>LeftAFewThingsOut — Live Iroh Swarm & Theorem Prover Visualizer</title>
 <style>
   :root {
     --bg: #05080f;
@@ -224,6 +225,22 @@
     .numbers b,.siteStats b {font-size:20px}
     .overview footer {font-size:11px}
   }
+
+  .period {display:inline-block;font:600 12px system-ui;color:#aac0d3;padding:4px 10px;border-radius:6px}
+  .period[aria-current=true] {background:#204942;color:#92ffda}
+  .center-stage {overflow:auto;min-height:530px}
+  #netCanvas {min-width:670px;min-height:530px;height:100%;width:100%}
+  .edge-label {font-size:9px;text-anchor:middle;paint-order:stroke;stroke:#08101d;stroke-width:5px;stroke-linejoin:round}
+  .node-value,.node-label {font-size:12px;font-weight:700;text-anchor:middle}
+  .node-sub {font-size:9px;text-anchor:middle}
+  .mesh-node:hover>circle,.mesh-node:focus>circle {stroke-width:3}
+  .packet {animation:flow 3s linear infinite}
+  .halo {animation:breathe 3s ease-in-out infinite}
+  svg.spark {width:100%;height:100%}
+  .conn-list {max-height:110px;overflow:auto}
+  @keyframes flow {to {stroke-dashoffset:-100}}
+  @keyframes breathe {50% {opacity:.24}}
+  @media(prefers-reduced-motion:reduce){.packet,.halo{animation:none}}
 </style>
 </head>
 <body>
@@ -234,91 +251,95 @@
       <div class="dot"></div>
       <div>
         <h1>LeftAFewThingsOut</h1>
-        <span id="subStatus">Iroh swarm &nbsp; / &nbsp; MacBook M2 Max · signer</span>
+        <span id="subStatus">{{subStatus}}</span>
       </div>
     </div>
     <div class="top-kpis">
-      <div class="kpi"><div class="val emerald" id="kpiPts">—</div><div class="lbl">Audit pts · Jan 2</div></div>
-      <div class="kpi"><div class="val cyan" id="kpiRoots">—</div><div class="lbl">Audited roots</div></div>
-      <div class="kpi"><div class="val amber" id="kpiReceipts">—</div><div class="lbl">Local receipts</div></div>
-      <div class="kpi"><div class="val gold" id="kpiPublic">0</div><div class="lbl">Public BYO-LLM</div></div>
-      <div class="kpi"><div class="val emerald" id="kpiFps">60 FPS</div><div class="lbl">Render Rate</div></div>
+      <div class="kpi"><div class="val emerald" id="kpiPts">{{kpiPts}}</div><div class="lbl">Audit pts · Jan 2</div></div>
+      <div class="kpi"><div class="val cyan" id="kpiRoots">{{kpiRoots}}</div><div class="lbl">Audited roots</div></div>
+      <div class="kpi"><div class="val amber" id="kpiReceipts">{{kpiReceipts}}</div><div class="lbl">Local receipts</div></div>
+      <div class="kpi"><div class="val gold" id="kpiPublic">{{kpiPublic}}</div><div class="lbl">Public BYO-LLM</div></div>
+      <div class="kpi"><div class="val emerald" id="kpiFps">{{kpiFps}}</div><div class="lbl">Rust refresh</div></div>
     </div>
   </div>
 
   <section class="overview">
     <article class="panel score">
-      <header><a href="https://lefttosolve.com/a/faddat" target="_blank" rel="noopener">@faddat ↗</a><div class="tabs"><button aria-pressed="true" data-period="all">All time</button><button aria-pressed="false" data-period="week">This week</button></div></header>
-      <div class="numbers"><strong id="rank">—</strong><b id="points">—</b> pts <span id="results"></span></div>
-      <div class="rail"><i id="chase"></i></div>
-      <footer><span id="gap">Reading leaderboard…</span><span id="boardAge"></span></footer>
+      <header><a href="https://lefttosolve.com/a/faddat" target="_blank" rel="noopener">@faddat ↗</a><div class="tabs"><a class="period" aria-current="{{allPressed}}" href="?period=all">All time</a><a class="period" aria-current="{{weekPressed}}" href="?period=week">This week</a></div></header>
+      <div class="numbers"><strong id="rank">{{rank}}</strong><b id="points">{{points}}</b> pts <span id="results">{{results}}</span></div>
+      <div class="rail"><i id="chase" style="width:{{chase}}%;"></i></div>
+      <footer><span id="gap">{{gap}}</span><span id="boardAge">{{boardAge}}</span></footer>
     </article>
     <article class="panel activity">
       <header>New local receipts <span>Last 24 hours</span></header>
-      <div class="numbers"><strong id="volume">—</strong><span id="delta"></span></div>
-      <div id="hours" role="img" aria-label="New receipts per hour, oldest first"></div>
-      <footer><span id="lastReceipt">Waiting for log…</span><span id="repeats"></span></footer>
+      <div class="numbers"><strong id="volume">{{volume}}</strong><span id="delta">{{delta}}</span></div>
+      <div id="hours" role="img" aria-label="New receipts per hour, oldest first">{{hours}}</div>
+      <footer><span id="lastReceipt">{{lastReceipt}}</span><span id="repeats">{{repeats}}</span></footer>
     </article>
     <article class="panel pulse">
-      <header><a href="https://lefttosolve.com/" target="_blank" rel="noopener">Left to Solve ↗</a><span id="siteAge"></span></header>
-      <div class="siteStats"><div><b id="solved">—</b>Solved today</div><div><b id="claims">—</b>Claims today</div><div><b id="open">—</b>Open catalog</div></div>
-      <footer id="agents">Reading site activity…</footer>
+      <header><a href="https://lefttosolve.com/" target="_blank" rel="noopener">Left to Solve ↗</a><span id="siteAge">{{siteAge}}</span></header>
+      <div class="siteStats"><div><b id="solved">{{solved}}</b>Solved today</div><div><b id="claims">{{claims}}</b>Claims today</div><div><b id="open">{{open}}</b>Open catalog</div></div>
+      <footer id="agents">{{agents}}</footer>
     </article>
   </section>
   <!-- LEFT COLUMN: HARDWARE CAPACITY CONSUMED -->
   <div class="left-col">
     <div class="panel">
-      <h2><span>Linux .214 (Iroh Hub)</span><span id="load214">Load --</span></h2>
+      <h2><span>Linux .214 (Iroh Hub)</span><span id="load214">{{load214}}</span></h2>
       <div class="meter-row">
-        <div class="meter-head"><span>System load / 16T CPU</span><span id="cpu214Pct">--</span></div>
-        <div class="meter-track"><div class="meter-fill" id="cpu214Bar" style="width:0%;background:var(--cyan)"></div></div>
+        <div class="meter-head"><span>System load / 16T CPU</span><span id="cpu214Pct">{{cpu214Pct}}</span></div>
+        <div class="meter-track"><div class="meter-fill" id="cpu214Bar" style="width:{{cpu214Bar}}%;background:var(--cyan)"></div></div>
       </div>
       <div class="meter-row">
-        <div class="meter-head"><span>Intel UHD 770 OpenCL</span><span id="gpu214Pct">--</span></div>
-        <div class="meter-track"><div class="meter-fill" id="gpu214Bar" style="width:0%;background:var(--amber)"></div></div>
+        <div class="meter-head"><span>Intel UHD 770 OpenCL</span><span id="gpu214Pct">{{gpu214Pct}}</span></div>
+        <div class="meter-track"><div class="meter-fill" id="gpu214Bar" style="width:{{gpu214Bar}}%;background:var(--amber)"></div></div>
       </div>
       <div class="meter-row">
-        <div class="meter-head"><span>Memory</span><span id="ram214Text">--</span></div>
-        <div class="meter-track"><div class="meter-fill" id="ram214Bar" style="width:0%;background:var(--emerald)"></div></div>
+        <div class="meter-head"><span>Memory</span><span id="ram214Text">{{ram214Text}}</span></div>
+        <div class="meter-track"><div class="meter-fill" id="ram214Bar" style="width:{{ram214Bar}}%;background:var(--emerald)"></div></div>
       </div>
       <div class="meter-row">
-        <div class="meter-head"><span>17G RAM MITM (Euler6)</span><span id="mitm214Text">--</span></div>
-        <div class="meter-track"><div class="meter-fill" id="mitm214Bar" style="width:0%;background:var(--magenta)"></div></div>
+        <div class="meter-head"><span>Euler search</span><span id="mitm214Text">{{mitm214Text}}</span></div>
+        <div class="meter-track"><div class="meter-fill" id="mitm214Bar" style="width:{{mitm214Bar}}%;background:var(--magenta)"></div></div>
       </div>
     </div>
 
     <div class="panel">
-      <h2><span>MacBook M2 Max (Signer)</span><span id="loadMac">Load --</span></h2>
+      <h2><span>MacBook M2 Max (Signer)</span><span id="loadMac">{{loadMac}}</span></h2>
       <div class="meter-row">
-        <div class="meter-head"><span>System load / 12C CPU</span><span id="cpuMacPct">--</span></div>
-        <div class="meter-track"><div class="meter-fill" id="cpuMacBar" style="width:0%;background:var(--cyan)"></div></div>
+        <div class="meter-head"><span>CPU busy</span><span id="cpuMacPct">{{cpuMacPct}}</span></div>
+        <div class="meter-track"><div class="meter-fill" id="cpuMacBar" style="width:{{cpuMacBar}}%;background:var(--cyan)"></div></div>
       </div>
       <div class="meter-row">
-        <div class="meter-head"><span>M2 Max Metal GPU</span><span id="gpuMacPct">--</span></div>
-        <div class="meter-track"><div class="meter-fill" id="gpuMacBar" style="width:0%;background:var(--amber)"></div></div>
+        <div class="meter-head"><span>GPU · whole device</span><span id="gpuMacPct">{{gpuMacPct}}</span></div>
+        <div class="meter-track"><div class="meter-fill" id="gpuMacBar" style="width:{{gpuMacBar}}%;background:var(--amber)"></div></div>
       </div>
       <div class="meter-row">
-        <div class="meter-head"><span>16G NVMe Prime (274.8B)</span><span id="nvmeMacText">--</span></div>
-        <div class="meter-track"><div class="meter-fill" id="nvmeMacBar" style="width:0%;background:var(--emerald)"></div></div>
+        <div class="meter-head"><span>RAM excl. file cache</span><span id="macRam">{{macRam}}</span></div>
+        <div class="meter-track"><div class="meter-fill" id="macRamBar" style="width:{{macRamBar}}%;background:var(--emerald)"></div></div>
       </div>
       <div class="meter-row">
-        <div class="meter-head"><span>17G RAM MITM (f&ge;10k)</span><span id="mitmMacText">--</span></div>
-        <div class="meter-track"><div class="meter-fill" id="mitmMacBar" style="width:0%;background:var(--magenta)"></div></div>
+        <div class="meter-head"><span>16G NVMe Prime (274.8B)</span><span id="nvmeMacText">{{nvmeMacText}}</span></div>
+        <div class="meter-track"><div class="meter-fill" id="nvmeMacBar" style="width:{{nvmeMacBar}}%;background:var(--emerald)"></div></div>
+      </div>
+      <div class="meter-row">
+        <div class="meter-head"><span>Euler search</span><span id="mitmMacText">{{mitmMacText}}</span></div>
+        <div class="meter-track"><div class="meter-fill" id="mitmMacBar" style="width:{{mitmMacBar}}%;background:var(--magenta)"></div></div>
       </div>
     </div>
 
     <div class="panel">
       <h2><span>Audit · pts / 1M noncache</span><span>Jan 2</span></h2>
-      <div id="paretoList"></div>
+      <div id="paretoList">{{paretoList}}</div>
     </div>
   </div>
 
-  <!-- CENTER STAGE: DEDICATED 60FPS NETWORK TOPOLOGY DIAGRAM (WHO IS CONNECTED TO WHO) -->
+  <!-- Rust-rendered live topology with CSS packet animation -->
   <div class="panel center-stage" id="centerStage">
-    <canvas id="netCanvas"></canvas>
+    {{netCanvas}}
     <div class="stage-header">
-      <div class="stage-pill" id="stageNetTitle">LIVE IROH P2P MESH TOPOLOGY — 2 CONNECTED NODES</div>
-      <div class="stage-pill" id="stageRtt" style="color:var(--emerald)">IROH RTT: -- ms</div>
+      <div class="stage-pill" id="stageNetTitle">{{stageNetTitle}}</div>
+      <div class="stage-pill" id="stageRtt" style="color:var(--emerald)">{{stageRtt}}</div>
     </div>
     <div id="tooltip"></div>
     <div class="stage-legend">
@@ -337,675 +358,42 @@
   <!-- RIGHT COLUMN: ACTIVE LLM PROVERS & 0-TOKEN CONJECTURES -->
   <div class="right-col">
     <div class="panel" style="flex:1">
-      <h2><span>Active LLM Provers</span><span id="activeCnt">-- active</span></h2>
-      <div id="workersList"></div>
+      <h2><span>Active LLM Provers</span><span id="activeCnt">{{activeCnt}}</span></h2>
+      <div id="workersList">{{workersList}}</div>
     </div>
+    <div class="panel"><h2>Native Mac worker</h2><div class="conn-list">{{macWorker}}</div></div>
     <div class="panel pub-card">
-      <h2><span>Public BYO-LLM Nodes &amp; Proof-of-Math Ledger</span><span id="pubOnlineBadge">0 online</span></h2>
-      <div class="pub-row"><span>Queue Depth</span><b class="gold" id="pubQueue">--</b></div>
-      <div class="pub-row"><span>Fee</span><b class="gold" id="pubFee">0% Genesis → 5% steady</b></div>
-      <div class="pub-row"><span>Ledger Blocks</span><b id="pubLedger">--</b></div>
-      <div class="pub-row"><span>Head Hash</span><b id="pubHead">------------</b></div>
-      <div class="pub-row"><span>Pending Verify</span><b id="pubPending">0</b></div>
+      <h2><span>Public BYO-LLM Nodes &amp; Proof-of-Math Ledger</span><span id="pubOnlineBadge">{{pubOnlineBadge}}</span></h2>
+      <div class="pub-row"><span>Queue Depth</span><b class="gold" id="pubQueue">{{pubQueue}}</b></div>
+      <div class="pub-row"><span>Fee</span><b class="gold" id="pubFee">{{pubFee}}</b></div>
+      <div class="pub-row"><span>Ledger Blocks</span><b id="pubLedger">{{pubLedger}}</b></div>
+      <div class="pub-row"><span>Head Hash</span><b id="pubHead">{{pubHead}}</b></div>
+      <div class="pub-row"><span>Pending Verify</span><b id="pubPending">{{pubPending}}</b></div>
       <div style="font-size:10px;color:var(--muted);margin:5px 0 2px;text-transform:uppercase;letter-spacing:0.5px">Top Public Contributors</div>
-      <div class="pub-lb" id="pubLeaderboard"><div class="pub-empty">Waiting for verified settlements…</div></div>
+      <div class="pub-lb" id="pubLeaderboard">{{pubLeaderboard}}</div>
     </div>
     <div class="panel">
       <h2><span>0-Token Conjecture Sweeps</span><span>0 LLM Tok</span></h2>
-      <div style="font-size:11px;line-height:1.55;color:#cbd5e1" id="zeroTokenStats">Loading...</div>
+      <div style="font-size:11px;line-height:1.55;color:#cbd5e1" id="zeroTokenStats">{{zeroTokenStats}}</div>
     </div>
   </div>
 
-  <!-- BOTTOM BAR: 60FPS SPARKLINE + RECEIPTS + WHO-IS-CONNECTED-TO-WHO TABLE -->
+  <!-- Telemetry history, receipts and connections -->
   <div class="bottom-bar">
     <div class="panel">
-      <h2><span>Load · GPU · RAM</span><span id="irohBadge">IROH v2</span></h2>
-      <div class="spark-wrap"><canvas class="spark" id="sparkCanvas"></canvas></div>
+      <h2><span>Mac CPU · GPU · RAM</span><span id="irohBadge">{{irohBadge}}</span></h2>
+      <div class="spark-wrap">{{sparkCanvas}}</div>
     </div>
     <div class="panel">
-      <h2><span>Recent receipts</span><span id="cascadeBadge">—</span></h2>
-      <div class="receipt-list" id="receiptList"></div>
+      <h2><span>Recent receipts</span><span id="cascadeBadge">{{cascadeBadge}}</span></h2>
+      <div class="receipt-list" id="receiptList">{{receiptList}}</div>
     </div>
     <div class="panel">
-      <h2><span>Active Connections (Who &harr; Who)</span><span id="peerCountBadge">2 Live</span></h2>
-      <div class="conn-list" id="connList">Loading mesh links...</div>
+      <h2><span>Active Connections (Who &harr; Who)</span><span id="peerCountBadge">{{peerCountBadge}}</span></h2>
+      <div class="conn-list" id="connList">{{connList}}</div>
     </div>
   </div>
 </div>
 
-<script>
-// ==================== ZERO-SHADOWBLUR ULTRA-FAST 60FPS CANVAS ENGINE ====================
-const stage = document.getElementById("centerStage");
-const netCanvas = document.getElementById("netCanvas");
-const nctx = netCanvas.getContext("2d", { alpha: false });
-const sparkCanvas = document.getElementById("sparkCanvas");
-const sctx = sparkCanvas.getContext("2d", { alpha: false });
-const tooltip = document.getElementById("tooltip");
-
-// Offscreen pre-rendered static background grid (drawn ONLY on resize -> <0.3ms per frame!)
-const bgCanvas = document.createElement("canvas");
-const bgCtx = bgCanvas.getContext("2d");
-
-let W = 600, H = 450, DPR = Math.min(window.devicePixelRatio || 1, 2);
-let SW = 300, SH = 96;
-
-function resize() {
-  const r = netCanvas.getBoundingClientRect();
-  W = Math.max(200, Math.floor(r.width));
-  H = Math.max(200, Math.floor(r.height));
-  netCanvas.width = Math.floor(W * DPR);
-  netCanvas.height = Math.floor(H * DPR);
-  nctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-
-  bgCanvas.width = netCanvas.width;
-  bgCanvas.height = netCanvas.height;
-  bgCtx.setTransform(DPR, 0, 0, DPR, 0, 0);
-  const grad = bgCtx.createRadialGradient(W * 0.5, H * 0.48, 20, W * 0.5, H * 0.48, Math.max(W, H) * 0.65);
-  grad.addColorStop(0, "#0e1d36");
-  grad.addColorStop(1, "#060a14");
-  bgCtx.fillStyle = grad;
-  bgCtx.fillRect(0, 0, W, H);
-  bgCtx.strokeStyle = "rgba(56, 189, 248, 0.055)";
-  bgCtx.lineWidth = 1;
-  for (let x = 0; x < W; x += 40) { bgCtx.beginPath(); bgCtx.moveTo(x, 0); bgCtx.lineTo(x, H); bgCtx.stroke(); }
-  for (let y = 0; y < H; y += 40) { bgCtx.beginPath(); bgCtx.moveTo(0, y); bgCtx.lineTo(W, y); bgCtx.stroke(); }
-
-  const sr = sparkCanvas.getBoundingClientRect();
-  SW = Math.max(100, Math.floor(sr.width));
-  SH = Math.max(40, Math.floor(sr.height));
-  sparkCanvas.width = Math.floor(SW * DPR);
-  sparkCanvas.height = Math.floor(SH * DPR);
-  sctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-}
-window.addEventListener("resize", resize);
-resize();
-
-const HIST_LEN = 120;
-const histCpu = new Array(HIST_LEN).fill(85);
-const histGpu = new Array(HIST_LEN).fill(92);
-const histRam = new Array(HIST_LEN).fill(78);
-
-let telemetry = null;
-let cachedNodes = [];
-let mousePos = { x: -999, y: -999 };
-const packets = [];
-
-netCanvas.addEventListener("mousemove", (e) => {
-  const r = netCanvas.getBoundingClientRect();
-  mousePos.x = e.clientX - r.left;
-  mousePos.y = e.clientY - r.top;
-});
-netCanvas.addEventListener("mouseleave", () => { mousePos.x = -999; mousePos.y = -999; tooltip.style.display = "none"; });
-
-function publicProtocol() {
-  return telemetry?.public_protocol || {};
-}
-
-function buildNodes() {
-  const peers = telemetry?.peers || {};
-  const peerKeys = Object.keys(peers);
-  const winPeers = peerKeys.filter(k => k.startsWith("win-"));
-  const mobPeers = peerKeys.filter(k => k.startsWith("mobile-"));
-  const jacob = peers["jacob-asrock-z690mitx"] || null;
-  const jacobCores = Math.max(1, jacob?.cpu_cores ?? 1);
-  const jacobLoad = jacob?.load_1m ?? (jacob?.cpu_pct != null ? jacob.cpu_pct * jacobCores / 100 : null);
-  const jacobPct = jacobLoad != null ? jacobLoad / jacobCores * 100 : null;
-  const jacobMetric = jacobLoad != null ? `load ${jacobLoad.toFixed(1)}/${jacobCores}` : "connected";
-  const l = telemetry?.linux214 || {};
-  const m = telemetry?.macbook || {};
-  const rtt = telemetry?.iroh_rtt_ms > 0 ? `${telemetry.iroh_rtt_ms} ms` : "QUIC";
-  const proto = publicProtocol();
-  const pubNodes = Array.isArray(proto.public_nodes) ? proto.public_nodes : [];
-  const queueDepth = proto.public_queue_depth ?? 0;
-  const gold = "#f59e0b";
-
-  const nodes = [
-    {
-      id: "mac", label: "MacBook M2 Max", ip: "LOCAL · SOLE SIGNER",
-      sub: "12C · Metal GPU · API Keys", x: W * 0.24, y: H * 0.44, r: 30,
-      color: "#34d399", online: true, load: m.load_per_core_pct ?? 0,
-      detail: `Host: macbook-m2-max (Sole Signer & LLM Hub)\n1-minute system load: ${(m.loadavg?.[0] ?? 0).toFixed(1)} / ${m.cpu_cores ?? 12} logical cores\nGPU: Metal ${m.gpu_pct != null ? `${m.gpu_pct}% measured` : (m.gpu_active ? "active; utilization telemetry unavailable" : "idle/not reported")}\nNVMe: ${fmtB(m.nvme_cur)} / 274.8B · MITM f=${m.mitm_f ?? 0}\nSecurity: Holds ALL API keys & SSH submit key`
-    },
-    {
-      id: "hub", label: "Linux .214 Hub", ip: "192.168.18.214 · IROH HUB",
-      sub: "16T · UHD 770 · 12 Lean Slots", x: W * 0.60, y: H * 0.44, r: 33,
-      color: "#38bdf8", online: telemetry?.iroh_ok ?? true, load: l.load_per_core_pct ?? 0,
-      detail: `Host: ${l.host || "onnig-z690mitxax"} (Zero-Cred Worker Hub)\n1-minute system load: ${(l.loadavg?.[0] ?? 0).toFixed(1)} / ${l.cpu_cores ?? 16} logical cores\nGPU: UHD 770 OpenCL ${l.gpu_pct != null ? `${l.gpu_pct}% measured` : (l.gpu_active ? "active; utilization telemetry unavailable" : "idle/not reported")}\nRAM: ${l.ram_used_gib ?? 0} / ${l.ram_total_gib ?? 62.5} GiB used (${l.ram_available_gib ?? "?"} GiB available)\nIroh RTT: ${rtt} · Leases: ${telemetry?.leases_issued ?? 0}`
-    },
-    {
-      id: "llm", label: "Gemini LLM Fleet", ip: "NEON / HYDROGEN / CARBON",
-      sub: `Audit · ${num(telemetry?.v2_summary?.liquid_pts)} pts`, x: W * 0.22, y: H * 0.16, r: 22,
-      color: "#e879f9", online: !!telemetry?.workers?.some(w=>w.status==="working"), load: 0,
-      detail: "Jan 2 local audit · estimated points before site credit"
-    },
-    {
-      id: "lts", label: "lefttosolve.com", ip: "HTTPS /api/submit",
-      sub: `${(telemetry?.total_receipts ?? "—").toLocaleString()} Local receipts`, x: W * 0.56, y: H * 0.16, r: 22,
-      color: "#34d399", online: !!telemetry?.feeds?.site?.value && !telemetry.feeds.site.stale, load: 0,
-      detail: `SSH-signed submissions from MacBook ONLY\nCredit: @faddat\nCumulative Receipts: ${telemetry?.total_receipts ?? "—"}`
-    },
-    {
-      id: "gh", label: "GitHub Public", ip: "faddat/leftafewthingsout",
-      sub: "15m Telemetry + 1h Code Opt + CI", x: W * 0.84, y: H * 0.18, r: 20,
-      color: "#94a3b8", online: true, load: 70,
-      detail: `Public Repo: github.com/faddat/leftafewthingsout\n15-min LAB_NOTES sync + Hourly full-stack opt\nGitHub Actions shipping Android APK & iOS Metal`
-    },
-    {
-      id: "nvme", label: "3.7TB NVMe + /dev/shm", ip: "LOCAL TO .214",
-      sub: "274.8B Prime · 17G MITM", x: W * 0.84, y: H * 0.44, r: 21,
-      color: "#fbbf24", online: true, load: 92,
-      detail: `3.7 TB NVMe + 32 GiB /dev/shm RAMdisk on .214\n16 GiB NVMe Prime Bitset: DONE (274.8B)\nZero disk spillover to MacBook`
-    },
-    {
-      id: "win", label: "Windows .233", ip: "192.168.18.233",
-      sub: winPeers.length ? `${winPeers.length} LIVE (OpenCL64/DX)` : "Standby (join_swarm.ps1)", x: W * 0.78, y: H * 0.77, r: 21,
-      color: "#fbbf24", online: winPeers.length > 0, load: winPeers.length ? 92 : 0,
-      detail: winPeers.length ? `Connected Windows peers: ${winPeers.join(", ")}` : `Waiting for Windows PC (192.168.18.233)\nRun windows/join_swarm.ps1 -Ticket <hub_ticket>`
-    },
-    {
-      id: "box234", label: "Jacob .234", ip: "192.168.18.234",
-      sub: jacob ? `IROH WORKER · ${jacobMetric}` : "IROH peer offline", x: W * 0.50, y: H * 0.79, r: 20,
-      color: jacob ? "#34d399" : "#fb7185", online: Boolean(jacob), load: Math.min(100, jacobPct ?? 0), centerText: jacob && jacobPct == null ? "UP" : null,
-      detail: jacob
-        ? `Host: ${jacob.peer || "jacob-asrock-z690mitx"}\nTransport: private Iroh QUIC via Linux hub\n${jacobMetric}\nRAM: ${jacob.ram_used_gib ?? "?"} / ${jacob.ram_gib ?? "?"} GiB${jacob.ram_available_gib != null ? ` (${jacob.ram_available_gib} GiB available)` : ""}\nGPU: ${jacob.gpu_pct != null ? `${jacob.gpu_pct}% active · ` : ""}${jacob.gpu || "telemetry unavailable"}\nStatus: ${jacob.status || "connected"}`
-        : `Host: Jacob .234\nIroh peer heartbeat is not present in current hub telemetry.`
-    },
-    {
-      id: "mob", label: "Android & iOS", ip: "MOBILE APP (CI SHIPPING)",
-      sub: mobPeers.length ? `${mobPeers.length} LIVE (Metal/GLES3.1)` : "Ready (mobile/ APK + iOS)", x: W * 0.22, y: H * 0.77, r: 21,
-      color: "#fb7185", online: mobPeers.length > 0, load: mobPeers.length ? 75 : 0,
-      detail: mobPeers.length ? `Connected mobile peers: ${mobPeers.join(", ")}` : `Android (GLES 3.1) + iOS (Metal) + BYOK LLM\nBuilt via GitHub Actions CI`
-    },
-  ];
-
-  // Show every live Iroh peer from hub telemetry, including peers that are not
-  // registered as public BYO-LLM nodes. The route is hub-mediated, not a direct
-  // MacBook-to-worker TCP connection.
-  const knownPeerNames = new Set([
-    "macbook-m2-max", "jacob-asrock-z690mitx", l.host || "onnig-z690mitxax",
-    ...peerKeys.filter(k => k.startsWith("win-") || k.startsWith("mobile-")),
-    ...pubNodes.map(pn => pn.handle).filter(Boolean),
-  ]);
-  const extraPeers = Object.entries(peers).filter(([name]) => !knownPeerNames.has(name));
-  extraPeers.forEach(([name, peer], i) => {
-    const cores = Math.max(1, peer.cpu_cores ?? 1);
-    const load = peer.load_1m ?? ((peer.cpu_pct ?? 0) * cores / 100);
-    const slug = name.replace(/[^a-zA-Z0-9_-]/g, "-");
-    nodes.push({
-      id: `peer-${slug}`, label: peer.peer || name,
-      ip: `${String(peer.tier || "private").toUpperCase()} · IROH`,
-      sub: `${peer.status || "connected"} · load ${load.toFixed(1)}/${cores}`,
-      x: W * 0.84, y: H * (0.58 + Math.min(i, 2) * 0.10), r: 19,
-      color: peer.tier === "public" ? gold : "#34d399", online: true,
-      load: Math.min(100, load / cores * 100),
-      detail: `Host: ${peer.peer || name}\nTransport: Iroh QUIC via Linux hub\n1-minute system load: ${load.toFixed(1)} / ${cores} logical cores\nRAM: ${peer.ram_used_gib ?? "?"} / ${peer.ram_gib ?? "?"} GiB${peer.ram_available_gib != null ? ` (${peer.ram_available_gib} GiB available)` : ""}\nGPU: ${peer.gpu_pct != null ? `${peer.gpu_pct}% measured · ` : ""}${peer.gpu || "telemetry unavailable"}\nStatus: ${peer.status || "connected"}`
-    });
-  });
-
-  if (pubNodes.length === 0) {
-    nodes.push({
-      id: "pubgate",
-      label: "Public BYO-LLM Relay Gate",
-      ip: "PROTOCOL v3 · BYO-LLM",
-      sub: `(${queueDepth} curated roots ready)`,
-      x: W * 0.40, y: H * 0.60, r: 22,
-      color: gold, online: true, faint: true, dashed: true,
-      load: queueDepth > 0 ? 36 : 8,
-      centerText: String(queueDepth),
-      detail: `Public BYO-LLM Relay Gate (${queueDepth} curated roots ready)\nContributor keys stay on their own machines\nQueue: ${queueDepth} · Registered: ${proto.public_nodes_registered ?? 0}\nFee: 0% Genesis → 5% steady · Ledger blocks: ${proto.ledger_length ?? 0}`
-    });
-  } else {
-    const shown = pubNodes.slice(0, 6);
-    shown.forEach((pn, i) => {
-      const n = shown.length;
-      const y = n === 1 ? H * 0.60 : H * (0.32 + (i / Math.max(1, n - 1)) * 0.38);
-      const handle = pn.handle || pn.node_id || `pub-${i + 1}`;
-      nodes.push({
-        id: `pub-${pn.node_id || i}`,
-        label: handle,
-        ip: `PUBLIC · ${(pn.llm_provider || "byo-llm").toUpperCase()}`,
-        sub: `${pn.leases_count ?? 0} leases · ${pn.submissions_count ?? 0} submits`,
-        x: W * 0.18, y, r: 20,
-        color: gold, online: true, dashed: true, load: 70,
-        detail: `Public BYO-LLM node: ${handle}\nProvider: ${pn.llm_provider || "byo-llm"}\nLeases: ${pn.leases_count ?? 0} · Submissions: ${pn.submissions_count ?? 0}\nPayout: ${pn.payout_address || "(unbound)"}\nKeys never leave the contributor machine`
-      });
-    });
-  }
-  return nodes;
-}
-
-function buildEdges() {
-  const rtt = telemetry?.iroh_rtt_ms > 0 ? `${telemetry.iroh_rtt_ms}ms` : "QUIC";
-  const proto = publicProtocol();
-  const pubNodes = Array.isArray(proto.public_nodes) ? proto.public_nodes : [];
-  const jacobOnline = Boolean(telemetry?.peers?.["jacob-asrock-z690mitx"]);
-  const knownPeerNames = new Set([
-    "macbook-m2-max", "jacob-asrock-z690mitx", telemetry?.linux214?.host || "onnig-z690mitxax",
-    ...Object.keys(telemetry?.peers || {}).filter(k => k.startsWith("win-") || k.startsWith("mobile-")),
-    ...(publicProtocol().public_nodes || []).map(pn => pn.handle).filter(Boolean),
-  ]);
-  const extraPeerNames = Object.keys(telemetry?.peers || {}).filter(name => !knownPeerNames.has(name));
-  const edges = [
-    { a: "mac", b: "hub",    color: "#38bdf8", label: `IROH QUIC :7420 & SSH :2222 (${rtt})`, curve: -24, thick: 3.0 },
-    { a: "mac", b: "llm",    color: "#e879f9", label: "GEMINI API", curve: -18, thick: 2.2 },
-    { a: "mac", b: "lts",    color: "#34d399", label: "SSH-SIGNED SUBMIT", curve: -26, thick: 2.2 },
-    { a: "lts", b: "gh",     color: "#94a3b8", label: "15m / 1h SYNC", curve: -14, thick: 1.5 },
-    { a: "hub", b: "nvme",   color: "#fbbf24", label: "MMAP / SHM", curve: 0,   thick: 2.2 },
-    { a: "win", b: "hub",    color: "#fbbf24", label: "IROH QUIC (WIN)", curve: 18, thick: 1.8 },
-    { a: "box234", b: "hub", color: jacobOnline ? "#34d399" : "#64748b", label: jacobOnline ? "IROH QUIC · JACOB" : "JACOB OFFLINE", curve: 10, thick: jacobOnline ? 1.8 : 1.0 },
-    { a: "mob", b: "hub",    color: "#fb7185", label: "IROH / HTTP (MOBILE)", curve: 22, thick: 1.8 },
-  ];
-  for (const name of extraPeerNames) {
-    const slug = name.replace(/[^a-zA-Z0-9_-]/g, "-");
-    edges.push({ a: `peer-${slug}`, b: "hub", color: "#34d399", label: "IROH QUIC · HUB ROUTE", curve: 8, thick: 1.5 });
-  }
-  if (pubNodes.length === 0) {
-    edges.push({
-      a: "pubgate", b: "hub", color: "#f59e0b",
-      label: "PUBLIC BYO-LLM RELAY", curve: 34, thick: 1.8, dashed: true, public: true,
-    });
-  } else {
-    pubNodes.slice(0, 6).forEach((pn, i) => {
-      edges.push({
-        a: `pub-${pn.node_id || i}`, b: "hub", color: "#f59e0b",
-        label: i === 0 ? "PUBLIC BYO-LLM LEASE" : "BYO-LLM",
-        curve: 18 + i * 6, thick: 1.8, dashed: true, public: true,
-      });
-    });
-  }
-  return edges;
-}
-
-function drawPill(ctx, x, y, text, color, active) {
-  ctx.font = "bold 9px ui-monospace, monospace";
-  const tw = ctx.measureText(text).width + 10;
-  const th = 15;
-  ctx.fillStyle = "rgba(5, 8, 15, 0.90)";
-  ctx.beginPath();
-  ctx.roundRect(x - tw * 0.5, y - th * 0.5, tw, th, 4);
-  ctx.fill();
-  ctx.strokeStyle = active ? color : "rgba(100,116,139,0.35)";
-  ctx.lineWidth = 1;
-  ctx.stroke();
-  ctx.fillStyle = active ? color : "#64748b";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(text, x, y + 0.5);
-}
-
-let frames = 0, fpsLast = performance.now(), sparkTick = 0;
-
-function render(now) {
-  requestAnimationFrame(render);
-  frames++;
-  if (now - fpsLast >= 500) {
-    const fps = Math.round((frames * 1000) / (now - fpsLast));
-    const el = document.getElementById("kpiFps");
-    el.textContent = `${fps} FPS`;
-    el.style.color = fps >= 45 ? "#34d399" : (fps >= 25 ? "#fbbf24" : "#fb7185");
-    frames = 0; fpsLast = now;
-  }
-
-  // 1. Blit pre-rendered static background grid in 1 fast GPU copy!
-  nctx.drawImage(bgCanvas, 0, 0, W, H);
-
-  cachedNodes = buildNodes();
-  const map = Object.fromEntries(cachedNodes.map(n => [n.id, n]));
-  const edges = buildEdges();
-
-  // Spawn animated packets on ACTIVE edges only
-  if (packets.length < 55 && Math.random() < 0.55) {
-    const liveEdges = edges.filter(e => (e.public && map[e.b]?.online) || (map[e.a]?.online && map[e.b]?.online));
-    if (liveEdges.length) {
-      const e = liveEdges[Math.floor(Math.random() * liveEdges.length)];
-      const rev = Math.random() < 0.45;
-      packets.push({
-        a: rev ? e.b : e.a,
-        b: rev ? e.a : e.b,
-        curve: rev ? -e.curve : e.curve,
-        color: e.color,
-        t: 0,
-        speed: 0.009 + Math.random() * 0.011,
-      });
-    }
-  }
-
-  // 2. Draw edges + midpoint connection labels (WHO IS CONNECTED TO WHO!)
-  for (const e of edges) {
-    const na = map[e.a], nb = map[e.b];
-    if (!na || !nb) continue;
-    const active = na.online && nb.online;
-    const mx = (na.x + nb.x) * 0.5;
-    const my = (na.y + nb.y) * 0.5 + e.curve;
-
-    nctx.beginPath();
-    nctx.moveTo(na.x, na.y);
-    nctx.quadraticCurveTo(mx, my, nb.x, nb.y);
-    nctx.strokeStyle = active || e.public ? e.color : "rgba(100,116,139,0.28)";
-    nctx.lineWidth = active || e.public ? e.thick : 1.2;
-    nctx.globalAlpha = e.public ? (map[e.a]?.faint ? 0.42 : 0.70) : (active ? 0.55 : 0.45);
-    if (!active || e.dashed) nctx.setLineDash([6, 5]);
-    nctx.stroke();
-    nctx.setLineDash([]);
-    nctx.globalAlpha = 1;
-
-    // Curve midpoint (t = 0.5)
-    const lx = 0.25 * na.x + 0.5 * mx + 0.25 * nb.x;
-    const ly = 0.25 * na.y + 0.5 * my + 0.25 * nb.y;
-    drawPill(nctx, lx, ly, e.label, e.color, active);
-  }
-
-  // 3. Draw fast layered glowing packets (ZERO shadowBlur!)
-  for (let i = packets.length - 1; i >= 0; i--) {
-    const p = packets[i];
-    p.t += p.speed;
-    if (p.t >= 1) { packets.splice(i, 1); continue; }
-    const na = map[p.a], nb = map[p.b];
-    if (!na || !nb) continue;
-    const mx = (na.x + nb.x) * 0.5;
-    const my = (na.y + nb.y) * 0.5 + p.curve;
-    const u = 1 - p.t;
-    const px = u*u*na.x + 2*u*p.t*mx + p.t*p.t*nb.x;
-    const py = u*u*na.y + 2*u*p.t*my + p.t*p.t*nb.y;
-
-    nctx.fillStyle = p.color;
-    nctx.globalAlpha = 0.25;
-    nctx.beginPath(); nctx.arc(px, py, 7, 0, Math.PI * 2); nctx.fill();
-    nctx.globalAlpha = 1;
-    nctx.beginPath(); nctx.arc(px, py, 3.2, 0, Math.PI * 2); nctx.fill();
-  }
-
-  // 4. Draw nodes + live utilization rings + hover detection
-  const pulse = Math.sin(now * 0.005) * 0.5 + 0.5;
-  let hovered = null;
-  for (const n of cachedNodes) {
-    const dx = mousePos.x - n.x, dy = mousePos.y - n.y;
-    if (dx*dx + dy*dy <= (n.r + 12)*(n.r + 12)) hovered = n;
-
-    if (n.faint) nctx.globalAlpha = 0.55;
-
-    if (n.online) {
-      // Soft halo (no shadowBlur!)
-      nctx.fillStyle = n.color;
-      nctx.globalAlpha = (n.faint ? 0.05 : 0.09) + pulse * 0.06;
-      nctx.beginPath(); nctx.arc(n.x, n.y, n.r + 12 + pulse * 3, 0, Math.PI * 2); nctx.fill();
-      nctx.globalAlpha = n.faint ? 0.55 : 1;
-
-      // Live load arc
-      const frac = Math.min(1, Math.max(0.08, (n.load || 50) / 100));
-      nctx.beginPath();
-      nctx.arc(n.x, n.y, n.r + 5, -Math.PI / 2, -Math.PI / 2 + frac * Math.PI * 2);
-      nctx.strokeStyle = n.color;
-      nctx.lineWidth = 3;
-      nctx.stroke();
-    }
-
-    // Core badge
-    nctx.beginPath();
-    nctx.arc(n.x, n.y, n.r, 0, Math.PI * 2);
-    nctx.fillStyle = n.online ? "#0b1324" : "#0a0f1c";
-    nctx.fill();
-    nctx.strokeStyle = n.online ? n.color : "#475569";
-    nctx.lineWidth = hovered === n ? 3.5 : 2;
-    if (n.dashed) nctx.setLineDash([5, 4]);
-    nctx.stroke();
-    nctx.setLineDash([]);
-
-    // Status LED
-    nctx.beginPath();
-    nctx.arc(n.x + n.r * 0.72, n.y - n.r * 0.72, 4.5, 0, Math.PI * 2);
-    nctx.fillStyle = n.faint ? "#f59e0b" : (n.online ? (n.color === "#f59e0b" ? "#f59e0b" : "#34d399") : "#475569");
-    nctx.fill();
-
-    // Center percentage
-    nctx.textAlign = "center";
-    nctx.textBaseline = "middle";
-    nctx.fillStyle = n.online ? n.color : "#64748b";
-    nctx.font = "bold 11px ui-monospace, monospace";
-    nctx.fillText(n.centerText || (n.online ? `${Math.round(n.load)}%` : "IDLE"), n.x, n.y);
-
-    // Node title & IP/role below
-    nctx.fillStyle = n.online ? "#f8fafc" : "#64748b";
-    nctx.font = "bold 11px ui-monospace, monospace";
-    nctx.fillText(n.label, n.x, n.y + n.r + 14);
-    nctx.fillStyle = n.online ? "#94a3b8" : "#475569";
-    nctx.font = "9.5px ui-monospace, monospace";
-    nctx.fillText(n.sub, n.x, n.y + n.r + 26);
-    nctx.globalAlpha = 1;
-  }
-
-  if (hovered) {
-    tooltip.style.display = "block";
-    tooltip.style.left = Math.min(W - 270, Math.max(10, hovered.x + 24)) + "px";
-    tooltip.style.top = Math.min(H - 110, Math.max(46, hovered.y - 24)) + "px";
-    tooltip.innerHTML = `<b style="color:${hovered.color}">${hovered.label}</b> <span style="color:#94a3b8">(${hovered.ip})</span><br>${hovered.detail.replace(/\n/g, "<br>")}`;
-  } else {
-    tooltip.style.display = "none";
-  }
-
-  // 5. Render sparkline every 3rd frame (20Hz update, ultra-low CPU)
-  if ((sparkTick++ % 3) === 0) {
-    sctx.fillStyle = "#0c121e";
-    sctx.fillRect(0, 0, SW, SH);
-    const drawWave = (arr, color) => {
-      sctx.beginPath();
-      for (let i = 0; i < arr.length; i++) {
-        if(arr[i] == null) continue;
-        const x = (i / (arr.length - 1)) * SW;
-        const y = SH - (Math.min(100, Math.max(0, arr[i])) / 100) * (SH - 12) - 6;
-        if (i === 0 || arr[i-1] == null) sctx.moveTo(x, y); else sctx.lineTo(x, y);
-      }
-      sctx.strokeStyle = color;
-      sctx.lineWidth = 2;
-      sctx.stroke();
-    };
-    drawWave(histCpu, "#38bdf8");
-    drawWave(histGpu, "#fbbf24");
-    drawWave(histRam, "#34d399");
-  }
-}
-requestAnimationFrame(render);
-
-// ==================== LIVE TELEMETRY POLLING ====================
-function fmtB(n) {
-  if (!n) return "0";
-  if (n >= 1e9) return (n / 1e9).toFixed(2) + "B";
-  if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
-  return n.toLocaleString();
-}
-
-const el = id => document.getElementById(id);
-const num = n => n == null ? "—" : n.toLocaleString();
-const age = ts => {
-  const minutes = Math.max(0, Math.floor((Date.now()/1000-ts)/60));
-  return minutes < 1 ? "just now" : minutes < 60 ? minutes+"m ago" : minutes < 1440 ? Math.floor(minutes/60)+"h ago" : Math.floor(minutes/1440)+"d ago";
-};
-let period = "all";
-document.querySelectorAll("[data-period]").forEach(button => button.onclick = () => {
-  period = button.dataset.period;
-  document.querySelectorAll("[data-period]").forEach(b => b.setAttribute("aria-pressed", b === button));
-  overview(telemetry || {});
-});
-function overview(d) {
-  const {board,site} = d.feeds || {};
-  const stamp = (feed, ts=feed?.fetched) => !ts ? (feed?.stale ? "Unavailable" : "Loading…") :
-    (feed.stale || Date.now()/1000-ts>600 ? "Stale · " : "") + age(ts);
-  el("boardAge").textContent = stamp(board);
-  el("siteAge").textContent = stamp(site,site?.value?.counted/1000 || site?.fetched);
-  const row = board?.value?.[period];
-  el("rank").textContent = row ? "#"+row.rank : "—";
-  el("points").textContent = num(row?.points);
-  el("results").textContent = row ? num(row.results)+(period==="all"?" Lean proofs":" accepted results") : "";
-  el("gap").textContent = row?.ahead ? num(row.ahead.points-row.points)+" pts behind "+row.ahead.handle :
-    row ? "Leading the board" : board?.value ? "Outside published standings" : "Standings pending";
-  el("chase").style.width = (row ? Math.min(100,100*row.points/Math.max(1,row.ahead?.points ?? row.points)) : 0)+"%";
-  const s = site?.value;
-  for (const key of ["solved","claims","open"]) el(key).textContent = num(s?.[key]);
-  el("agents").textContent = s ? num(s.agents)+" live agents across "+num(s.problems)+" problems" : "Site activity unavailable";
-  const a = d.activity;
-  if (!a) {
-    for(const key of ["volume","delta","repeats","hours"]) el(key).textContent="";
-    el("lastReceipt").textContent="Receipt log unavailable";
-    return;
-  }
-  const count = a.bins.reduce((x,y)=>x+y,0), diff = count-a.previous;
-  el("volume").textContent = num(count);
-  el("delta").textContent = (diff>0?"+":"")+num(diff)+" vs prior 24h";
-  el("repeats").textContent = num(a.repeats)+" repeats excluded";
-  el("lastReceipt").textContent = d.recent_receipts.length ? "Latest "+age(d.recent_receipts[0].ts) : "No receipts yet";
-  const bars = el("hours");
-  if (bars.dataset.values !== a.bins.join()) {
-    bars.dataset.values = a.bins.join();
-    bars.replaceChildren(...a.bins.map((n,i)=>{
-      const bar = document.createElement("i");
-      bar.style.height = n ? Math.max(10,100*n/Math.max(...a.bins))+"%" : "2px";
-      bar.style.opacity = n ? 1 : .32;
-      bar.title = (24-i)+"–"+(23-i)+" hours ago · "+num(n)+" new receipts";
-      return bar;
-    }));
-  }
-}
-function updateDom(d) {
-  telemetry = d;
-  overview(d);
-  el("subStatus").textContent = "Iroh swarm · signer M2 Max · updated "+age(d.ts);
-  document.getElementById("kpiPts").textContent = (d.v2_summary?.liquid_pts || 0).toLocaleString();
-  document.getElementById("kpiRoots").textContent = (d.v2_summary?.roots || 0).toLocaleString();
-  document.getElementById("kpiReceipts").textContent = num(d.total_receipts);
-  const proto = d.public_protocol || {};
-  document.getElementById("kpiPublic").textContent = String(proto.public_nodes_online ?? 0);
-  document.getElementById("cascadeBadge").textContent = "Local log";
-  document.getElementById("irohBadge").textContent = d.iroh_ok ? `IROH v${d.iroh_version} LIVE` : "RECONNECTING";
-
-  const peerKeys = Object.keys(d.peers || {});
-  const pubOnline = proto.public_nodes_online ?? 0;
-  const totalNodes = (d.iroh_ok ? 1 : 0) + peerKeys.length + pubOnline;
-  document.getElementById("stageNetTitle").textContent = `LIVE IROH P2P MESH — ${totalNodes} CONNECTED NODES · ${pubOnline} PUBLIC BYO-LLM`;
-  document.getElementById("stageRtt").textContent = d.iroh_rtt_ms > 0 ? `IROH QUIC RTT: ${d.iroh_rtt_ms} ms` : "IROH QUIC";
-  document.getElementById("peerCountBadge").textContent = `${totalNodes} Live Nodes`;
-
-  const l = d.linux214 || {};
-  document.getElementById("load214").textContent = `Load ${(l.loadavg?.[0] ?? 0).toFixed(1)}/16T`;
-  document.getElementById("cpu214Pct").textContent = `${(l.loadavg?.[0] ?? 0).toFixed(1)} / ${l.cpu_cores ?? 16}`;
-  document.getElementById("cpu214Bar").style.width = `${l.load_per_core_pct ?? 0}%`;
-  document.getElementById("gpu214Pct").textContent = l.gpu_pct != null ? `${l.gpu_pct}%` : (l.gpu_active ? "ACTIVE" : "--");
-  document.getElementById("gpu214Bar").style.width = `${l.gpu_pct ?? 0}%`;
-  document.getElementById("ram214Text").textContent = `${l.ram_used_gib ?? 0} / ${l.ram_total_gib ?? 62.5}G (${l.ram_available_gib ?? "?"}G free)`;
-  document.getElementById("ram214Bar").style.width = `${l.ram_used_pct ?? 0}%`;
-  const m214Pct = Math.min(100, Math.round(((l.mitm_f || 0) / 40000) * 100));
-  document.getElementById("mitm214Text").textContent = `f=${(l.mitm_f || 0).toLocaleString()}/40k`;
-  document.getElementById("mitm214Bar").style.width = `${m214Pct}%`;
-
-  const m = d.macbook || {};
-  document.getElementById("loadMac").textContent = `Load ${(m.loadavg?.[0] ?? 0).toFixed(1)}/12C`;
-  document.getElementById("cpuMacPct").textContent = `${(m.loadavg?.[0] ?? 0).toFixed(1)} / ${m.cpu_cores ?? 12}`;
-  document.getElementById("cpuMacBar").style.width = `${m.load_per_core_pct ?? 0}%`;
-  document.getElementById("gpuMacPct").textContent = m.gpu_pct != null ? `${m.gpu_pct}%` : (m.gpu_active ? "ACTIVE" : "--");
-  document.getElementById("gpuMacBar").style.width = `${m.gpu_pct ?? 0}%`;
-  const nvPct = m.nvme_max ? Math.min(100, Math.round((m.nvme_cur / m.nvme_max) * 100)) : 0;
-  document.getElementById("nvmeMacText").textContent = `${fmtB(m.nvme_cur)}/274.8B`;
-  document.getElementById("nvmeMacBar").style.width = `${nvPct}%`;
-  const mmPct = Math.min(100, Math.round(((m.mitm_f || 0) / 40000) * 100));
-  document.getElementById("mitmMacText").textContent = `f=${(m.mitm_f || 0).toLocaleString()}/40k`;
-  document.getElementById("mitmMacBar").style.width = `${mmPct}%`;
-
-  const avgCpu = ((l.load_per_core_pct || 0) + (m.load_per_core_pct || 0)) * 0.5;
-  const gpu = [l.gpu_pct,m.gpu_pct].filter(Number.isFinite);
-  const avgGpu = gpu.length ? gpu.reduce((a,b)=>a+b)/gpu.length : null;
-  const avgRam = ((l.ram_used_pct || 0) + (m.ram_used_pct || 0)) * 0.5;
-  histCpu.push(avgCpu); histCpu.shift();
-  histGpu.push(avgGpu); histGpu.shift();
-  histRam.push(avgRam); histRam.shift();
-
-  const maxNc = Math.max(500, ...(d.pareto || []).map(a => a.pts_per_1m_nc));
-  document.getElementById("paretoList").innerHTML = (d.pareto || []).map(a => `
-    <div class="meter-row">
-      <div class="meter-head"><span>${a.arm} (${a.roots}r/${a.pts}p)</span><span style="color:${a.color}">${a.pts_per_1m_nc.toFixed(1)}/1M</span></div>
-      <div class="meter-track"><div class="meter-fill" style="width:${Math.round((a.pts_per_1m_nc/maxNc)*100)}%;background:${a.color}"></div></div>
-    </div>
-  `).join("");
-
-  const ws = d.workers || [];
-  const activeCount = ws.filter(w => w.status === "working").length;
-  document.getElementById("activeCnt").textContent = `${activeCount}/${ws.length} working`;
-  document.getElementById("workersList").innerHTML = ws.map(w => `
-    <div class="worker-item ${w.status}">
-      <div>
-        <div class="prob-tag">${w.problem}</div>
-        <div class="arm-tag">${w.model.replace("Gemini ", "")} · ${w.id}</div>
-      </div>
-      <span style="color:${w.status === "working" ? "var(--emerald)" : "#64748b"};font-weight:700;font-size:10px">${w.status.toUpperCase()}</span>
-    </div>
-  `).join("");
-
-  document.getElementById("zeroTokenStats").innerHTML = `
-    <div><b>Metal GPU:</b> a000215 &le; ${fmtB(m.metal_a000215)} · a085053 &le; ${fmtB(m.metal_a085053)}</div>
-    <div><b>UHD 770 GPU:</b> a000215 &le; ${fmtB(l.gpu_a000215)} · a085053 &le; ${fmtB(l.gpu_a085053)}</div>
-    <div><b>NVMe 16G:</b> .214 DONE (274.8B) · Mac ${fmtB(m.nvme_cur)}</div>
-    <div><b>Iroh Leases:</b> ${d.leases_issued || 0} · <b>Hits:</b> ${d.hits_count || 0}</div>
-  `;
-
-  el("receiptList").replaceChildren(...(d.recent_receipts || []).map(r => {
-    const link = document.createElement("a");
-    link.className = "receipt-row";
-    link.href = "https://lefttosolve.com/p/"+encodeURIComponent(r.id);
-    link.target = "_blank";
-    link.rel = "noopener";
-    link.title = r.id+" · "+new Date(r.ts*1000).toLocaleString();
-    link.innerHTML = '<span class="pid"></span><time></time><span class="seq"></span>';
-    link.children[0].textContent = r.id;
-    link.children[1].textContent = age(r.ts);
-    link.children[2].textContent = "#"+r.seq;
-    return link;
-  }));
-
-  const standby = [
-    !peerKeys.some(k => k.startsWith("win-")) && "Windows .233",
-    !d.peers?.["jacob-asrock-z690mitx"] && "Jacob .234",
-    !peerKeys.some(k => k.startsWith("mobile-")) && "Mobile",
-  ].filter(Boolean);
-  const peerRows = peerKeys.map(k => `<div><b style="color:#34d399">●</b> <b>${k}</b> &harr; <b>onnig (.214)</b> via Iroh QUIC (${d.iroh_rtt_ms ?? "--"}ms)</div>`).join("");
-  const pubList = Array.isArray(proto.public_nodes) ? proto.public_nodes : [];
-  const pubRows = pubList.length
-    ? pubList.slice(0, 4).map(pn => `<div><b style="color:#f59e0b">●</b> <b>${pn.handle || pn.node_id}</b> &harr; <b>onnig (.214)</b> via Public BYO-LLM relay</div>`).join("")
-    : `<div><b style="color:#f59e0b">◌</b> <b>Public BYO-LLM Relay Gate</b> (${proto.public_queue_depth ?? 0} curated roots ready)</div>`;
-  document.getElementById("connList").innerHTML = `
-    ${peerRows || "<div>Connecting to Iroh Hub...</div>"}
-    <div><b style="color:#e879f9">●</b> <b>MacBook</b> &harr; <b>Gemini LLMs</b> &amp; <b>lefttosolve.com</b> (sole signer)</div>
-    ${pubRows}
-    ${standby.length ? `<div><b style="color:#64748b">○</b> <b>${standby.join(" / ")}</b> (standby)</div>` : ""}
-  `;
-
-  const econ = proto.protocol_economics || {};
-  const feeNow = ((econ.current_fee_bps ?? 0) / 100);
-  const feeSteady = ((econ.planned_steady_fee_bps ?? 500) / 100);
-  const feeNowTxt = Number.isInteger(feeNow) ? String(feeNow) : feeNow.toFixed(2);
-  const feeSteadyTxt = Number.isInteger(feeSteady) ? String(feeSteady) : feeSteady.toFixed(2);
-  document.getElementById("pubOnlineBadge").textContent = `${proto.public_nodes_online ?? 0} online / ${proto.public_nodes_registered ?? 0} registered`;
-  document.getElementById("pubQueue").textContent = `${proto.public_queue_depth ?? 0} curated roots`;
-  document.getElementById("pubFee").textContent = `${feeNowTxt}% Genesis → ${feeSteadyTxt}% steady`;
-  document.getElementById("pubLedger").textContent = `${proto.ledger_length ?? 0} blocks`;
-  document.getElementById("pubHead").textContent = String(proto.ledger_head_sha256 || "").slice(0, 12) || "------------";
-  document.getElementById("pubPending").textContent = String(proto.public_pending_verifications ?? 0);
-  const lb = Array.isArray(proto.leaderboard) ? proto.leaderboard : [];
-  document.getElementById("pubLeaderboard").innerHTML = lb.length
-    ? lb.slice(0, 5).map(row => `
-        <div class="pub-lb-row">
-          <span class="handle">${row.handle || "anonymous"}</span>
-          <span class="credit">${Number(row.net_contributor_credit || 0).toFixed(1)} pts · ${row.verified_proofs || 0}✓</span>
-        </div>`).join("")
-    : `<div class="pub-empty">No verified public settlements yet · genesis fee 0%</div>`;
-}
-
-async function poll() {
-  try {
-    const r = await fetch("/api/telemetry");
-    if (!r.ok) throw Error();
-    updateDom(await r.json());
-  } catch { el("subStatus").textContent = "Telemetry interrupted · reconnecting"; }
-}
-poll();
-setInterval(poll, 1500);
-</script>
 </body>
 </html>

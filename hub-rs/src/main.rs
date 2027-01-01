@@ -1,0 +1,864 @@
+use rand::RngCore;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, HashSet},
+    env,
+    fs::{self, OpenOptions},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use subtle::ConstantTimeEq;
+use tiny_http::{Header, Request, Response, Server, StatusCode};
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+fn s(v: &Value, k: &str) -> String {
+    v[k].as_str().unwrap_or("").to_owned()
+}
+fn n(v: &Value, k: &str, d: i64) -> i64 {
+    v[k].as_i64()
+        .or_else(|| v[k].as_str().and_then(|x| x.parse().ok()))
+        .unwrap_or(d)
+}
+fn f(v: &Value, k: &str, d: f64) -> f64 {
+    v[k].as_f64().unwrap_or(d)
+}
+fn cut(v: &str, len: usize) -> String {
+    v.chars().take(len).collect()
+}
+fn sha(v: &str) -> String {
+    format!("{:x}", Sha256::digest(v.as_bytes()))
+}
+fn token(len: usize) -> String {
+    let mut b = vec![0; len];
+    rand::rngs::OsRng.fill_bytes(&mut b);
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+fn eq(a: &str, b: &str) -> bool {
+    bool::from(a.as_bytes().ct_eq(b.as_bytes()))
+}
+// Match Python json.dumps(sort_keys=True, separators=(",", ":"), ensure_ascii=True).
+fn python_json(v: &Value) -> String {
+    match v {
+        Value::Object(m) => format!(
+            "{{{}}}",
+            m.iter()
+                .map(|(k, v)| format!("{}:{}", serde_json::to_string(k).unwrap(), python_json(v)))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        Value::Array(a) => format!(
+            "[{}]",
+            a.iter().map(python_json).collect::<Vec<_>>().join(",")
+        ),
+        Value::Number(n) if n.is_f64() => {
+            let f = n.as_f64().unwrap();
+            if f != 0. && (f.abs() < 0.0001 || f.abs() >= 1e16) {
+                let raw = format!("{f:e}");
+                let (mantissa, exponent) = raw.split_once('e').unwrap();
+                let exp: i32 = exponent.parse().unwrap();
+                format!(
+                    "{}e{}{:#02}",
+                    mantissa,
+                    if exp < 0 { "-" } else { "+" },
+                    exp.abs()
+                )
+            } else {
+                n.to_string()
+            }
+        }
+        _ => v.to_string(),
+    }
+}
+fn canonical(v: &Value) -> String {
+    let raw = python_json(v);
+    let mut out = String::new();
+    for c in raw.chars() {
+        if c as u32 >= 127 {
+            let mut b = [0; 2];
+            for u in c.encode_utf16(&mut b) {
+                out.push_str(&format!("\\u{u:04x}"));
+            }
+        } else {
+            out.push(c)
+        }
+    }
+    out
+}
+fn atomic(p: &Path, v: &str) {
+    if let Some(d) = p.parent() {
+        let _ = fs::create_dir_all(d);
+    }
+    let tmp = p.with_extension(format!("tmp.{}", std::process::id()));
+    if fs::write(&tmp, v).is_ok() {
+        let _ = fs::rename(tmp, p);
+    }
+}
+fn append(p: &Path, v: &Value) {
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(p) {
+        let _ = writeln!(file, "{}", canonical(v));
+    }
+}
+fn lines(p: &Path) -> Vec<Value> {
+    fs::read_to_string(p)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+fn round(v: f64) -> f64 {
+    (v * 10000.).round_ties_even() / 10000.
+}
+fn home() -> PathBuf {
+    PathBuf::from(env::var("HOME").unwrap_or_else(|_| ".".into()))
+}
+fn hostname() -> String {
+    let mut b = [0u8; 256];
+    unsafe {
+        libc::gethostname(b.as_mut_ptr().cast(), b.len());
+    }
+    String::from_utf8_lossy(&b)
+        .trim_end_matches('\0')
+        .to_owned()
+}
+fn telemetry() -> Value {
+    let mut loads = [0f64; 3];
+    let count = unsafe { libc::getloadavg(loads.as_mut_ptr(), 3) };
+    let mut v = json!({"host":hostname(),"ts":now(),"loadavg":if count>0{loads[..count as usize].to_vec()}else{vec![]},"engines":{}});
+    if let Ok(t) = fs::read_to_string("/proc/meminfo") {
+        let mut mem = json!({});
+        for l in t.lines() {
+            let p: Vec<_> = l.split_whitespace().collect();
+            if p.len() > 1 && ["MemTotal:", "MemAvailable:", "Buffers:", "Cached:"].contains(&p[0])
+            {
+                if let Ok(x) = p[1].parse::<f64>() {
+                    mem[p[0].trim_end_matches(':')] = json!((x / 1048576. * 100.).round() / 100.);
+                }
+            }
+        }
+        v["mem_gib"] = mem;
+    }
+    let busy: Vec<f64> = glob::glob("/sys/class/drm/card*/device/gpu_busy_percent")
+        .unwrap()
+        .flatten()
+        .filter_map(|p| fs::read_to_string(p).ok()?.trim().parse().ok())
+        .collect();
+    if !busy.is_empty() {
+        v["gpu_pct"] = json!((busy.iter().sum::<f64>() / busy.len() as f64 * 10.).round() / 10.);
+    }
+    for (key, path) in [
+        ("nvme_prime", "oma_work/nvme_engine/nvme_hits.log"),
+        ("ram_mitm", "oma_work/cpu_gpu_hunter/ram_hits.log"),
+        ("gpu_cl", "oma_work/cpu_gpu_hunter/gpu_cl_hits.log"),
+        ("lean_sweep", "oma_work/zero_token_sweep.log"),
+    ] {
+        if let Ok(t) = fs::read(home().join(path)) {
+            v["engines"][key] = json!(String::from_utf8_lossy(&t).lines().last().unwrap_or(""));
+        }
+    }
+    if let Ok(d) = fs::read_dir(home().join("oma_work/zero_token_solved")) {
+        v["zero_token_solved_count"] = json!(d
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "lean"))
+            .count());
+    }
+    v
+}
+struct Hub {
+    dir: PathBuf,
+    secret: String,
+    economics: Value,
+    cursors: Value,
+    issued: i64,
+    peers: BTreeMap<String, Value>,
+    hits: Vec<Value>,
+    nodes: BTreeMap<String, Value>,
+    pool: Vec<Value>,
+    leases: BTreeMap<String, Value>,
+    subs: Vec<Value>,
+    ledger: Vec<Value>,
+    head: String,
+}
+impl Hub {
+    fn load(fee: i64) -> Self {
+        let dir = PathBuf::from(
+            env::var("IROH_HUB_DATA_DIR")
+                .unwrap_or_else(|_| home().join("oma_work").to_string_lossy().into()),
+        );
+        fs::create_dir_all(&dir).expect("create hub data directory");
+        let secret_path = PathBuf::from(env::var("IROH_COORDINATOR_SECRET_FILE").unwrap_or_else(
+            |_| {
+                home()
+                    .join(".config/leftafewthingsout/coordinator_secret.txt")
+                    .to_string_lossy()
+                    .into()
+            },
+        ));
+        let mut secret = env::var("IROH_COORDINATOR_SECRET")
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        if secret.is_empty() {
+            secret = fs::read_to_string(&secret_path)
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            if secret.is_empty() {
+                secret = token(32);
+                if let Some(p) = secret_path.parent() {
+                    fs::create_dir_all(p).expect("secret directory");
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    let mut file = OpenOptions::new()
+                        .write(true)
+                        .create(true)
+                        .truncate(true)
+                        .mode(0o600)
+                        .open(&secret_path)
+                        .expect("secret file");
+                    writeln!(file, "{secret}").expect("write secret");
+                }
+            }
+        }
+        let saved: Value = serde_json::from_str(
+            &fs::read_to_string(dir.join("iroh_work_leases.json")).unwrap_or_default(),
+        )
+        .unwrap_or(json!({}));
+        let mut cursors = json!({"oeis-a000215":60_000_000_001i64,"oeis-a085053":60_000_000_000i64,"euler-sextic-f":30_000});
+        if let Some(m) = saved["cursors"].as_object() {
+            for (k, v) in m {
+                cursors[k] = v.clone();
+            }
+        }
+        let nodes = serde_json::from_str(
+            &fs::read_to_string(dir.join("public_nodes.json")).unwrap_or_default(),
+        )
+        .unwrap_or_default();
+        let pool = lines(&dir.join("public_problem_queue.jsonl"))
+            .into_iter()
+            .filter(|v| v["id"].is_string())
+            .collect();
+        let ledger: Vec<_> = lines(&dir.join("public_ledger.jsonl"))
+            .into_iter()
+            .filter(|v| v["entry_hash"].is_string())
+            .collect();
+        let head = ledger
+            .last()
+            .map(|v| s(v, "entry_hash"))
+            .unwrap_or("0".repeat(64));
+        let mut subs: Vec<Value> = vec![];
+        for v in lines(&dir.join("public_submissions.jsonl")) {
+            if v["submission_id"].is_string() {
+                if let Some(i) = subs
+                    .iter()
+                    .position(|x| x["submission_id"] == v["submission_id"])
+                {
+                    subs[i] = v;
+                } else {
+                    subs.push(v);
+                }
+            }
+        }
+        Self {
+            dir,
+            secret,
+            economics: json!({"epoch":"genesis-v1","current_fee_bps":fee.clamp(0,2500),"planned_steady_fee_bps":500,"fee_denomination":"liquid_points_credit","settlement_model":"sha256-hash-chained-proof-of-useful-math","coordinator_handle":"@faddat"}),
+            cursors,
+            issued: n(&saved, "leases_issued", 0),
+            nodes,
+            pool,
+            ledger,
+            head,
+            subs,
+            peers: BTreeMap::new(),
+            hits: vec![],
+            leases: BTreeMap::new(),
+        }
+    }
+    fn save_nodes(&self) {
+        atomic(
+            &self.dir.join("public_nodes.json"),
+            &serde_json::to_string(&self.nodes).unwrap(),
+        );
+    }
+    fn event(&mut self, event: &str, payload: Value) -> Value {
+        let mut v = json!({"index":self.ledger.len(),"ts":now(),"event":event,"prev_hash":self.head,"payload":payload});
+        self.head = sha(&canonical(&v));
+        v["entry_hash"] = json!(self.head);
+        append(&self.dir.join("public_ledger.jsonl"), &v);
+        self.ledger.push(v.clone());
+        v
+    }
+    fn integrity(&self) -> Value {
+        let mut prev = "0".repeat(64);
+        for (i, e) in self.ledger.iter().enumerate() {
+            let body = json!({"index":e["index"],"ts":e["ts"],"event":e["event"],"prev_hash":e["prev_hash"],"payload":e["payload"]});
+            let expected = sha(&canonical(&body));
+            if e["index"] != json!(i) || e["prev_hash"] != prev || e["entry_hash"] != expected {
+                return json!({"valid":false,"broken_at":i,"length":self.ledger.len()});
+            }
+            prev = expected;
+        }
+        json!({"valid":true,"length":self.ledger.len(),"head_hash":prev})
+    }
+    fn leaderboard(&self) -> Vec<Value> {
+        let mut rows: BTreeMap<String, Value> = BTreeMap::new();
+        for e in &self.ledger {
+            let p = &e["payload"];
+            if e["event"] != "proof_settled" || p["status"] != "verified_submitted" {
+                continue;
+            }
+            let handle = s(p, "handle");
+            let r=rows.entry(handle.clone()).or_insert(json!({"handle":handle,"payout_address":p["payout_address"],"verified_proofs":0,"gross_liquid_points":0.0,"protocol_fee_points":0.0,"net_contributor_credit":0.0,"last_receipt_seq":null}));
+            r["verified_proofs"] = json!(n(r, "verified_proofs", 0) + 1);
+            for (dst, src) in [
+                ("gross_liquid_points", "gross_points"),
+                ("protocol_fee_points", "protocol_fee_points"),
+                ("net_contributor_credit", "net_contributor_credit"),
+            ] {
+                r[dst] = json!(round(f(r, dst, 0.) + f(p, src, 0.)));
+            }
+            if !p["lts_receipt_seq"].is_null() {
+                r["last_receipt_seq"] = p["lts_receipt_seq"].clone();
+            }
+            if !s(p, "payout_address").is_empty() {
+                r["payout_address"] = p["payout_address"].clone();
+            }
+        }
+        let mut out: Vec<_> = rows.into_values().collect();
+        out.sort_by(|a, b| {
+            f(b, "net_contributor_credit", 0.)
+                .total_cmp(&f(a, "net_contributor_credit", 0.))
+                .then(n(b, "verified_proofs", 0).cmp(&n(a, "verified_proofs", 0)))
+                .then(s(a, "handle").cmp(&s(b, "handle")))
+        });
+        out
+    }
+    fn auth(&mut self, d: &Value, bearer: &str) -> Option<Value> {
+        let id = s(d, "node_id").trim().to_owned();
+        let token = s(d, "node_token");
+        let t = if token.trim().is_empty() {
+            bearer.strip_prefix("Bearer ").unwrap_or("").trim()
+        } else {
+            token.trim()
+        };
+        if t.is_empty() {
+            return None;
+        }
+        let node = self.nodes.get_mut(&id)?;
+        if !eq(&s(node, "token_hash"), &sha(t)) {
+            return None;
+        }
+        node["last_seen"] = json!(now());
+        Some(node.clone())
+    }
+    fn handle(
+        &mut self,
+        method: &str,
+        uri: &str,
+        mut d: Value,
+        secret: &str,
+        bearer: &str,
+    ) -> (u16, Value) {
+        let url = url::Url::parse(&format!("http://localhost{uri}")).unwrap();
+        let path = url.path();
+        let qs: BTreeMap<_, _> = url.query_pairs().into_owned().collect();
+        let auth = !secret.trim().is_empty() && eq(secret.trim(), &self.secret);
+        let err = |code, msg: &str| (code, json!({"error":msg}));
+        if method == "GET" {
+            let live: BTreeMap<_, _> = self
+                .peers
+                .iter()
+                .filter(|(_, v)| now() - n(v, "last_seen", 0) <= 300)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let pub_live: Vec<_> = self
+                .nodes
+                .values()
+                .filter(|v| now() - n(v, "last_seen", 0) <= 900)
+                .map(|v| {
+                    let mut r = v.clone();
+                    r.as_object_mut().unwrap().remove("token_hash");
+                    r.as_object_mut().unwrap().remove("registered_at");
+                    r
+                })
+                .collect();
+            return match path {
+                "/health" => (
+                    200,
+                    json!({"ok":true,"version":"3.1","transport":"iroh-quic-dumbpipe","security_boundary":"Zero-credential worker hub; public nodes bring their own LLM/compute and NEVER touch coordinator API keys or SSH submission keys.","credit_note":"Shared coordinator submissions credit @faddat on Left to Solve while the SHA-256 hash-chained Proof-of-Useful-Math ledger tracks exact per-contributor credit.","hub":telemetry(),"peers":live,"peers_online":live.len(),"stale_peers_pruned":self.peers.len()-live.len(),"public_nodes":pub_live,"public_nodes_online":pub_live.len(),"public_nodes_registered":self.nodes.len(),"public_queue_depth":self.pool.len(),"public_pending_verifications":self.subs.iter().filter(|s|s["status"]=="queued_for_verify").count(),"protocol_economics":self.economics,"ledger_length":self.ledger.len(),"ledger_head_sha256":self.head,"cursors":self.cursors,"leases_issued":self.issued,"hits_count":self.hits.len()}),
+                ),
+                "/hits" => (200, json!({"hits":self.hits})),
+                "/public/info" => (
+                    200,
+                    json!({"ok":true,"protocol":"leftafewthingsout-public-node-v1","tier_model":{"public_node":"Bring your own LLM/CPU/GPU. Lease 26x-ROI pre-screened problems from us, prove locally with your own LLM, submit via our Lean 4.33.1 verification & sole-signer relay.","lasting_advantage":["0-token HTTP-HEAD 404-verified fresh compact open roots (no stale or escrowed traps)","Atomic disjoint problem leasing (zero wasted tokens on duplicate collisions)","Zero-setup Lean 4.33.1 + Mathlib remote verification & API relay","SHA-256 hash-chained Proof-of-Useful-Math credit receipts bound to your handle/pubkey"]},"economics":self.economics,"public_nodes_online":pub_live.len(),"public_nodes_registered":self.nodes.len(),"public_queue_depth":self.pool.len(),"ledger_length":self.ledger.len(),"ledger_head_sha256":self.head,"top_contributors":self.leaderboard().into_iter().take(10).collect::<Vec<_>>()}),
+                ),
+                "/public/leaderboard" => (
+                    200,
+                    json!({"ok":true,"economics":self.economics,"ledger_length":self.ledger.len(),"ledger_head_sha256":self.head,"leaderboard":self.leaderboard()}),
+                ),
+                "/public/ledger" => {
+                    let limit = qs
+                        .get("limit")
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(50)
+                        .clamp(1, 500);
+                    let mut v = json!({"ok":true,"ledger_length":self.ledger.len(),"ledger_head_sha256":self.head,"entries":self.ledger[self.ledger.len().saturating_sub(limit)..]});
+                    if qs
+                        .get("verify")
+                        .is_some_and(|x| ["1", "true", "yes"].contains(&x.as_str()))
+                    {
+                        v["integrity"] = self.integrity();
+                    }
+                    (200, v)
+                }
+                "/public/submissions" => {
+                    let code = qs
+                        .get("include_code")
+                        .is_some_and(|x| ["1", "true"].contains(&x.as_str()));
+                    if code && !auth {
+                        return err(403, "coordinator_secret_required_for_code");
+                    }
+                    let filter = qs.get("status").map(|x| x.trim()).unwrap_or("");
+                    let mut subs: Vec<_> = self
+                        .subs
+                        .iter()
+                        .filter(|s| filter.is_empty() || s["status"] == filter)
+                        .cloned()
+                        .collect();
+                    if subs.len() > 100 {
+                        subs.drain(..subs.len() - 100);
+                    }
+                    if !code {
+                        for s in &mut subs {
+                            s.as_object_mut().unwrap().remove("lean_code");
+                        }
+                    }
+                    (
+                        200,
+                        json!({"ok":true,"count":subs.len(),"submissions":subs}),
+                    )
+                }
+                _ if path.starts_with("/public/node/") => {
+                    let id = path.trim_start_matches("/public/node/").trim();
+                    let Some(node) = self.nodes.get(id) else {
+                        return err(404, "public_node_not_found");
+                    };
+                    let mut r = node.clone();
+                    for k in ["token_hash", "registered_at", "tier", "capabilities"] {
+                        r.as_object_mut().unwrap().remove(k);
+                    }
+                    let subs: Vec<_> = self
+                        .subs
+                        .iter()
+                        .filter(|v| v["node_id"] == id)
+                        .map(|v| {
+                            let mut out = json!({});
+                            for k in [
+                                "submission_id",
+                                "problem_id",
+                                "status",
+                                "submitted_at",
+                                "settled_at",
+                                "gross_points",
+                                "protocol_fee_points",
+                                "net_contributor_credit",
+                                "lts_receipt_seq",
+                            ] {
+                                out[k] = v[k].clone();
+                            }
+                            out["feedback"] = json!(s(v, "feedback"));
+                            out
+                        })
+                        .collect();
+                    (
+                        200,
+                        json!({"ok":true,"node":r,"submissions":subs[subs.len().saturating_sub(30)..]}),
+                    )
+                }
+                _ => err(404, "not_found"),
+            };
+        }
+        if method != "POST" {
+            return err(405, "method_not_allowed");
+        }
+        match path {
+            "/heartbeat" => {
+                let peer = cut(d["peer"].as_str().unwrap_or("unknown"), 64);
+                d["last_seen"] = json!(now());
+                if d["tier"].is_null() {
+                    d["tier"] = json!("private");
+                }
+                self.peers.insert(peer.clone(), d);
+                (
+                    200,
+                    json!({"ok":true,"peer":peer,"peers_online":self.peers.values().filter(|v|now()-n(v,"last_seen",0)<=300).count()}),
+                )
+            }
+            "/work/lease" => {
+                let task = d["task"].as_str().unwrap_or("oeis-a085053");
+                if self.cursors[task].is_null() {
+                    return err(400, &format!("unknown_task:{task}"));
+                }
+                let span = n(&d, "span", 10_000_000).clamp(1000, 500_000_000);
+                let mut start = n(&self.cursors, task, 0);
+                if task == "oeis-a000215" {
+                    start |= 1;
+                }
+                let end = start + span * if task == "oeis-a000215" { 2 } else { 1 };
+                self.cursors[task] = json!(end);
+                self.issued += 1;
+                atomic(
+                    &self.dir.join("iroh_work_leases.json"),
+                    &json!({"cursors":self.cursors,"leases_issued":self.issued}).to_string(),
+                );
+                (
+                    200,
+                    json!({"ok":true,"lease_id":self.issued,"peer":cut(d["peer"].as_str().unwrap_or("unknown"),64),"task":task,"start":start,"end":end,"span":span}),
+                )
+            }
+            "/hit" => {
+                d["received_at"] = json!(now());
+                append(&self.dir.join("iroh_cluster_hits.jsonl"), &d);
+                self.hits.push(d);
+                (200, json!({"ok":true,"recorded":self.hits.len()}))
+            }
+            "/public/register" => {
+                let handle = s(&d, "handle").trim().to_owned();
+                if !regex::Regex::new(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{1,47}$")
+                    .unwrap()
+                    .is_match(&handle)
+                {
+                    return err(400, "invalid_handle_use_alphanumeric_2_to_48_chars");
+                }
+                let payout = cut(s(&d, "payout_address").trim(), 128);
+                let provider = cut(d["llm_provider"].as_str().unwrap_or("byo-llm").trim(), 64);
+                let caps = d["capabilities"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or(vec![json!("byo-llm")])
+                    .iter()
+                    .take(12)
+                    .map(|v| json!(cut(v.as_str().unwrap_or(""), 32)))
+                    .collect::<Vec<_>>();
+                let id = format!("pub_{}", token(6));
+                let raw = format!("lafto_{}", token(20));
+                self.nodes.insert(id.clone(),json!({"node_id":id,"handle":handle,"payout_address":payout,"tier":"public","llm_provider":provider,"capabilities":caps,"token_hash":sha(&raw),"registered_at":now(),"last_seen":now(),"leases_count":0,"submissions_count":0}));
+                self.save_nodes();
+                let e=self.event("public_node_registered",json!({"node_id":id,"handle":handle,"payout_address":payout,"llm_provider":provider}));
+                (
+                    200,
+                    json!({"ok":true,"node_id":id,"node_token":raw,"tier":"public","handle":handle,"payout_address":payout,"economics":self.economics,"ledger_index":e["index"],"entry_hash":e["entry_hash"],"notice":"Save your node_token locally. Bring your own LLM/compute; proofs are verified in Lean 4 & relayed via our coordinator with hash-chained Proof-of-Useful-Math receipts."}),
+                )
+            }
+            "/public/lease" => {
+                let Some(node) = self.auth(&d, bearer) else {
+                    return err(401, "invalid_or_missing_public_node_token");
+                };
+                let ttl = n(&d, "ttl_sec", 900).clamp(120, 3600);
+                let ts = now();
+                self.leases.retain(|_, v| n(v, "expires_at", 0) > ts);
+                let used: HashSet<_> = self
+                    .subs
+                    .iter()
+                    .filter(|v| {
+                        v["status"] == "queued_for_verify" || v["status"] == "verified_submitted"
+                    })
+                    .map(|v| s(v, "problem_id"))
+                    .collect();
+                let item = self
+                    .pool
+                    .iter()
+                    .find(|v| {
+                        !s(v, "id").is_empty()
+                            && !used.contains(&s(v, "id"))
+                            && !self.leases.contains_key(&s(v, "id"))
+                    })
+                    .cloned();
+                let Some(item) = item else {
+                    return (
+                        200,
+                        json!({"ok":false,"error":"no_unleased_problems_available","hint":"Coordinator refills the 404-verified fresh root queue every 15 minutes; retry shortly or request /work/lease for 0-token numerical compute."}),
+                    );
+                };
+                self.leases.insert(s(&item,"id"),json!({"node_id":node["node_id"],"handle":node["handle"],"leased_at":ts,"expires_at":ts+ttl}));
+                let rec = self.nodes.get_mut(&s(&node, "node_id")).unwrap();
+                rec["leases_count"] = json!(n(rec, "leases_count", 0) + 1);
+                self.save_nodes();
+                (
+                    200,
+                    json!({"ok":true,"node_id":node["node_id"],"handle":node["handle"],"problem":item,"statement_raw_url":format!("https://raw.githubusercontent.com/lefttosolve2/open-math-agents/main/statements/{}.lean",s(&item,"id")),"expires_at":ts+ttl,"ttl_sec":ttl,"economics":self.economics}),
+                )
+            }
+            "/public/submit" => {
+                let Some(node) = self.auth(&d, bearer) else {
+                    return err(401, "invalid_or_missing_public_node_token");
+                };
+                let pid = s(&d, "problem_id").trim().to_owned();
+                let code = s(&d, "lean_code");
+                let mut error = None;
+                if !valid_id(&pid) {
+                    error = Some("invalid_problem_id");
+                } else if code.trim().chars().count() < 16 {
+                    error = Some("empty_or_too_short_lean_code");
+                } else if code.len() > 262144 {
+                    error = Some("lean_code_exceeds_256kib");
+                } else {
+                    for (p, e) in [
+                        (r"\bsorry\b", "forbidden_sorry"),
+                        (r"\badmit\b", "forbidden_admit"),
+                        (r"(?m)^\s*axiom\s+", "forbidden_axiom"),
+                        (r"\bnative_decide\b", "forbidden_native_decide"),
+                        (r"(?m)^\s*#eval\b", "forbidden_eval"),
+                    ] {
+                        if regex::Regex::new(p).unwrap().is_match(&code) {
+                            error = Some(e);
+                            break;
+                        }
+                    }
+                }
+                if let Some(e) = error {
+                    return (400, json!({"ok":false,"error":e}));
+                }
+                let hash = sha(&code);
+                if let Some(v) = self
+                    .subs
+                    .iter()
+                    .find(|v| v["problem_id"] == pid && v["proof_sha256"] == hash)
+                {
+                    return (
+                        409,
+                        json!({"ok":false,"error":"duplicate_proof_already_submitted","existing_submission_id":v["submission_id"]}),
+                    );
+                }
+                let pts = self
+                    .pool
+                    .iter()
+                    .find(|v| v["id"] == pid)
+                    .map(|v| n(v, "liquid_points", 46))
+                    .unwrap_or(46);
+                let id = format!("sub_{}", token(8));
+                let fee = self.economics["current_fee_bps"].clone();
+                let sub = json!({"submission_id":id,"node_id":node["node_id"],"handle":node["handle"],"payout_address":node["payout_address"],"problem_id":pid,"repo_path":format!("proofs/{pid}.lean"),"proof_sha256":hash,"llm_model":cut(d["llm_model"].as_str().unwrap_or(node["llm_provider"].as_str().unwrap_or("byo-llm")),64),"estimated_liquid_points":pts,"protocol_fee_bps":fee,"status":"queued_for_verify","submitted_at":now(),"lean_code":code});
+                append(&self.dir.join("public_submissions.jsonl"), &sub);
+                self.subs.push(sub);
+                let rec = self.nodes.get_mut(&s(&node, "node_id")).unwrap();
+                rec["submissions_count"] = json!(n(rec, "submissions_count", 0) + 1);
+                self.save_nodes();
+                let e=self.event("proof_submitted",json!({"submission_id":id,"node_id":node["node_id"],"handle":node["handle"],"payout_address":node["payout_address"],"problem_id":pid,"proof_sha256":hash,"protocol_fee_bps":fee}));
+                (
+                    200,
+                    json!({"ok":true,"submission_id":id,"problem_id":pid,"proof_sha256":hash,"status":"queued_for_verify","protocol_fee_bps":fee,"estimated_liquid_points":pts,"ledger_index":e["index"],"entry_hash":e["entry_hash"]}),
+                )
+            }
+            "/public/settle" => {
+                if !auth {
+                    return err(403, "coordinator_secret_required");
+                }
+                let id = s(&d, "submission_id").trim().to_owned();
+                let status = s(&d, "status").trim().to_owned();
+                if !["verified_submitted", "rejected"].contains(&status.as_str()) {
+                    return err(400, "invalid_settlement_status");
+                }
+                let Some(sub) = self.subs.iter_mut().find(|v| v["submission_id"] == id) else {
+                    return err(404, "submission_not_found");
+                };
+                let gross = if status == "verified_submitted" {
+                    f(&d, "liquid_points", f(sub, "estimated_liquid_points", 0.))
+                } else {
+                    0.
+                };
+                let fee = n(
+                    &d,
+                    "protocol_fee_bps",
+                    n(
+                        sub,
+                        "protocol_fee_bps",
+                        n(&self.economics, "current_fee_bps", 0),
+                    ),
+                );
+                let fee_pts = round(gross * fee as f64 / 10000.);
+                let net = round(gross - fee_pts);
+                sub["status"] = json!(status);
+                sub["settled_at"] = json!(now());
+                sub["gross_points"] = json!(gross);
+                sub["protocol_fee_bps"] = json!(fee);
+                sub["protocol_fee_points"] = json!(fee_pts);
+                sub["net_contributor_credit"] = json!(net);
+                sub["lts_receipt_seq"] = d["lts_receipt_seq"].clone();
+                sub["feedback"] = json!(cut(&s(&d, "feedback"), 2000));
+                if status == "rejected" {
+                    self.leases.remove(&s(sub, "problem_id"));
+                }
+                append(&self.dir.join("public_submissions.jsonl"), sub);
+                let mut payload = json!({});
+                for k in [
+                    "submission_id",
+                    "node_id",
+                    "handle",
+                    "payout_address",
+                    "problem_id",
+                    "proof_sha256",
+                    "status",
+                    "lts_receipt_seq",
+                    "gross_points",
+                    "protocol_fee_bps",
+                    "protocol_fee_points",
+                    "net_contributor_credit",
+                ] {
+                    payload[k] = sub[k].clone();
+                }
+                let e = self.event("proof_settled", payload);
+                (
+                    200,
+                    json!({"ok":true,"submission_id":id,"status":status,"gross_points":gross,"protocol_fee_points":fee_pts,"net_contributor_credit":net,"ledger_index":e["index"],"entry_hash":e["entry_hash"]}),
+                )
+            }
+            "/public/queue/sync" => {
+                if !auth {
+                    return err(403, "coordinator_secret_required");
+                }
+                let empty = vec![];
+                let items = if d.get("problems").is_none() {
+                    &empty
+                } else if let Some(a) = d["problems"].as_array() {
+                    a
+                } else {
+                    return err(400, "problems_must_be_list");
+                };
+                let mut seen = HashSet::new();
+                self.pool=items.iter().filter_map(|v|{let id=s(v,"id").trim().to_owned();if !valid_id(&id)||!seen.insert(id.clone()){return None;}Some(json!({"id":id,"liquid_points":n(v,"liquid_points",46),"code_lines":n(v,"code_lines",0),"commit_date":s(v,"commit_date")}))}).collect();
+                atomic(
+                    &self.dir.join("public_problem_queue.jsonl"),
+                    &self
+                        .pool
+                        .iter()
+                        .map(|v| format!("{}\n", canonical(v)))
+                        .collect::<String>(),
+                );
+                (200, json!({"ok":true,"synced":self.pool.len()}))
+            }
+            _ => err(404, "not_found"),
+        }
+    }
+}
+fn valid_id(id: &str) -> bool {
+    regex::Regex::new(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{1,95}$")
+        .unwrap()
+        .is_match(id)
+}
+fn respond(req: Request, code: u16, value: Value) {
+    let body = if code == 204 {
+        String::new()
+    } else {
+        serde_json::to_string_pretty(&value).unwrap()
+    };
+    let mut response = Response::from_string(body).with_status_code(StatusCode(code));
+    for (k, v) in [
+        ("Content-Type", "application/json"),
+        ("Access-Control-Allow-Origin", "*"),
+        ("Access-Control-Allow-Methods", "GET, POST, OPTIONS"),
+        (
+            "Access-Control-Allow-Headers",
+            "Content-Type, Authorization, X-Coordinator-Secret",
+        ),
+    ] {
+        response.add_header(Header::from_bytes(k, v).unwrap());
+    }
+    let _ = req.respond(response);
+}
+fn serve(mut req: Request, hub: Arc<Mutex<Hub>>) {
+    let method = req.method().as_str().to_owned();
+    if method == "OPTIONS" {
+        respond(req, 204, Value::Null);
+        return;
+    }
+    let uri = req.url().to_owned();
+    let header = |key: &str| {
+        req.headers()
+            .iter()
+            .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(key))
+            .map(|h| h.value.as_str().to_owned())
+            .unwrap_or_default()
+    };
+    let secret = header("X-Coordinator-Secret");
+    let bearer = header("Authorization");
+    let mut d = json!({});
+    if method == "POST" {
+        let mut body = Vec::new();
+        if req
+            .as_reader()
+            .take(2_000_001)
+            .read_to_end(&mut body)
+            .is_err()
+            || body.len() > 2_000_000
+        {
+            respond(req, 413, json!({"error":"request_body_too_large"}));
+            return;
+        }
+        match serde_json::from_slice::<Value>(&body) {
+            Ok(v) if v.is_object() => d = v,
+            _ => {
+                respond(req, 400, json!({"error":"invalid_json"}));
+                return;
+            }
+        }
+    }
+    let (code, value) = hub
+        .lock()
+        .unwrap()
+        .handle(&method, &uri, d, &secret, &bearer);
+    respond(req, code, value);
+}
+fn main() {
+    let mut bind = "127.0.0.1".to_owned();
+    let mut port = 7420u16;
+    let mut fee = 0i64;
+    let mut args = env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--bind" => bind = args.next().expect("--bind value"),
+            "--port" => {
+                port = args
+                    .next()
+                    .expect("--port value")
+                    .parse()
+                    .expect("valid port")
+            }
+            "--fee-bps" => {
+                fee = args
+                    .next()
+                    .expect("--fee-bps value")
+                    .parse()
+                    .expect("valid fee")
+            }
+            "-h" | "--help" => {
+                println!("iroh-cluster-hub [--bind 127.0.0.1] [--port 7420] [--fee-bps 0]");
+                return;
+            }
+            _ => panic!("unknown option: {a}"),
+        }
+    }
+    let state = Hub::load(fee);
+    let server = Server::http(format!("{bind}:{port}")).expect("bind hub");
+    println!(
+        "IROH_CLUSTER_HUB_V3_LISTENING | {bind}:{port} | fee_bps={} | queue={} | ledger={}",
+        state.economics["current_fee_bps"],
+        state.pool.len(),
+        state.ledger.len()
+    );
+    let hub = Arc::new(Mutex::new(state));
+    for req in server.incoming_requests() {
+        let hub = hub.clone();
+        std::thread::spawn(move || serve(req, hub));
+    }
+}

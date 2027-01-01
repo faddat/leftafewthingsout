@@ -17,14 +17,58 @@ fn wheel(limit: usize, primorial: usize) -> Vec<usize> {
 }
 
 fn divisor_counts(max: usize) -> Result<Vec<u32>> {
+    let len = max.checked_add(1).ok_or("divisor table length overflow")?;
     let mut tau = Vec::new();
-    tau.try_reserve_exact(max + 1)?;
-    tau.resize(max + 1, 1u32);
+    tau.try_reserve_exact(len)?;
+    // Every n > 1 has divisors 1 and n. Enumerate only the smaller
+    // member d of each remaining pair (d, n/d), beginning at d².
+    tau.resize(len, 2u32);
     tau[0] = 0;
-    for d in 2..=max {
-        for multiple in (d..=max).step_by(d) { tau[multiple] += 1; }
+    if max >= 1 { tau[1] = 1; }
+    let mut d = 2;
+    // Division avoids overflow in the loop bound; the square is safe inside.
+    while d <= max / d {
+        let square = d * d;
+        for multiple in (square..=max).step_by(d) { tau[multiple] += 2; }
+        // A perfect-square pair contributes its equal divisor only once.
+        tau[square] -= 1;
+        d += 1;
     }
     Ok(tau)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reference(max: usize) -> Vec<u32> {
+        let mut counts = vec![0; max + 1];
+        for d in 1..=max {
+            for n in (d..=max).step_by(d) { counts[n] += 1; }
+        }
+        counts
+    }
+
+    #[test]
+    fn matches_full_divisor_enumeration() {
+        for max in [0, 1, 2, 3, 4, 8, 9, 15, 16, 24, 25, 63, 64, 100, 101, 10_000, 100_000] {
+            assert_eq!(divisor_counts(max).unwrap(), reference(max), "max={max}");
+        }
+    }
+
+    #[test]
+    fn square_divisors_are_not_double_counted() {
+        let counts = divisor_counts(10_000).unwrap();
+        for (n, &count) in counts.iter().enumerate().skip(1) {
+            let root = (n as f64).sqrt() as usize;
+            assert_eq!(count % 2 == 1, root * root == n, "n={n}");
+        }
+    }
+
+    #[test]
+    fn rejects_overflowing_table_length() {
+        assert!(divisor_counts(usize::MAX).is_err());
+    }
 }
 
 fn main() -> Result<()> {

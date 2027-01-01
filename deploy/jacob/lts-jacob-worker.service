@@ -1,0 +1,32 @@
+[Unit]
+Description=Jacob adaptive CPU screening worker
+Wants=lts-jacob-hub.service
+After=lts-jacob-hub.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+WorkingDirectory=%h/.local/share/lts-jacob
+Environment="PATH=%h/.local/share/lts-jacob/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
+Environment=LTS_HUB=http://127.0.0.1:7420
+Environment=LTS_HEARTBEAT=1
+Environment=LTS_PEER=jacob-asrock-z690mitx
+Environment=LTS_STATE=%h/.local/share/lts-jacob/state
+Environment=LTS_THREADS=24
+Environment=LTS_AUTOTUNE=1
+Environment=LTS_SPAN=50000000
+ExecStart=%h/.local/share/lts-jacob/bin/lts-worker lease
+Restart=always
+RestartSec=10s
+TimeoutStopSec=20s
+KillMode=control-group
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.local/share/lts-jacob
+InaccessiblePaths=-%h/.ssh -%h/.gnupg -%h/.aws -%h/.codex
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=default.target

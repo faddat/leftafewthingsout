@@ -1,0 +1,24 @@
+[Unit]
+Description=Jacob Iroh tunnel to the shared work hub
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+WorkingDirectory=%h/.local/share/lts-jacob
+Environment="PATH=%h/.local/share/lts-jacob/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
+ExecStart=%h/.local/share/lts-jacob/bin/lts-fleet hub %h/.config/leftafewthingsout/hub_ticket.txt 7420
+Restart=always
+RestartSec=10s
+TimeoutStopSec=20s
+KillMode=control-group
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.local/share/lts-jacob
+InaccessiblePaths=-%h/.ssh -%h/.gnupg -%h/.aws -%h/.codex
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=default.target

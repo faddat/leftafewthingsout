@@ -1,0 +1,25 @@
+[Unit]
+Description=Jacob authenticated local worker control
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+WorkingDirectory=%h/.local/share/lts-jacob
+Environment="PATH=%h/.local/share/lts-jacob/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
+ExecStart=%h/.local/share/lts-jacob/bin/lts-worker-control %h/.local/share/lts-jacob/token
+Restart=always
+RestartSec=10s
+TimeoutStopSec=20s
+KillMode=control-group
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ProtectHome=read-only
+ReadWritePaths=%h/.local/share/lts-jacob
+InaccessiblePaths=-%h/.ssh -%h/.gnupg -%h/.aws -%h/.codex
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=default.target

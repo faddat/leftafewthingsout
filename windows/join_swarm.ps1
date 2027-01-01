@@ -81,10 +81,15 @@ if (-not [string]::IsNullOrWhiteSpace($Ticket)) {
     Start-Sleep -Seconds 3
 }
 
-# 5. Download latest C++ DirectX GPU & RAM/NVMe sources if not running from cloned repo
+# 5. Download latest C++ Windows GPU (Native 64-bit OpenCL.dll + DirectX fallback) & RAM/NVMe sources
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$clSrc  = Join-Path $scriptDir "hunter_win_gpu_fast.cpp"
 $dxSrc  = Join-Path $scriptDir "hunter_dx_gpu.cpp"
 $ramSrc = Join-Path $scriptDir "hunter_win_ram_nvme.cpp"
+if (-not (Test-Path $clSrc)) {
+    $clSrc = Join-Path $WorkDir "hunter_win_gpu_fast.cpp"
+    Invoke-WebRequest -Uri "https://raw.githubusercontent.com/faddat/leftafewthingsout/main/windows/hunter_win_gpu_fast.cpp" -OutFile $clSrc
+}
 if (-not (Test-Path $dxSrc)) {
     $dxSrc = Join-Path $WorkDir "hunter_dx_gpu.cpp"
     Invoke-WebRequest -Uri "https://raw.githubusercontent.com/faddat/leftafewthingsout/main/windows/hunter_dx_gpu.cpp" -OutFile $dxSrc
@@ -113,13 +118,16 @@ if (-not $gpp) {
     }
 }
 
+$clExe  = Join-Path $BinDir "hunter_win_gpu_fast.exe"
 $dxExe  = Join-Path $BinDir "hunter_dx_gpu.exe"
 $ramExe = Join-Path $BinDir "hunter_win_ram_nvme.exe"
 $dxLog  = Join-Path $WorkDir "dx_gpu_hits.log"
 $ramLog = Join-Path $WorkDir "win_ram_nvme_hits.log"
 
 if ($gpp) {
-    Write-Host "[BUILD] Compiling DirectX GPU Compute Hunter (D3D11/DX12)..." -ForegroundColor Green
+    Write-Host "[BUILD] Compiling Native 64-bit GPU Hunter (OpenCL.dll — max RTX/Radeon/Arc throughput)..." -ForegroundColor Green
+    & g++ -O3 -std=c++17 $clSrc -o $clExe
+    Write-Host "[BUILD] Compiling DirectX DirectCompute GPU Hunter (D3D11/DX12 fallback)..." -ForegroundColor Green
     & g++ -O3 -std=c++17 $dxSrc -ld3d11 -ldxgi -ld3dcompiler -o $dxExe
     Write-Host "[BUILD] Compiling Windows RAM + 8 GiB NVMe-mmapped Prime/MITM Hunter..." -ForegroundColor Green
     & g++ -O3 -std=c++17 -pthread $ramSrc -o $ramExe
@@ -127,9 +135,21 @@ if ($gpp) {
     Write-Warning "g++ not on PATH yet — open a new PowerShell window after winget finishes and re-run join_swarm.ps1!"
 }
 
-# 7. Launch DirectX GPU Hunter & RAM/NVMe Hunter
-if (Test-Path $dxExe) {
-    Write-Host "[RUN] Launching DirectX GPU Compute Hunter -> $dxLog" -ForegroundColor Green
+# 7. Launch fastest available Windows GPU Hunter (Native 64-bit OpenCL.dll -> DirectX automatic fallback)
+$gpuStarted = $false
+if (Test-Path $clExe) {
+    Write-Host "[RUN] Trying Native 64-bit OpenCL.dll GPU Hunter (256K threads/dispatch) -> $dxLog" -ForegroundColor Green
+    $pCl = Start-Process -FilePath $clExe -ArgumentList @("20000000001", "20000000000") -RedirectStandardOutput $dxLog -RedirectStandardError (Join-Path $WorkDir "dx_gpu_err.log") -PassThru -WindowStyle Hidden
+    Start-Sleep -Seconds 3
+    if (-not $pCl.HasExited) {
+        $gpuStarted = $true
+        Write-Host "[GPU] Native 64-bit GPU Hunter ACTIVE (PID=$($pCl.Id))!" -ForegroundColor Green
+    } else {
+        Write-Host "[GPU] OpenCL.dll unavailable (exit=$($pCl.ExitCode)) — falling back seamlessly to DirectX Compute!" -ForegroundColor Yellow
+    }
+}
+if ((-not $gpuStarted) -and (Test-Path $dxExe)) {
+    Write-Host "[RUN] Launching DirectX DirectCompute GPU Hunter -> $dxLog" -ForegroundColor Green
     Start-Process -FilePath $dxExe -ArgumentList @("2000000001", "20000000000") -RedirectStandardOutput $dxLog -RedirectStandardError (Join-Path $WorkDir "dx_gpu_err.log") -WindowStyle Hidden
 }
 if ((-not $SkipCpuRam) -and (Test-Path $ramExe)) {

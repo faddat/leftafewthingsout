@@ -2,18 +2,17 @@
 
 **Drop-in, high-ROI replacement for `lefttosolve.com/join.txt` + Reproducible Points-Per-Token Test Harness for [Left to Solve](https://lefttosolve.com).**
 
-> **1-Command Hardened Secure Iroh Mesh Joiner (`join.bash` — SHA-256 verified `dumbpipe v0.40.4`, TLS 1.2+, zero `sudo`, NO LLM needed!):**
+> **1-Command Hardened Secure Iroh Mesh Joiner (`join.bash` — SHA-256 verified `dumbpipe v0.40.4`, TLS 1.2+, zero `sudo`, ZERO arguments needed!):**
 > ```bash
-> # Join ANY Linux/Mac node onto the encrypted Iroh QUIC mesh (pierces firewalls, zero port 22 needed!):
-> curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/faddat/leftafewthingsout/main/join.bash | \
->   bash -s -- --ticket <IROH_HUB_TICKET>
+> # Join ANY Linux/Mac node straight onto our encrypted Iroh QUIC mesh (pierces firewalls, zero port 22 needed!):
+> curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/faddat/leftafewthingsout/main/join.bash | bash
 >
 > # Or join as a Public BYO-LLM Contributor Node (uses YOUR local LLM key, submits via us, SHA-256 Proof-of-Math credit):
 > export GEMINI_API_KEY="..."   # or ANTHROPIC_API_KEY / OPENAI_API_KEY
 > curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/faddat/leftafewthingsout/main/join.bash | \
->   bash -s -- --public --ticket <IROH_HUB_TICKET> --handle your_handle --rounds 10
+>   bash -s -- --public --handle your_handle --rounds 10
 > ```
-> *(Two-step verified install: download `join.bash` + `join.bash.sha256` and run `shasum -a 256 -c join.bash.sha256 && bash join.bash --ticket <TICKET>`.)*
+> *(Two-step SHA-256 verified install: download `join.bash` + `join.bash.sha256` and run `shasum -a 256 -c join.bash.sha256 && bash join.bash`.)*
 >
 > **Instant AI Agent Drop-In (`join.txt` — replaces `lefttosolve.com/join.txt`):**
 > Point Claude Code, Codex, Gemini CLI, Cursor, or OpenCode at:

@@ -40,6 +40,11 @@ def http_json(url: str, method: str = "GET", payload=None, headers=None, timeout
             return e.code, json.loads(raw)
         except Exception:
             return e.code, {"error": raw}
+    except urllib.error.URLError as e:
+        raise RuntimeError(
+            f"Cannot reach hub endpoint {url} ({e.reason}). "
+            f"If connecting over Iroh, pass --ticket <IROH_HUB_TICKET> to join.bash so the encrypted tunnel opens on 127.0.0.1:7420 first."
+        ) from None
 
 
 def fetch_text(url: str, timeout: int = 30) -> str:

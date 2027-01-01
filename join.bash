@@ -13,10 +13,15 @@
 #   5. Zero-credential worker boundary: local LLM API keys NEVER leave your host,
 #      and coordinator SSH signing keys stay strictly on the coordinator MacBook.
 #
-# Quick 1-Line Join onto the Encrypted Iroh Network:
+# Quick 1-Line Join onto the Encrypted Iroh Network (ZERO arguments needed!):
+#   curl --proto '=https' --tlsv1.2 -fsSL \
+#     https://raw.githubusercontent.com/faddat/leftafewthingsout/main/join.bash | bash
+#
+# Or join as a Public BYO-LLM Contributor Node (uses YOUR local LLM key):
+#   export GEMINI_API_KEY="..."   # or ANTHROPIC_API_KEY / OPENAI_API_KEY
 #   curl --proto '=https' --tlsv1.2 -fsSL \
 #     https://raw.githubusercontent.com/faddat/leftafewthingsout/main/join.bash | \
-#     bash -s -- --ticket <IROH_HUB_TICKET>
+#     bash -s -- --public --handle your_handle --rounds 10
 #
 # Optional Two-Step SHA-256 Verified Install:
 #   curl --proto '=https' --tlsv1.2 -fsSLO https://raw.githubusercontent.com/faddat/leftafewthingsout/main/join.bash
@@ -39,9 +44,12 @@ SHA_DARWIN_AMD64="4152777ec2a53aa625db23eaeb0315d01f8c06074c7564f0970f079a5ca60c
 SHA_LINUX_ARM64="71da64f13fec9f429626ea42df36d91fbed3b3b8e8dedd4038f41661d0eed9d7"
 SHA_LINUX_AMD64="579cca9f0a52fe5ffff4e5872afa70c5d7c35f9400e271d5fdfc2f2eb0799d46"
 
+# Public Iroh QUIC Endpoint Ticket for Hub HTTP v3 (port 7420 ONLY — zero SSH, zero API keys, zero signing keys)
+DEFAULT_PUBLIC_IROH_TICKET="endpointadevan3tl2ahdijruu7q53fjjqp2ngohyyor6b2c47jx76yfenyy2baaenuhi5dqom5c6l3von3tcljrfzzgk3dbpexg4mbonfzg62bonruw42zof4aqbqficllkpjydaeambkas46t2oaybadfzhbrv4krqc"
+
 MODE="auto"
 ENDPOINT="${LAFTO_ENDPOINT:-http://127.0.0.1:7420}"
-TICKET="${LAFTO_TICKET:-}"
+TICKET="${LAFTO_TICKET:-$DEFAULT_PUBLIC_IROH_TICKET}"
 HANDLE="${LAFTO_HANDLE:-}"
 PAYOUT="${LAFTO_PAYOUT:-}"
 PROVIDER="${LAFTO_PROVIDER:-auto}"
@@ -141,18 +149,24 @@ else
   exit 2
 fi
 
-# Strictly validate Iroh ticket format before touching anything
+# Strictly validate Iroh ticket format before touching anything (supports both v0.40+ `endpoint...` and legacy `node...`)
 if [[ -n "$TICKET" ]]; then
   TICKET="$(printf '%s' "$TICKET" | tr -d '[:space:]')"
-  if [[ ! "$TICKET" =~ ^node[a-z2-7]+$ || ${#TICKET} -lt 36 || ${#TICKET} -gt 1024 ]]; then
-    echo "[ERROR] Invalid Iroh Node Ticket format (expected lowercase base32 starting with 'node')." >&2
+  if [[ ! "$TICKET" =~ ^(endpoint|node)[a-z2-7]+$ || ${#TICKET} -lt 36 || ${#TICKET} -gt 1024 ]]; then
+    echo "[ERROR] Invalid Iroh Endpoint Ticket format (expected lowercase base32 starting with 'endpoint' or 'node')." >&2
     exit 2
   fi
 fi
 
+# Guard against literal placeholder env vars like "..." or "<your_key>"
+is_real_key() {
+  local v="${1:-}"
+  [[ ${#v} -ge 16 && "$v" != *"..."* && "$v" != *"<"* && "$v" != *"YOUR_"* ]]
+}
+
 # Auto-select mode if omitted
 if [[ "$MODE" == "auto" ]]; then
-  if [[ -n "$HANDLE" || -n "${GEMINI_API_KEY:-}" || -n "${ANTHROPIC_API_KEY:-}" || -n "${OPENAI_API_KEY:-}" ]]; then
+  if [[ -n "$HANDLE" ]] || is_real_key "${GEMINI_API_KEY:-}" || is_real_key "${ANTHROPIC_API_KEY:-}" || is_real_key "${OPENAI_API_KEY:-}"; then
     MODE="public"
   else
     MODE="worker"
@@ -161,11 +175,11 @@ fi
 
 # Auto-detect local BYO-LLM provider
 if [[ "$PROVIDER" == "auto" ]]; then
-  if [[ -n "${GEMINI_API_KEY:-}" ]]; then
+  if is_real_key "${GEMINI_API_KEY:-}"; then
     PROVIDER="gemini"
-  elif [[ -n "${ANTHROPIC_API_KEY:-}" ]]; then
+  elif is_real_key "${ANTHROPIC_API_KEY:-}"; then
     PROVIDER="anthropic"
-  elif [[ -n "${OPENAI_API_KEY:-}" ]]; then
+  elif is_real_key "${OPENAI_API_KEY:-}"; then
     PROVIDER="openai"
   else
     PROVIDER="none"
@@ -265,7 +279,16 @@ connect_iroh_mesh() {
 if [[ -n "$TICKET" ]]; then
   connect_iroh_mesh
 else
-  echo "[1/4] No --ticket supplied; using direct endpoint $ENDPOINT"
+  echo "[1/4] No --ticket supplied; checking direct endpoint $ENDPOINT..."
+  if ! curl -fsS --max-time 3 "${ENDPOINT%/}/health" >/dev/null 2>&1; then
+    echo "" >&2
+    echo "[ERROR] Cannot reach $ENDPOINT/health (no Iroh tunnel or hub running on this host)." >&2
+    echo "        To join the encrypted Iroh network from a new node, pass --ticket <IROH_HUB_TICKET>:" >&2
+    echo "          curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/faddat/leftafewthingsout/main/join.bash | \\" >&2
+    echo "            bash -s -- --ticket <IROH_HUB_TICKET>" >&2
+    echo "        Or point --endpoint at a reachable HTTPS hub URL." >&2
+    exit 1
+  fi
 fi
 
 # 3. Clone or fast-forward repo (zero credentials needed)

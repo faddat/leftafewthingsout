@@ -73,10 +73,29 @@ fn text(v: &Value) -> String {
     }
 }
 fn append(path: &Path, line: &str) -> Result<()> {
-    let mut f = OpenOptions::new().create(true).append(true).open(path)?;
-    writeln!(f, "{line}")?;
-    f.sync_data()?;
+    let mut data = match fs::read(path) {
+        Ok(data) => data,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e.into()),
+    };
+    data.extend_from_slice(line.as_bytes());
+    data.push(b'\n');
+    atomic_write(path, &data)?;
     Ok(())
+}
+fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
+    let parent = path.parent().context("path has no parent")?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(data)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path)?;
+    File::open(parent)?.sync_all()?;
+    Ok(())
+}
+fn cell(value: &Value) -> Result<String> {
+    let s = text(value);
+    if s.contains(['\t', '\r', '\n']) { bail!("invalid delimiter in receipt field") }
+    Ok(s)
 }
 fn lock(path: &Path) -> Result<File> {
     let f = OpenOptions::new()
@@ -144,15 +163,15 @@ fn submit(items: &[Item], model: &str) -> Result<(u16, Value)> {
     let temp = tempfile::tempdir()?;
     let mp = temp.path().join("manifest");
     fs::write(&mp, &manifest)?;
-    let status = Command::new("ssh-keygen")
-        .args(["-Y", "sign", "-q", "-f"])
+    let mut signer = Command::new("ssh-keygen");
+    signer.args(["-Y", "sign", "-q", "-f"])
         .arg(key())
         .args(["-n", "lefttosolve-submit"])
         .arg(&mp)
-        .stdin(Stdio::null())
-        .status()?;
-    if !status.success() {
-        bail!("ssh-keygen signing failed")
+        .stdin(Stdio::null());
+    let (sign_rc, _, sign_err) = run(signer, 60)?;
+    if sign_rc != 0 {
+        bail!("ssh-keygen signing failed: {sign_err}")
     }
     let sig = fs::read_to_string(mp.with_extension("sig"))?;
     let response = reqwest::blocking::Client::builder()
@@ -169,6 +188,10 @@ fn submit(items: &[Item], model: &str) -> Result<(u16, Value)> {
     fs::create_dir_all(receipts())?;
     let _guard = lock(&receipts().join(".archive.lock"))?;
     let now = epoch() as u64;
+    let transactions = receipts().join("transactions");
+    fs::create_dir_all(&transactions)?;
+    let metadata: Vec<_> = items.iter().map(|i| json!({"path":i.path,"pr":i.pr,"sha256":sha(i.data.as_bytes())})).collect();
+    atomic_write(&transactions.join(format!("{now}_{nonce}.json")), &serde_json::to_vec(&json!({"ts":now,"code":code,"manifest":manifest,"signature":sig,"response":out,"files":metadata}))?)?;
     append(&receipts().join("raw_responses.jsonl"),&json!({"ts":now,"code":code,"submission":out["submission"],"mode":out["mode"],"manifest":manifest,"signature":sig,"response":out}).to_string())?;
     let tsv = receipts().join("receipts.tsv");
     if !tsv.exists() {
@@ -177,29 +200,31 @@ fn submit(items: &[Item], model: &str) -> Result<(u16, Value)> {
             "timestamp\tsubmission_id\tmode\tpr_number\tpath\tsha256\tstatus\treceipt_seq",
         )?;
     }
-    if code == 200 {
+    if code == 200 && out["ok"] == true {
+        let mut lines = Vec::new();
+        let mut seen = HashSet::new();
         for (field, seq) in [("receipts", "seq"), ("rejected", "receipt")] {
             for r in out[field].as_array().into_iter().flatten() {
-                let p = text(&r["path"]);
-                let it = items.iter().find(|i| i.path == p);
+                let p = r["path"].as_str().context("receipt path must be a string")?;
+                validate(p)?;
+                let it = items.iter().find(|i| i.path == p).context("response contains an unsubmitted path")?;
+                if !seen.insert(p) { bail!("response contains duplicate path: {p}") }
                 let status = if field == "receipts" {
                     "receipt".into()
                 } else {
-                    text(&r["reason"])
+                    cell(&r["reason"])?
                 };
-                append(
-                    &tsv,
-                    &format!(
+                lines.push(format!(
                         "{now}\t{}\t{}\t{}\t{p}\t{}\t{status}\t{}",
-                        text(&out["submission"]),
-                        text(&out["mode"]),
-                        it.map(|i| i.pr).unwrap_or(0),
-                        it.map(|i| sha(i.data.as_bytes())).unwrap_or_default(),
-                        text(&r[seq])
-                    ),
-                )?;
+                        cell(&out["submission"] )?,
+                        cell(&out["mode"] )?,
+                        it.pr,
+                        sha(it.data.as_bytes()),
+                        cell(&r[seq])?
+                    ));
             }
         }
+        if !lines.is_empty() { append(&tsv, &lines.join("\n"))?; }
     }
     Ok((code, out))
 }
@@ -544,7 +569,9 @@ struct Restore {
 impl Drop for Restore {
     fn drop(&mut self) {
         if let Some(data) = &self.previous {
-            let _ = fs::write(&self.path, data);
+            if let Err(e) = atomic_write(&self.path, data) {
+                eprintln!("failed to restore staged file {}: {e:#}", self.path.display());
+            }
         } else {
             let _ = fs::remove_file(&self.path);
         }
@@ -593,6 +620,7 @@ pub fn check(args: &[String], remote: bool) -> Result<()> {
     }
     let path = &args[0];
     validate(path)?;
+    if path.starts_with("statements/") { bail!("checker accepts proofs/ or reductions/ paths only") }
     let local = fs::canonicalize(&args[1])?;
     let data = fs::read(&local)?;
     let prereqs = prereqs(path)?;
@@ -626,23 +654,36 @@ pub fn check(args: &[String], remote: bool) -> Result<()> {
         }
         let script=format!("set -u\nexport PATH=\"$HOME/.elan/bin:$PATH\"\ncd \"$HOME/oma_live\" || exit 1\nREPO_PATH={}\nVERDICT=\"/tmp/oma_verdict_$$.json\"\ntrap 'rm -f \"$VERDICT\"' EXIT\nOMA_FC=\"$HOME/oma_work/slots/fc_{index}\" timeout -k 10 540 ./tools/check.sh \"$REPO_PATH\" \"$VERDICT\"\nRC=$?\necho '===VERDICT_BEGIN==='\ncat \"$VERDICT\" 2>/dev/null || echo '{{}}'\necho '\n===VERDICT_END==='\nexit $RC",quote(path));
         let mut c = ssh();
-        c.arg(script);
+        let marker = format!("{:032x}", rand::random::<u128>());
+        let begin = format!("===VERDICT_BEGIN_{marker}===");
+        let end = format!("===VERDICT_END_{marker}===");
+        c.arg(script.replace("===VERDICT_BEGIN===", &begin).replace("===VERDICT_END===", &end));
         let (rc, out, err) = run(c, 600)?;
         let v = out
-            .split("===VERDICT_BEGIN===")
-            .nth(1)
-            .and_then(|s| s.split("===VERDICT_END===").next())
+            .rsplit_once(&begin)
+            .and_then(|(_, s)| s.split_once(&end).map(|(json, _)| json))
             .and_then(|s| serde_json::from_str::<Value>(s.trim()).ok())
             .unwrap_or(json!({}));
         (rc, out, err, v)
     } else {
         let staged = repo().join(path);
         fs::create_dir_all(staged.parent().unwrap())?;
+        let base = fs::canonicalize(repo())?;
+        if !fs::canonicalize(staged.parent().unwrap())?.starts_with(&base) {
+            bail!("staging directory escapes repository")
+        }
+        if fs::symlink_metadata(&staged).map(|m|m.file_type().is_symlink()).unwrap_or(false) {
+            bail!("refusing to stage over a symlink")
+        }
         let _restore = Restore {
             path: staged.clone(),
-            previous: fs::read(&staged).ok(),
+            previous: match fs::read(&staged) {
+                Ok(data) => Some(data),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e.into()),
+            },
         };
-        fs::write(&staged, &data)?;
+        atomic_write(&staged, &data)?;
         let temp = tempfile::tempdir()?;
         let verdict = temp.path().join("verdict.json");
         let mut c = Command::new("./tools/check.sh");
@@ -669,7 +710,7 @@ pub fn check(args: &[String], remote: bool) -> Result<()> {
         "CHECK_RC: {rc}\nVERDICT: {}",
         serde_json::to_string_pretty(&verdict)?
     );
-    if rc != 0 || verdict["verdict"] != "accepted" {
+    if rc != 0 || !verdict.is_object() || verdict["verdict"] != "accepted" {
         eprintln!(
             "STDOUT: {}\nSTDERR: {}",
             out.chars()
@@ -712,11 +753,13 @@ fn enqueue(path: &str, local: &Path) -> Result<()> {
         sha(&data)
     );
     let proof = dir.join(format!("{id}.lean"));
-    fs::write(&proof, &data)?;
+    atomic_write(&proof, &data)?;
     let ticket = dir.join(format!("{id}.json"));
     let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
     serde_json::to_writer(&mut tmp, &json!({"repo_path":path,"local_file":proof}))?;
+    tmp.as_file().sync_all()?;
     tmp.persist(&ticket)?;
+    File::open(&dir)?.sync_all()?;
     while ticket.exists() {
         let guard = lock(&env::temp_dir().join("oma_live_submit.lock"))?;
         if !ticket.exists() {
@@ -753,7 +796,7 @@ fn enqueue(path: &str, local: &Path) -> Result<()> {
                 break;
             }
         }
-        fs::write(&ts, epoch().to_string())?;
+        atomic_write(&ts, epoch().to_string().as_bytes())?;
         let items: Vec<_> = chosen.iter().map(|(_, i)| i.clone()).collect();
         let included_own_ticket = chosen.iter().any(|(t, _)| t == &ticket);
         let (code, out) = submit(&items, "gemini-4-hydrogen")?;
@@ -784,13 +827,13 @@ fn enqueue(path: &str, local: &Path) -> Result<()> {
     if let Some(line) = status
         .lines()
         .rev()
-        .find(|l| l.split('\t').nth(4) == Some(path))
+        .find(|l| l.split('\t').nth(4) == Some(path) && l.split('\t').nth(5) == Some(sha(&data).as_str()))
     {
         println!("RECEIPT_CONFIRMED: {line}");
         if !done().contains(&(path.into(), sha(&data))) {
             bail!("submission was rejected")
         }
-    }
+    } else { bail!("queue ticket disappeared without matching receipt") }
     Ok(())
 }
 pub fn flush(args: &[String]) -> Result<()> {

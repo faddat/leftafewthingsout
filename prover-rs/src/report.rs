@@ -24,7 +24,7 @@ pub fn report(dir: &Path, as_json: bool) -> Result<()> {
         let count = trials.len();
         let solved = trials
             .iter()
-            .filter(|t| s(t, "verdict") == "accepted")
+            .filter(|t| ["accepted", "receipted", "locally_verified"].contains(&s(t, "verdict")))
             .count();
         let bailed = trials
             .iter()

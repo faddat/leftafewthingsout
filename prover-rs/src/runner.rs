@@ -214,6 +214,11 @@ fn llm(
 }
 fn timed(cmd: &mut Command, seconds: u64) -> Result<Output> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     let mut child = cmd.spawn()?;
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
@@ -235,6 +240,10 @@ fn timed(cmd: &mut Command, seconds: u64) -> Result<Output> {
             });
         }
         if start.elapsed() >= Duration::from_secs(seconds) {
+            #[cfg(unix)]
+            unsafe {
+                libc::kill(-(child.id() as i32), libc::SIGKILL);
+            }
             let _ = child.kill();
             let _ = child.wait();
             anyhow::bail!("Command timed out after {seconds}s");
@@ -249,6 +258,16 @@ fn helper(name: &str, oma: &Path) -> PathBuf {
     }
     let root = oma.parent().unwrap_or(Path::new("."));
     for p in [
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("receipts-rs/target/release")
+            .join(name),
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("receipts-rs/target/debug")
+            .join(name),
         oma.join(name),
         root.join("lts_harness/receipts-rs/target/debug").join(name),
         root.join("lts_harness/receipts-rs/target/release")
@@ -305,24 +324,20 @@ fn verify(
             Command::new(helper("check_and_submit", oma))
                 .arg(repo)
                 .arg(file)
-                .env("OMA_REPO", oma),
-            timeout + 60,
+                .env("OMA_REPO", oma)
+                .env("OMA_SUBMIT", "site"),
+            timeout.max(900),
         )?;
         let out = format!(
             "{}\n{}",
             String::from_utf8_lossy(&r.stdout),
             String::from_utf8_lossy(&r.stderr)
         );
-        let seq = Regex::new(r#""seq"\s*:\s*(\d+)"#)?
-            .captures(&out)
-            .and_then(|c| c[1].parse().ok());
+        let receipt = lts_prover::confirmed_receipt(repo, file);
         return Ok((
-            r.status.success()
-                && (out.contains("\"verdict\": \"accepted\"")
-                    || out.contains("\"verdict\":\"accepted\"")
-                    || out.contains("RECEIPT_CONFIRMED")),
+            r.status.success() && receipt.is_some(),
             tail(&out, 2500),
-            seq,
+            receipt.and_then(|r| r.0),
             start.elapsed().as_secs_f64(),
         ));
     }
@@ -333,7 +348,38 @@ fn verify(
                 .any(|c| matches!(c, std::path::Component::ParentDir)),
         "Unsafe repo path"
     );
+    anyhow::ensure!(
+        repo.starts_with("proofs/") && repo.ends_with(".lean"),
+        "Expected proofs/*.lean path"
+    );
+    use fs2::FileExt;
+    let stage_lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(std::env::temp_dir().join(format!("oma_stage_{}.lock", hash(repo))))?;
+    let compiler_lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(
+            std::env::temp_dir().join(if oma.join(".oma/slots/fc_0").is_dir() {
+                "oma_live_slot_0.lock"
+            } else {
+                "oma_live_check.lock"
+            }),
+        )?;
+    compiler_lock.lock_exclusive()?;
+    stage_lock.lock_exclusive()?;
     let staged = oma.join(repo);
+    anyhow::ensure!(
+        !staged
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink()),
+        "Refusing symlink staging path"
+    );
     fs::create_dir_all(staged.parent().unwrap())?;
     let previous = fs::read(&staged).ok();
     fs::copy(file, &staged)?;
@@ -478,10 +524,14 @@ fn problem(item: &V, cfg: &V, oma: &Path, proofs: &Path, live: bool) -> Result<V
             )?;
             lean += sec;
             if ok {
-                verdict = "accepted";
+                verdict = if live {
+                    "receipted"
+                } else {
+                    "locally_verified"
+                };
                 seq = receipt;
                 sha = hash(&code)[..16].into();
-                note = format!("accepted on iter {it}");
+                note = format!("{verdict} on iter {it}; leaderboard credit not verified");
                 break;
             }
             messages.push(json!({"role":"assistant","content":reply}));
@@ -489,7 +539,7 @@ fn problem(item: &V, cfg: &V, oma: &Path, proofs: &Path, live: bool) -> Result<V
         }
     }
     Ok(
-        json!({"problem_id":item["id"],"repo_path":item["repo_path"],"target_type":item["target_type"],"bucket":item["bucket"],"difficulty":item["difficulty"],"utility":item["utility"],"liquid_points_worth":item["liquid_points"],"provider":provider,"model":model,"triage_model":cfg["triage_model"],"verdict":verdict,"liquid_points_earned":if verdict=="accepted"{n(item,"liquid_points") as u64}else{0},"receipt_seq":seq,"attempts":attempts,"lean_seconds":round(lean,2),"wall_seconds":round(start.elapsed().as_secs_f64(),2),"usage":usage.value(),"triage_usage":tu.value(),"est_usd":round(usage.cost(model,cfg)+tu.cost(triage,cfg),6),"note":note,"proof_sha256":sha}),
+        json!({"problem_id":item["id"],"repo_path":item["repo_path"],"target_type":item["target_type"],"bucket":item["bucket"],"difficulty":item["difficulty"],"utility":item["utility"],"liquid_points_worth":item["liquid_points"],"provider":provider,"model":model,"triage_model":cfg["triage_model"],"verdict":verdict,"liquid_points_earned":0,"credit_verified":false,"estimated_points_if_credited":if verdict=="receipted" || verdict=="locally_verified"{n(item,"liquid_points") as u64}else{0},"receipt_seq":seq,"attempts":attempts,"lean_seconds":round(lean,2),"wall_seconds":round(start.elapsed().as_secs_f64(),2),"usage":usage.value(),"triage_usage":tu.value(),"est_usd":round(usage.cost(model,cfg)+tu.cost(triage,cfg),6),"note":note,"proof_sha256":sha}),
     )
 }
 pub fn run(
@@ -502,6 +552,8 @@ pub fn run(
     live: bool,
     id: Option<String>,
 ) -> Result<()> {
+    let oma_owned = oma.canonicalize()?;
+    let oma = oma_owned.as_path();
     let cfg = read(config)?;
     let id = id.unwrap_or_else(|| {
         format!(
@@ -515,6 +567,7 @@ pub fn run(
     let dir = runs.join(&id);
     let proofs = dir.join("proofs");
     fs::create_dir_all(&proofs)?;
+    let proofs = proofs.canonicalize()?;
     let mut saved = cfg.clone();
     saved["benchmark"] = json!(benchmark);
     saved["live_submit"] = json!(live);

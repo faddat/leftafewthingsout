@@ -54,3 +54,13 @@ Intentional migration differences:
 
 Original scripts were copied to `/private/tmp/receipts-ref` for migration reference.
 No live submissions or verifier runs are part of building this crate.
+
+Storage and verifier hardening: successful receipt batches replace the TSV atomically
+under the archive lock, with file and directory fsync. Each response first creates an
+immutable `transactions/<timestamp>_<nonce>.json` containing response, signed manifest,
+and per-file digest metadata for manual recovery if updating derived JSONL/TSV fails.
+The separate files are not one filesystem transaction. Unknown/duplicate receipt paths
+and tab/newline-bearing fields fail closed. Signing has a 60-second timeout; remote
+verdict framing uses a fresh random marker and requires both delimiters. Local staging
+rejects symlink targets and directories outside the checkout. Queue disappearance is
+not success unless a matching content receipt exists.

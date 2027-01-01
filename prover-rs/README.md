@@ -64,3 +64,13 @@ failures, so a bounded run cannot silently become unbounded. Without `--watch`,
 the process exits when the current feeds are exhausted. Existing `dry_checked`
 ledger records do not prevent later real submission. Live mode retains the
 pipeline TSV ledger, triage JSONL, status JSON, log and exclusive file lock.
+
+Verification/credit distinction: current trials use `locally_verified` for dry
+compiler success and `receipted` for a successful live helper call with an exact
+path-and-SHA256 match in the durable receipt TSV. Neither proves leaderboard
+credit: `liquid_points_earned` stays zero and `credit_verified` stays false;
+`estimated_points_if_credited` carries the catalog estimate separately. Receipt
+sequence numbers come from the matching TSV row, not unrelated batch output.
+Reuse submissions also require an exact durable receipt match. Dry checks share
+the receipt helper's compiler-slot and per-path locks; timeouts kill their
+process group. Relative proof/helper paths are resolved before changing cwd.

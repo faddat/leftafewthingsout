@@ -246,9 +246,17 @@ fn submit(args: &Args, repo: &Path, target: &str, file: &Path) -> Result<String>
         "missing Rust receipt helper: {}",
         binary.display()
     );
-    let mut child = Command::new(binary)
+    let binary = binary.canonicalize()?;
+    let file = file.canonicalize()?;
+    let mut command = Command::new(binary);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command
         .args([target])
-        .arg(file)
+        .arg(&file)
         .current_dir(repo)
         .env("OMA_REPO", repo)
         .env("OMA_SUBMIT", "site")
@@ -277,14 +285,16 @@ fn submit(args: &Args, repo: &Path, target: &str, file: &Path) -> Result<String>
                 "receipt helper failed: {}",
                 tail(&output, 2000)
             );
-            anyhow::ensure!(
-                output.contains("RECEIPT_CONFIRMED") || output.contains("SKIP_ALREADY_RECEIPTED"),
-                "helper exited without confirmed receipt: {}",
-                tail(&output, 2000)
-            );
-            return Ok(output);
+            let receipt = lts_prover::confirmed_receipt(target, &file).context(
+                "helper exited without durable receipt matching target and proof SHA256",
+            )?;
+            return Ok(receipt.1);
         }
         if start.elapsed() >= Duration::from_secs(args.timeout) {
+            #[cfg(unix)]
+            unsafe {
+                libc::kill(-(child.id() as i32), libc::SIGKILL);
+            }
             let _ = child.kill();
             let _ = child.wait();
             anyhow::bail!(

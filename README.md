@@ -31,6 +31,7 @@ For an existing SSH service, run `lts-fleet offer-ssh NEW_PRIVATE_PATH` on the w
 - [Hub](hub-rs/README.md) manages ranges, public contributions and the ledger.
 - [CPU and RAM](worker-rs/README.md) and [GPU](gpu-rs/README.md) workers save progress locally. Each needs its own state directory. A screening candidate still needs verification.
 - [Searches](sweep-rs/README.md) cover NVMe, bounded integer searches and Lean.
+- [Artifact audits](artifact-rs/README.md) compare exported files and produce local TSV and Markdown reports without contacting external services.
 - [Intake](intake-rs/README.md), [provers](prover-rs/README.md) and [receipts](receipts-rs/README.md) handle discovery, proof attempts and coordinator submission. Only the coordinator should have signing keys.
 - [Lab notes](LAB_NOTES.md) record historical campaigns. Commands there may reference retired tools.
 

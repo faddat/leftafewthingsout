@@ -64,3 +64,126 @@ and tab/newline-bearing fields fail closed. Signing has a 60-second timeout; rem
 verdict framing uses a fresh random marker and requires both delimiters. Local staging
 rejects symlink targets and directories outside the checkout. Queue disappearance is
 not success unless a matching content receipt exists.
+
+## Recovering an interrupted submission
+
+There is currently **no Rust recovery-write, journal replay, receipt lookup, dry-run submit,
+queue-list, or queue-cancel command** in this crate. `--help` is informational, but
+`submit_files`, both batch submitters, `flush_submit_queue`, and both check helpers
+can contact the site. In particular, `flush_submit_queue` is a live sender, not a
+repair tool. The read-only `receipt_integrity_audit` described below compares local
+evidence; it cannot establish remote outcomes or repair records. Do not use a live
+helper to discover whether an earlier request landed.
+
+The local write order after receiving a response is:
+
+1. Persist `transactions/<timestamp>_<nonce>.json` under `.archive.lock`.
+2. Replace `raw_responses.jsonl` with its previous contents plus that response.
+3. Validate receipt paths and fields, then atomically replace `receipts.tsv` with
+   all rows for the response (creating its header first if necessary).
+4. The queue caller removes acknowledged tickets, including explicitly rejected
+   tickets. Proof snapshots are retained.
+
+A transaction can therefore exist without a TSV row. It can also record an HTTP
+error, an unsuccessful response, or a response rejected by local validation; its
+existence alone does not prove acceptance. Conversely, a request can reach the site
+before the client receives or persists any response. No transaction file does not
+prove that no submission occurred. A timestamp in `oma_live_last_post.ts` indicates
+an attempt was about to start, not that a receipt was issued.
+
+For a concrete recovery:
+
+1. Pause every producer and queue consumer using the same checkout/receipt directory,
+   including independent batch submitters. Wait for in-flight helpers to finish or
+   reconcile their outcome. Do not delete lock files: removing a pathname does not
+   release an existing process's lock. The queued sender holds the submission lock
+   before acquiring the archive lock; any future repair utility must use that order.
+   Manual editing is appropriate only after all writers are stopped.
+2. Make private copies of `transactions/`, `raw_responses.jsonl`, `receipts.tsv`, and
+   `$OMA_REPO/submit_queue/` outside the repository. Keep the originals for evidence;
+   these contain submission metadata and signed manifests. Never copy private keys.
+3. Inspect the relevant transaction as JSON. Match its nonce to the manifest and its
+   `files[].path` and `files[].sha256` to the exact queued artifact. A transaction
+   retains digests and PR numbers, not artifact contents. Use the queue proof snapshot
+   or preserved original bytes; do not substitute a later edited proof. A signed
+   manifest describes the request, not an independently authenticated site response.
+4. Recover receipt rows only from a well-formed `code: 200`, `response.ok: true`
+   transaction whose response paths are unique, valid repository paths, and present
+   in `files`. Preserve `response.mode` exactly. Treat a non-live mode as non-live;
+   never convert it to live credit. An absent path, conflicting sequence, malformed
+   field, or missing response needs separate reconciliation rather than an invented
+   receipt. Reject embedded tabs/newlines in every TSV field.
+5. Build missing TSV rows using the table below. Compare complete rows against the
+   existing ledger before adding them; do not duplicate a previously written batch.
+   Preserve unrelated and rejected rows. Review a new file, then replace the ledger
+   atomically on the same filesystem, retaining the backup. The current Rust binaries
+   cannot perform this offline repair; an operator must use an appropriate editor or
+   separately reviewed repair utility. Do not rerun a sender as a substitute.
+6. Reconcile queue tickets by **both repository path and SHA-256**, not filename or
+   PR number alone. Move only tickets whose exact content has a confirmed terminal
+   outcome to a private reconciliation archive. Preserve proof copies. Keep rejected
+   tickets/evidence separate from accepted receipts; an explicit rejection is not a
+   successful proof submission. Leave unresolved tickets quarantined outside the
+   active queue so another sender cannot accidentally retry them. Existing queued
+   tickets are not rechecked against the ledger when a different caller drains them.
+7. If the transaction is missing or ambiguous, use an authorized site receipt lookup
+   or maintainer reconciliation outside these tools before deciding whether to retry.
+   Record that outcome and the exact path/digest/sequence. Resume writers only after
+   ledger and queue agree. Local receipt recovery does not establish leaderboard
+   credit or trigger downstream public-credit reporting automatically.
+
+| TSV column | Source |
+|---|---|
+| `timestamp` | transaction `ts` |
+| `submission_id` | `response.submission` |
+| `mode` | `response.mode`, unchanged |
+| `pr_number` | matching `files[].pr` |
+| `path` | response entry `path`, matched to `files[].path` |
+| `sha256` | matching `files[].sha256` |
+| `status` | `receipt` for `response.receipts[]`; exact `reason` for `response.rejected[]` |
+| `receipt_seq` | `seq` for a receipt; `receipt` for a rejected entry |
+
+For acceptance tracking, only `receipt`, `already_received`, and
+`identical_to_an_earlier_receipt` are recognized by the local helper. A usable public
+receipt additionally needs live mode and a numeric sequence; a blank sequence must
+not be fabricated. If rebuilding JSONL as well, copy the transaction response,
+manifest, signature, timestamp, and HTTP code unchanged, taking `submission` and
+`mode` from the response. TSV and JSONL remain derived views of preserved evidence;
+repairing one does not make the multi-file update transactional.
+
+## Read-only offline integrity audit
+
+An additional standalone Rust binary inspects local recovery evidence without calling
+any signing/submission code:
+
+```
+receipt_integrity_audit --receipts-dir /private/recovery/receipts --queue-dir /private/recovery/queue
+```
+
+Both directories must already exist and must be explicitly selected. It prints a
+JSON report to stdout and creates no files or locks, makes no network requests, and
+runs no subprocesses. Use a stable private copy or stop writers first; this is not a
+transactional snapshot. The command was compiled, not run against live data.
+
+It checks transaction JSON structure, manifest/path/digest agreement, duplicate or
+unknown response paths, numeric acceptance sequences, exact transaction-to-ledger
+rows, malformed/duplicate ledger rows, conflicting receipt sequences, and queued
+artifact byte digests against local terminal records. Queue items with recorded
+outcomes are flagged for manual reconciliation. Ledger rows without transactions
+are notices because pre-migration records may legitimately have no journal. A queued
+artifact without evidence is explicitly unresolved, not declared safe to retry.
+
+Queue proof paths must be absolute and resolve inside the supplied queue directory.
+Artifacts outside it are not read. When auditing a copy whose tickets still reference
+the original queue, rewrite **only the copied ticket paths** to the corresponding
+copied proof snapshots after checking the mapping; otherwise the audit reports them
+as invalid. Preserve the untouched original evidence. Relative paths also report an
+ambiguity instead of depending on the audit process's working directory.
+
+Exit codes: `0` means no detected issues in the supplied evidence, `2` means the JSON
+report contains issues, and `1` means arguments or required input access failed.
+Notices can remain with exit `0`. Missing local evidence does not prove no remote POST
+occurred. The audit does not authenticate signatures or responses, query the site,
+verify leaderboard credit, inspect `raw_responses.jsonl`, repair anything, remove
+queue tickets, or replay transactions. All repair/reconciliation steps above remain
+manual; there is still no offline replay or repair command.

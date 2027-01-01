@@ -48,3 +48,37 @@ ssh -o HostKeyAlias=worker.example -o StrictHostKeyChecking=yes -p 7422 account@
 Replace the alias and account with the worker's real known-hosts entry and
 account. If the endpoint cannot bind, the client cannot create the tunnel.
 The hub's heartbeat channel does not provide remote command execution.
+
+## Startup checks and ticket handling
+
+From the repository root, build with
+`cargo build --offline --release --manifest-path lts_harness/fleet-rs/Cargo.toml`.
+The earlier shorter build path assumes the current directory is `lts_harness`.
+The Rust launcher does not bundle `dumbpipe`; install a compatible version that
+supports `listen-tcp --host` and `connect-tcp --addr` before using it.
+
+Ticket files must be regular files, at most 8 KiB including whitespace, containing
+one alphanumeric `endpoint…` ticket of 50–4096 characters. On Unix, input files
+must not grant any group or other permissions; use mode 0600. New SSH ticket files
+are created with mode 0600 and never overwrite an existing path. Their parent
+directory must already exist. Keep that directory private as well.
+
+`Opening … tunnel` announces a launch attempt, not a successful connection.
+After opening a hub tunnel, verify `http://127.0.0.1:7420/health` from the worker
+before starting compute. If a process already occupies the selected local port,
+choose another port and configure the worker's `LTS_HUB` URL to match. On the hub
+machine itself, connect directly to the already-running hub rather than starting
+a competing tunnel on its port. SSH readiness is established by the normal SSH
+connection with host-key verification, not by the launch message.
+
+Raw `dumbpipe` output is intentionally suppressed because it can contain private
+keys. Only validated endpoint tickets from its stderr are saved in `offer-ssh`
+mode. A changed output format may prevent ticket discovery; no successful ticket
+save is claimed in that case. Do not paste raw debug logs into shared channels.
+The underlying `connect-tcp` interface requires its ticket as a process argument,
+so it can be visible to sufficiently privileged local process inspection. Use a
+trusted local account/machine; this launcher does not hide argv from the OS.
+
+A stopped listener invalidates the usefulness of its saved ticket until that same
+endpoint is available again. `offer-ssh` starts a fresh endpoint and requires a new
+output file each time; do not silently reuse a previous listener's ticket.

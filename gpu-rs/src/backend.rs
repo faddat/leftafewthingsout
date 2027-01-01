@@ -59,12 +59,17 @@ mod imp {
             })
         }
     }
-    pub fn hot() -> bool {
+    pub fn thermal() -> Option<u8> {
         use objc::{class, msg_send, sel, sel_impl};
         objc::rc::autoreleasepool(|| unsafe {
             let info: *mut objc::runtime::Object = msg_send![class!(NSProcessInfo), processInfo];
             let state: isize = msg_send![info, thermalState];
-            state >= 2
+            match state {
+                0 => Some(0),
+                1 => Some(1),
+                2 | 3 => Some(2),
+                _ => None,
+            }
         })
     }
 }
@@ -120,19 +125,60 @@ mod imp {
             Ok(result)
         }
     }
-    pub fn hot() -> bool {
-        let Ok(zones) = std::fs::read_dir("/sys/class/thermal") else {
-            return false;
-        };
-        zones
-            .flatten()
-            .filter(|z| z.file_name().to_string_lossy().starts_with("thermal_zone"))
-            .any(|z| {
-                std::fs::read_to_string(z.path().join("temp"))
-                    .ok()
-                    .and_then(|s| s.trim().parse::<u64>().ok())
-                    .is_some_and(|t| t >= 80000)
-            })
-    }
 }
 pub use imp::*;
+
+// Compile this parser on macOS too; only Linux calls it. Missing, malformed,
+// zero/sentinel and implausible readings never count as evidence of cooling.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn linux_thermal() -> Option<u8> {
+    let mut readings = Vec::new();
+    let mut read = |path: std::path::PathBuf| {
+        if let Some(t) = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .filter(|t| (1..=150_000).contains(t))
+        {
+            readings.push(t);
+        }
+    };
+    if let Ok(zones) = std::fs::read_dir("/sys/class/thermal") {
+        for z in zones
+            .flatten()
+            .filter(|z| z.file_name().to_string_lossy().starts_with("thermal_zone"))
+        {
+            read(z.path().join("temp"));
+        }
+    }
+    // GPU/CPU sensors are often exposed only by hwmon (e.g. amdgpu/coretemp).
+    if let Ok(devices) = std::fs::read_dir("/sys/class/hwmon") {
+        for device in devices.flatten() {
+            if let Ok(files) = std::fs::read_dir(device.path()) {
+                for file in files.flatten() {
+                    let name = file.file_name();
+                    let name = name.to_string_lossy();
+                    if name
+                        .strip_prefix("temp")
+                        .and_then(|s| s.strip_suffix("_input"))
+                        .is_some_and(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
+                    {
+                        read(file.path());
+                    }
+                }
+            }
+        }
+    }
+    readings.into_iter().max().map(|t| {
+        if t >= 80_000 {
+            2
+        } else if t >= 70_000 {
+            1
+        } else {
+            0
+        }
+    })
+}
+#[cfg(target_os = "linux")]
+pub fn thermal() -> Option<u8> {
+    linux_thermal()
+}

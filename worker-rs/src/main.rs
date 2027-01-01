@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+mod macos;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -104,6 +106,10 @@ fn available_memory() -> u64 {
             .unwrap_or(0)
             * 1024;
     }
+    #[cfg(target_os = "macos")]
+    if let Some(bytes) = macos::available_memory() {
+        return bytes;
+    }
     if cfg!(target_os = "macos") {
         if let Some(s) = command("vm_stat", &[]) {
             let page = s
@@ -141,9 +147,21 @@ fn load() -> f64 {
             .and_then(|s| s.split_whitespace().next().and_then(|s| s.parse().ok()))
             .unwrap_or(0.0);
     }
+    #[cfg(target_os = "macos")]
+    if let Some(value) = macos::load() {
+        return value;
+    }
     command("sysctl", &["-n", "vm.loadavg"])
         .and_then(|s| s.split_whitespace().find_map(|s| s.parse::<f64>().ok()))
-        .unwrap_or(0.0)
+        .unwrap_or_else(|| {static WARN:std::sync::Once=std::sync::Once::new();WARN.call_once(||eprintln!("load telemetry unavailable (native and sysctl); load-based backoff disabled, memory and thermal guards remain"));0.0})
+}
+fn mac_memory_pressure() -> Option<u32> {
+    #[cfg(target_os = "macos")]
+    if let Some(level) = macos::memory_pressure() {
+        return Some(level);
+    }
+    command("sysctl", &["-n", "kern.memorystatus_vm_pressure_level"])
+        .and_then(|s| s.trim().parse::<u32>().ok())
 }
 // Sample CPU/package sensors at most once per two seconds across all threads.
 fn linux_thermal() -> (Option<u32>, bool) {
@@ -294,10 +312,9 @@ fn pressure() -> bool {
                         .is_some_and(|v| v < 100)
             })
         });
-        pressured |= command("sysctl", &["-n", "kern.memorystatus_vm_pressure_level"])
-            .and_then(|s| s.trim().parse::<u32>().ok())
-            .map(|level| level > 1)
-            .unwrap_or(false);
+        pressured |= mac_memory_pressure().map(|level|level>1).unwrap_or_else(||{
+            static WARN:std::sync::Once=std::sync::Once::new();WARN.call_once(||eprintln!("macOS memory-pressure level unavailable (native and sysctl); using available-memory guard"));false
+        });
     }
     *cache = Some((Instant::now(), pressured));
     pressured

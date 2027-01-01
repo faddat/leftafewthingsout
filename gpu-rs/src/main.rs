@@ -82,9 +82,23 @@ fn bounds(l: &Value) -> Result<(u64, u64)> {
     Ok((lo, hi))
 }
 fn backoff() {
-    while backend::hot() {
-        eprintln!("thermal pressure: pausing GPU");
+    let mut cooling = false;
+    let mut polls = 0u64;
+    loop {
+        let thermal = backend::thermal();
+        match thermal {
+            Some(0) => return,
+            Some(1) if !cooling => {
+                thread::sleep(Duration::from_millis(500));
+                return;
+            }
+            _ => cooling = true,
+        }
+        if polls % 12 == 0 {
+            eprintln!("GPU paused: thermal state {thermal:?}; waiting for nominal/cool telemetry");
+        }
         thread::sleep(Duration::from_secs(5));
+        polls = polls.wrapping_add(1);
     }
 }
 fn number(name: &str, default: u64) -> Result<u64> {
@@ -140,6 +154,7 @@ fn main() -> Result<()> {
             "resume hub or peer changed: use original settings or a fresh state directory".into(),
         );
     }
+    backoff();
     let gpu = backend::Gpu::new()?;
     loop {
         backoff();
@@ -172,7 +187,9 @@ fn main() -> Result<()> {
             }
             state.next = start + count as u64;
             save(&path, &state)?;
-            thread::sleep(Duration::from_millis(100));
+            // Brief compositor yield; the next iteration checks pressure before
+            // submitting another dispatch rather than imposing a fixed duty cap.
+            thread::sleep(Duration::from_millis(10));
         }
         event(
             &dir,

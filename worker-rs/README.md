@@ -97,3 +97,12 @@ already-running lanes yield as the budget falls. At 82°C work pauses until
 below 72°C, independently of memory/load pressure hysteresis. Sextic table
 construction is single-threaded and retains the existing pressure guard.
 Missing thermal telemetry leaves the configured budget in effect.
+
+macOS telemetry first uses native `getloadavg`, `sysctlbyname`, and Mach
+`host_statistics(HOST_VM_INFO)` with `getpagesize`, retaining command
+fallbacks. Native free-page accounting includes speculative pages once.
+These calls obey the process sandbox and cannot override denied kernel
+access. If both load sources fail, or the memory-pressure level cannot be
+read, a one-time warning identifies the degraded guard. Available-memory
+and pmset thermal checks remain; failure of both memory-stat sources
+continues to pause work. Native telemetry changes were compiled only.

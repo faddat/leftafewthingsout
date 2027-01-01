@@ -1,7 +1,7 @@
 //! Loopback-only Iroh transport launcher. SSH continues to authenticate both endpoints.
 use std::{
     env, fs,
-    io::{self, BufRead, Write},
+    io::{self, BufRead, Read, Write},
     net::{Ipv4Addr, SocketAddrV4, TcpListener},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -13,17 +13,32 @@ fn addr(port: u16) -> SocketAddrV4 {
     SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)
 }
 
+fn valid_ticket(t: &str) -> bool {
+    t.starts_with("endpoint")
+        && (50..=4096).contains(&t.len())
+        && t.bytes().all(|b| b.is_ascii_alphanumeric())
+}
 fn ticket(path: &Path) -> Result<String> {
-    let raw = fs::read_to_string(path)?;
-    let t = raw.trim();
-    if !t.starts_with("endpoint")
-        || t.len() < 50
-        || t.len() > 4096
-        || !t.bytes().all(|b| b.is_ascii_alphanumeric())
+    let file = fs::File::open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err("ticket must be a regular file".into());
+    }
+    #[cfg(unix)]
     {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o077 != 0 {
+            return Err(
+                "ticket file is accessible to other users; set its permissions to 0600".into(),
+            );
+        }
+    }
+    let mut raw = String::new();
+    file.take(8193).read_to_string(&mut raw)?;
+    if raw.len() > 8192 || !valid_ticket(raw.trim()) {
         return Err("invalid Iroh endpoint ticket".into());
     }
-    Ok(t.to_owned())
+    Ok(raw.trim().to_owned())
 }
 fn save(path: &Path, t: &str) -> Result<()> {
     let mut opts = fs::OpenOptions::new();
@@ -46,16 +61,27 @@ fn main() -> Result<()> {
         );
         return Ok(());
     };
+    if mode == "--help" || mode == "-h" {
+        println!(
+            "lts-fleet hub|ssh [ticket-file] [local-port]\nlts-fleet offer-ssh NEW-ticket-file"
+        );
+        return Ok(());
+    }
+    if args.len() > 3 {
+        return Err("too many arguments; use --help".into());
+    }
     let default = match mode.as_str() {
         "hub" => 7420,
         "ssh" | "offer-ssh" => 7422,
         _ => return Err("unknown transport".into()),
     };
-    let path = args.get(1).map(PathBuf::from).unwrap_or_else(|| {
-        PathBuf::from(env::var_os("HOME").unwrap_or_default())
+    let path = if let Some(path) = args.get(1) {
+        PathBuf::from(path)
+    } else {
+        PathBuf::from(env::var_os("HOME").ok_or("HOME is unset; provide an explicit ticket file")?)
             .join(".config/leftafewthingsout")
             .join(format!("{mode}_ticket.txt"))
-    });
+    };
     let mut pipe = Command::new("dumbpipe");
     pipe.stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -63,6 +89,13 @@ fn main() -> Result<()> {
     if mode == "offer-ssh" {
         if args.len() != 2 || path.exists() {
             return Err("provide a new private ticket path".into());
+        }
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        if !parent.is_dir() {
+            return Err("ticket parent directory must already exist".into());
         }
         std::net::TcpStream::connect_timeout(&addr(22).into(), Duration::from_secs(2))?;
         pipe.args(["listen-tcp", "--host", "127.0.0.1:22"]);
@@ -84,11 +117,19 @@ fn main() -> Result<()> {
     let mut saved = false;
     // dumbpipe may print its generated private key to stderr. Never relay its raw logs.
     let reader = io::BufReader::new(child.stderr.take().unwrap());
-    for line in reader.lines().map_while(std::result::Result::ok) {
+    for line in reader.lines() {
+        let line = match line {
+            Ok(line) => line,
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("could not read dumbpipe status output".into());
+            }
+        };
         if mode == "offer-ssh" && !saved {
             if let Some(t) = line
                 .split(|c: char| !c.is_ascii_alphanumeric())
-                .find(|s| s.starts_with("endpoint") && s.len() >= 50)
+                .find(|s| valid_ticket(s))
             {
                 if let Err(e) = save(&path, t) {
                     let _ = child.kill();
@@ -107,7 +148,12 @@ fn main() -> Result<()> {
         }
     }
     if !child.wait()?.success() {
-        return Err("dumbpipe exited unsuccessfully".into());
+        return Err("dumbpipe exited unsuccessfully; check the executable version, network availability, and local port".into());
+    }
+    if mode == "offer-ssh" && !saved {
+        return Err(
+            "dumbpipe exited without emitting a valid endpoint ticket; no ticket was saved".into(),
+        );
     }
     Ok(())
 }

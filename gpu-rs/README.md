@@ -25,9 +25,18 @@ writes; crashes may duplicate candidate records, but do not skip their range.
 Keep state attached to its original hub allocator and do not clone it across
 hosts. A local advisory lock prevents simultaneous use of one state directory.
 
-Between dispatches the worker pauses on macOS serious/critical thermal pressure
-or a Linux thermal-zone reading >=80 C, and always yields 100 ms. Linux systems
-without exposed thermal-zone telemetry have only the fixed yield. A submitted
-GPU dispatch cannot be preempted by this process; reduce the batch for tighter
-responsiveness. GPU device/shader execution must be validated separately from
-Rust compilation; compile-only validation does not establish hardware results.
+Before GPU initialization and between dispatches, the worker pauses on macOS
+serious/critical thermal pressure or a Linux sensor reading >=80 C. Linux reads
+both thermal-zone and hwmon temperature inputs; unavailable, malformed, zero,
+negative and implausible readings do not establish a cool state. With no valid
+telemetry the worker pauses rather than dispatching. It rechecks every five
+seconds and logs once per minute. After a hot or unknown state it resumes only
+at macOS nominal pressure or Linux readings below 70 C, avoiding rapid cycling.
+These are system sensors and do not guarantee dedicated GPU junction coverage.
+
+Each dispatch is followed by a brief 10 ms compositor yield, then another
+pressure check before the next dispatch. Healthy telemetry imposes no fixed
+duty cap; warm telemetry adds a 500 ms delay. A submitted GPU dispatch cannot
+be preempted by this process; reduce the batch for tighter responsiveness.
+GPU device/shader execution must be validated separately from Rust compilation;
+compile-only validation does not establish hardware results.

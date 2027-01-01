@@ -36,3 +36,9 @@ For an existing SSH service, run `lts-fleet offer-ssh NEW_PRIVATE_PATH` on the w
 - [Lab notes](LAB_NOTES.md) record historical campaigns. Commands there may reference retired tools.
 
 The previous mobile and Windows launchers are retired. Native app packaging is still in progress. External programs including Lean, SSH, curl and dumbpipe are needed by the corresponding features.
+
+## Verification dependencies
+
+The Rust prover and receipt helper call the upstream Lean checkout's `tools/check.sh`. That checker still requires Python 3 for `tools/lint.py` and `tools/proof_checkout.py`. Keep those files together in the upstream checkout on each verification host.
+
+Before using the public relay, build its default checker from the harness root with `cargo build --release --manifest-path receipts-rs/Cargo.toml --bin remote_check_and_submit`. Set `LTS_REMOTE_CHECK` to an absolute executable path if the checker is installed elsewhere. The relay previews by default. Only the coordinator should enable live actions.

@@ -259,3 +259,25 @@ Exact ownership-verified `audit_agy_arms.py` (`227` unique full roots = **`+8,25
    - **`jacob-asrock-z690mitx` (`24C / 62 GiB / Intel UHD 770`):** Live over encrypted Iroh QUIC via hardened `join.bash` at **`87.0%` CPU**, actively crunching leased disjoint `oeis-a085053` block (`60.01B → 60.035B`, `leases_issued=2`).
    - **`onnig-z690mitxax` (Hub v3.1, `16C / 62 GiB / Intel UHD 770`):** Load `10.71`, `31.2 GiB` RAM available (`0B` swap), `7` Lean procs, OpenCL GPU `round=2340` (`10.613B` / `10.307B`), `191` curated roots in Public BYO-LLM queue.
    - **`macbook-m2-max` (`12C / 64 GiB / Apple M2 Max Metal`):** Load `19.78` (60FPS Visualizer smooth!), **`89%` RAM free**, **`113 GiB` SSD free**, optimized Metal GPU v2 zoomed through **`9,240` rounds in 13 minutes (`2.92B` / `1.71B`)**, `17 GiB` MITM `f=38,400`, PARI/GP Brocard `n=32,000`.
+
+### Live Checkpoint — 2027-01-02 01:33 (+07:00) — Cycle 12: **`+9,113` Liquid Pts (`254` Full Roots! `+856` in 15 min) + 100% GREEN Dual-Platform Android APK & iOS CI + `V2-B1` Breaks `51` Solo Receipts (`2,334` Pts)!**
+Exact ownership-verified `audit_agy_arms.py` (`254` unique full roots = **`+9,113` 100%-liquid points**; **`+26` new SSH-signed receipts in 15 minutes** → `2,776` total in `receipts.tsv`!):
+
+| Arm | Model | Unique Roots | Liquid Pts | Non-Cache Tokens | **Pts / 1M Non-Cache Tok** | **Pts / 1M Total Tok** | vs `v1` (`18.11`) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **V2-B** | **`Gemini Neon (Medium)`** | **113** (+15) | **4,266** (+476) | 6,968,386 | **612.19** (**#1!**) | **14.71** (**#1!**) | **`33.8×`** |
+| **V2-A** | `Gemini Hydrogen (Medium)` | 99 (+9) | 3,363 (+238) | 8,884,514 | 378.52 | 8.05 | **`20.9×`** |
+| **V2-C** | `Gemini Carbon (Medium)` | 42 (+3) | 1,484 (+142) | 6,930,356 | 214.13 | 7.84 | **`11.8×`** |
+
+#### Key Milestones & Findings in Cycle 12
+1. **100% GREEN Dual-Platform Mobile CI/CD (`run 53178770415`):**
+   - `Test Mobile Engines & Typecheck` (`26s`), `Build Android APK (GLES 3.1 GPU v3 + CPU + LLM)` (`6m21s`), and `Build iOS App (Apple Metal GPU v3 + CPU + LLM)` (`18m22s`) **ALL PASSED GREEN** in the same run, publishing both `leftafewthingsout-android-apk` and `leftafewthingsout-ios-simulator` artifacts!
+2. **Streamlined 1-Command Onboarding (`README.md`, `join.bash`, `windows/join_swarm.ps1`):**
+   - Trimmed `README.md` (`160 → 89` lines) to a single zero-flag hardened `curl --proto '=https' --tlsv1.2 -fsSL .../join.bash | bash` entrypoint with transparent ranking/credit disclosure at the bottom.
+3. **Proof Milestones & Wave 8 Reload (`211` Fresh 404-Verified Roots):**
+   - **`V2-B1` (`Neon Med`)** crossed **`51` solo receipts = `2,334` liquid points solo** (`mo-106359-c2` `seq=215065` + `oeis-a308471-c2` `seq=215067`); **`V2-B3` (`Neon Med`)** crossed **`30` solo receipts = `1,335` pts**; **Cascade Rescue #14** (`mo-364769-c2`, `seq=215005`, `+46` pts) landed cleanly (`13 / 14 = 92.9%` rescue rate!).
+   - Harvested `1,097` statements from the latest 80 commits (`newest=18:17:12Z`) → **`211` HTTP-HEAD 404-verified open roots** synced to Public Hub `/public/queue/sync` and dispatched across `V2-B2`, `V2-A1`, `V2-A3`, and `V2-A4`.
+4. **3-Node Encrypted Iroh QUIC Fleet (`52` Cores / `188 GiB` RAM / `3` GPUs — Zero OOM):**
+   - **`jacob-asrock-z690mitx` (`24C / 62 GiB / Intel UHD 770`):** **`88.2%` CPU** over encrypted Iroh QUIC.
+   - **`onnig-z690mitxax` (Hub v3.1, `16C / 62 GiB / Intel UHD 770`):** Load `7.47`, **`36.39 GiB` RAM available (`0B` swap)**, OpenCL GPU `round=2620` (`10.687B` / `10.343B`).
+   - **`macbook-m2-max` (`12C / 64 GiB / Apple M2 Max Metal`):** Load `11.09`, **`90%` RAM free (`0` new pageouts)**, `112 GiB` SSD free, Metal GPU v2 `round=16490` (`4.82B` / `2.66B`), `17 GiB` MITM advanced to **`epoch=1` (`abc=[1024..2046]`, `f=22,400`)**, PARI/GP Brocard `n=46,000`.

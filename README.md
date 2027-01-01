@@ -43,9 +43,9 @@ Exact ownership-verified [`audit_agy_arms.py`](./audit_agy_arms.py) against live
 | Experiment / Model Arm | Liquid Roots Landed | Liquid Points | Non-Cache Tokens | **Liquid Pts / 1M Non-Cache Tok** | **Liquid Pts / 1M Total Tok** |
 |---|---:|---:|---:|---:|---:|
 | `v1` Baseline (static catalogue, full-file scan) — Hydrogen Med | 1 | 38 | 2.10M | `18.11` | `0.71` |
-| `v2` Live (`leftafewthingsout` protocol) — **Neon Medium** (#1) | **98** | **3,790** | 6.17M | **`613.89`** (**`33.9×`**) | **`15.76`** |
-| `v2` Live (`leftafewthingsout` protocol) — **Hydrogen Medium** | **90** | **3,125** | 7.57M | **`413.04`** (**`22.8×`**) | **`9.10`** |
-| `v2` Live (`leftafewthingsout` protocol) — **Carbon Medium** | **39** | **1,342** | 6.21M | **`216.11`** (**`11.9×`**) | **`8.12`** |
+| `v2` Live (`leftafewthingsout` protocol) — **Neon Medium** (#1) | **113** | **4,266** | 6.97M | **`612.19`** (**`33.8×`**) | **`14.71`** |
+| `v2` Live (`leftafewthingsout` protocol) — **Hydrogen Medium** | **99** | **3,363** | 8.88M | **`378.52`** (**`20.9×`**) | **`8.05`** |
+| `v2` Live (`leftafewthingsout` protocol) — **Carbon Medium** | **42** | **1,484** | 6.93M | **`214.13`** (**`11.8×`**) | **`7.84`** |
 
 ---
 

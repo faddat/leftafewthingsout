@@ -154,37 +154,38 @@ def get_active_llm_workers():
         return workers
     try:
         mf = json.loads(MANIFEST_PATH.read_text())
-        for arm in mf.get("arms", []):
-            arm_name = arm.get("name", "")
-            model = arm.get("model", "")
-            for wid in arm.get("workers", []):
-                tr = BRAIN_DIR / wid / ".system_generated" / "logs" / "transcript.jsonl"
-                current_prob = "screening"
-                last_ts = 0
-                recent_status = "active"
-                if tr.exists():
-                    try:
-                        st = tr.stat()
-                        last_ts = int(st.st_mtime)
-                        age = time.time() - st.st_mtime
-                        recent_status = "working" if age < 180 else "idle"
-                        with tr.open("rb") as f:
-                            f.seek(0, os.SEEK_END)
-                            f.seek(max(0, f.tell() - 16384))
-                            chunk = f.read().decode("utf-8", errors="ignore")
-                            probs = re.findall(r"(?:mo|mse|oeis|arxiv)-[a-z0-9.\-]+", chunk)
-                            if probs:
-                                current_prob = probs[-1]
-                    except Exception:
-                        pass
-                workers.append({
-                    "id": wid[:8],
-                    "arm": arm_name,
-                    "model": model,
-                    "problem": current_prob,
-                    "status": recent_status,
-                    "last_ts": last_ts,
-                })
+        for w in mf.get("workers", []):
+            arm_name = w.get("arm", "")
+            role = w.get("role", arm_name)
+            model = w.get("model", "")
+            wid = w.get("conversation_id", "")
+            tr = BRAIN_DIR / wid / ".system_generated" / "logs" / "transcript.jsonl"
+            current_prob = "screening"
+            last_ts = 0
+            recent_status = "active"
+            if tr.exists():
+                try:
+                    st = tr.stat()
+                    last_ts = int(st.st_mtime)
+                    age = time.time() - st.st_mtime
+                    recent_status = "working" if age < 240 else "idle"
+                    with tr.open("rb") as f:
+                        f.seek(0, os.SEEK_END)
+                        f.seek(max(0, f.tell() - 24576))
+                        chunk = f.read().decode("utf-8", errors="ignore")
+                        probs = re.findall(r"(?:mo|mse|oeis|arxiv)-[a-z0-9.\-]+", chunk)
+                        if probs:
+                            current_prob = probs[-1]
+                except Exception:
+                    pass
+            workers.append({
+                "id": role.split()[0] if role else wid[:8],
+                "arm": arm_name,
+                "model": model,
+                "problem": current_prob,
+                "status": recent_status,
+                "last_ts": last_ts,
+            })
     except Exception:
         pass
     return workers

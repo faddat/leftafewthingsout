@@ -2,14 +2,25 @@
 
 Standalone crate porting `pari_z3_hunter.py`, `zero_token_lean_sweeper.py`, and
 `nvme_prime_engine.cpp`. Build with `cargo build --release --manifest-path
-lts_harness/sweep-rs/Cargo.toml`. No Python or C++ runtime is required.
+lts_harness/sweep-rs/Cargo.toml`. No Python, C++, PARI/GP, or Z3 runtime is required.
 
 ## Binaries
 
-* `pari-z3-hunter [LOG] [--once] [--gp PATH] [--stack 2G]` runs the original three
-  PARI/GP programs in sequence. It needs `gp` installed. The legacy script contained
-  no Z3 or Wall-Sun-Sun implementation despite its names; neither is invented here.
-  Default behavior repeats the programs with a five-second pause between rounds.
+* `pari-z3-hunter [LOG] [--once]` implements the original three searches directly
+  in Rust: factorial square checks for Brocard-Ramanujan (`num-bigint` arithmetic
+  and integer square root), a prime sieve and exact modular arithmetic for
+  Wieferich/Mirimanoff, and the original bounded Fermat candidate enumeration.
+  The Fermat candidate primality filter uses the established deterministic
+  64-bit Miller-Rabin witness set instead of GP's probable-prime filter.
+  Defaults preserve the original bounds: factorials through 50,000, primes
+  through 200,000,000, and Fermat m=14..30, k=1..500,000. Smaller bounds can be
+  selected with `--brocard-max`, `--prime-max`, `--fermat-max-m`, and
+  `--fermat-max-k`; these options cannot expand the original search domain.
+  The sieve needs about 12 MiB at its default cap; this binary uses one thread.
+  The legacy script contained no Z3 or Wall-Sun-Sun implementation despite its
+  names; neither is invented here. Default behavior repeats the searches with a
+  five-second pause between rounds. The binary name and `GP_*` log tags remain
+  for compatibility; no external GP process or script is used.
 * `zero-token-lean-sweeper --fc-dir DIR --stmts-dir DIR --queue FILE` accepts the
   original directory, worker, batch, line-limit and index options. It requires
   `lake` and the existing Lean project with its dependency cache. Batches have a

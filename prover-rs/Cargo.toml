@@ -1,4 +1,5 @@
 [package]
+default-run = "lts-prover"
 name = "lts-prover"
 version = "0.1.0"
 edition = "2021"

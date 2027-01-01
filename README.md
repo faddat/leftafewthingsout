@@ -18,9 +18,11 @@ With dumbpipe installed and a private hub ticket in ~/.config/leftafewthingsout/
 
 ```sh
 cargo run --release --manifest-path fleet-rs/Cargo.toml -- hub
-LTS_STATE=runs/cpu-worker cargo run --release --manifest-path worker-rs/Cargo.toml -- lease
+LTS_PEER=private-worker-01 LTS_HEARTBEAT=1 LTS_STATE=runs/cpu-worker cargo run --release --manifest-path worker-rs/Cargo.toml -- lease
 LTS_STATE=runs/gpu-worker cargo run --release --manifest-path gpu-rs/Cargo.toml -- run
 ```
+
+Change the peer name for each machine. Enable the heartbeat on just one process per host. See the [private Iroh guide](fleet-rs/README.md).
 
 For an existing SSH service, run `lts-fleet offer-ssh NEW_PRIVATE_PATH` on the worker, then transfer the generated ticket privately. On the client run `lts-fleet ssh PATH 7422` and connect via SSH on 127.0.0.1 port 7422 with the known host key. This requires an initial login or someone at the machine. Keep the ticket and identity files out of Git.
 
@@ -28,8 +30,8 @@ For an existing SSH service, run `lts-fleet offer-ssh NEW_PRIVATE_PATH` on the w
 
 - [Hub](hub-rs/README.md) manages ranges, public contributions and the ledger.
 - [CPU and RAM](worker-rs/README.md) and [GPU](gpu-rs/README.md) workers save progress locally. Each needs its own state directory. A screening candidate still needs verification.
-- [Searches](sweep-rs/README.md) cover NVMe, GP and Lean.
+- [Searches](sweep-rs/README.md) cover NVMe, bounded integer searches and Lean.
 - [Intake](intake-rs/README.md), [provers](prover-rs/README.md) and [receipts](receipts-rs/README.md) handle discovery, proof attempts and coordinator submission. Only the coordinator should have signing keys.
 - [Lab notes](LAB_NOTES.md) record historical campaigns. Commands there may reference retired tools.
 
-The previous mobile and Windows launchers are retired. Native app packaging is still in progress. External programs including Lean, PARI/GP, SSH, curl and dumbpipe are needed by the corresponding features.
+The previous mobile and Windows launchers are retired. Native app packaging is still in progress. External programs including Lean, SSH, curl and dumbpipe are needed by the corresponding features.

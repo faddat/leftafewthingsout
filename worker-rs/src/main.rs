@@ -20,6 +20,7 @@ struct State {
     epoch_start: u32,
     epoch_end: u32,
 }
+#[derive(Clone)]
 struct Config {
     hub: String,
     peer: String,
@@ -144,6 +145,120 @@ fn load() -> f64 {
         .and_then(|s| s.split_whitespace().find_map(|s| s.parse::<f64>().ok()))
         .unwrap_or(0.0)
 }
+// Sample CPU/package sensors at most once per two seconds across all threads.
+fn linux_thermal() -> (Option<u32>, bool) {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Instant;
+    type Sample = (Instant, Option<u32>, bool);
+    static CACHE: OnceLock<Mutex<Option<Sample>>> = OnceLock::new();
+    if !cfg!(target_os = "linux") {
+        return (None, false);
+    }
+    let mut cache = CACHE.get_or_init(|| Mutex::new(None)).lock().unwrap();
+    if let Some((when, temp, hot)) = *cache {
+        if when.elapsed() < Duration::from_secs(2) {
+            return (temp, hot);
+        }
+    }
+    let was_hot = cache.as_ref().is_some_and(|(_, _, hot)| *hot);
+    let mut temps = Vec::new();
+    let mut read_temp = |path: PathBuf| {
+        if let Some(t) = fs::read_to_string(path)
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .filter(|t| *t > 0 && *t < 150000)
+        {
+            temps.push(t);
+        }
+    };
+    if let Ok(zones) = fs::read_dir("/sys/class/thermal") {
+        for z in zones
+            .flatten()
+            .filter(|z| z.file_name().to_string_lossy().starts_with("thermal_zone"))
+        {
+            let kind = fs::read_to_string(z.path().join("type"))
+                .unwrap_or_default()
+                .to_lowercase();
+            if ["cpu", "pkg", "soc", "package", "acpitz"]
+                .iter()
+                .any(|tag| kind.contains(tag))
+            {
+                read_temp(z.path().join("temp"));
+            }
+        }
+    }
+    if let Ok(devices) = fs::read_dir("/sys/class/hwmon") {
+        for dev in devices.flatten() {
+            let name = fs::read_to_string(dev.path().join("name")).unwrap_or_default();
+            if ["coretemp", "k10temp", "zenpower", "cpu_thermal"]
+                .iter()
+                .any(|tag| name.contains(tag))
+            {
+                if let Ok(entries) = fs::read_dir(dev.path()) {
+                    for entry in entries.flatten() {
+                        let name = entry.file_name();
+                        let name = name.to_string_lossy();
+                        if name.starts_with("temp") && name.ends_with("_input") {
+                            read_temp(entry.path());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let temp = temps.into_iter().max();
+    let hot = temp.is_some_and(|t| t >= if was_hot { 72000 } else { 82000 });
+    *cache = Some((Instant::now(), temp, hot));
+    (temp, hot)
+}
+fn thread_budget(configured: usize) -> usize {
+    match linux_thermal().0 {
+        Some(t) if t >= 70000 => (configured.saturating_mul(82000u32.saturating_sub(t) as usize)
+            / 12000)
+            .clamp(1, configured),
+        _ => configured,
+    }
+}
+// Chunk permits let queued lanes take over when active lanes finish, even if
+// an external workload keeps the temperature above the throttling threshold.
+static ACTIVE_LANES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+struct LanePermit;
+impl Drop for LanePermit {
+    fn drop(&mut self) {
+        ACTIVE_LANES.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+fn acquire_lane(configured: usize) -> Option<LanePermit> {
+    use std::sync::atomic::Ordering;
+    loop {
+        if pressure() {
+            return None;
+        }
+        let count = ACTIVE_LANES.load(Ordering::SeqCst);
+        if count < thread_budget(configured)
+            && ACTIVE_LANES
+                .compare_exchange(count, count + 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+        {
+            return Some(LanePermit);
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+// Preserve expensive table and in-flight progress through short thermal pauses.
+// Return false when memory pressure requires freeing the table.
+fn retain_table() -> bool {
+    while pressure() {
+        if available_memory() < 1024 * 1024 * 1024 {
+            return false;
+        }
+        if cfg!(target_os = "macos") || !linux_thermal().1 {
+            return false;
+        }
+        thread::sleep(Duration::from_secs(2));
+    }
+    true
+}
 fn pressure() -> bool {
     use std::sync::{Mutex, OnceLock};
     use std::time::Instant;
@@ -159,24 +274,7 @@ fn pressure() -> bool {
         .unwrap_or(1);
     let mut pressured = available_memory() < 512 * 1024 * 1024 || load() > cpus as f64 * 1.4;
     if cfg!(target_os = "linux") {
-        let limit = if cache.as_ref().is_some_and(|(_, hot)| *hot) {
-            72000
-        } else {
-            82000
-        };
-        if let Ok(zones) = fs::read_dir("/sys/class/thermal") {
-            pressured |= zones
-                .flatten()
-                .filter(|z| z.file_name().to_string_lossy().starts_with("thermal_zone"))
-                .filter_map(|z| {
-                    fs::read_to_string(z.path().join("temp"))
-                        .ok()?
-                        .trim()
-                        .parse::<u32>()
-                        .ok()
-                })
-                .any(|t| t >= limit);
-        }
+        pressured |= linux_thermal().1;
         if let Ok(psi) = fs::read_to_string("/proc/pressure/memory") {
             pressured |= psi.lines().any(|l| {
                 l.starts_with("full ")
@@ -310,18 +408,32 @@ fn lease(cfg: &Config) -> Result<()> {
         while st.next < hi {
             backoff();
             let start = st.next;
-            let end = hi.min(start.saturating_add(4096));
+            let end = hi.min(start.saturating_add(262144));
+            let threads = thread_budget(cfg.threads);
             let candidates = thread::scope(|scope| {
                 let mut handles = Vec::new();
-                for t in 0..cfg.threads {
+                for t in 0..threads {
                     handles.push(scope.spawn(move || {
                         let mut hits = Vec::new();
                         let mut n = start + t as u64;
+                        let mut screened = 0usize;
+                        let mut permit = None;
                         while n < end {
+                            if screened % 256 == 0 {
+                                drop(permit.take());
+                                loop {
+                                    if let Some(p) = acquire_lane(cfg.threads) {
+                                        permit = Some(p);
+                                        break;
+                                    }
+                                    backoff();
+                                }
+                            }
                             if screen(n) {
                                 hits.push(n)
                             }
-                            n += cfg.threads as u64;
+                            n += threads as u64;
+                            screened += 1;
                         }
                         hits
                     }));
@@ -357,23 +469,45 @@ fn mix(v: u128) -> u64 {
     h = h.wrapping_mul(0x94d049bb133111eb);
     h ^ (h >> 31)
 }
-fn query_f(table: &[u64], p: &[u128], base: u32, w: u32, f: u32) -> (bool, Vec<Value>) {
+fn query_f(
+    table: &[u64],
+    p: &[u128],
+    base: u32,
+    w: u32,
+    f: u32,
+    _lane: usize,
+    threads: usize,
+) -> (bool, Vec<Value>) {
     let mut hits = Vec::new();
     let mask = table.len() - 1;
-    if pressure() {
+    if !retain_table() {
         return (false, hits);
     }
     let min = 3 * p[(base + 1) as usize];
     let max = 3 * p[(base + w) as usize];
+    let mut permit = None;
     for d in 1..f {
-        if d % 64 == 0 && pressure() {
-            return (false, hits);
+        if (d - 1) % 64 == 0 {
+            drop(permit.take());
+            loop {
+                permit = acquire_lane(threads);
+                if permit.is_some() {
+                    break;
+                }
+                if !retain_table() {
+                    return (false, hits);
+                }
+            }
         }
         let rem = p[f as usize] - p[d as usize];
         if rem <= min {
             break;
         }
-        for e in d..f {
+        // Sixth powers are increasing. Skip e for which the residual
+        // exceeds every triple in this window.
+        let lower = rem.saturating_sub(max);
+        let offset = p[d as usize..f as usize].partition_point(|&power| power < lower);
+        for e in d + offset as u32..f {
             if p[e as usize] >= rem {
                 break;
             }
@@ -388,10 +522,10 @@ fn query_f(table: &[u64], p: &[u128], base: u32, w: u32, f: u32) -> (bool, Vec<V
             let mut i = h as usize & mask;
             while table[i] != 0 {
                 let slot = table[i];
-                if slot >> 30 == ((h >> 30) | 1) {
-                    let a = base + ((slot >> 20) & 1023) as u32;
-                    let b = base + ((slot >> 10) & 1023) as u32;
-                    let c = base + (slot & 1023) as u32;
+                if slot >> 33 == ((h >> 33) | 1) {
+                    let a = base + ((slot >> 22) & 2047) as u32;
+                    let b = base + ((slot >> 11) & 2047) as u32;
+                    let c = base + (slot & 2047) as u32;
                     if p[a as usize] + p[b as usize] + p[c as usize] == target {
                         hits.push(json!({"event":"sextic_equality_verified","a":a,"b":b,"c":c,"d":d,"e":e,"f":f,"arithmetic":"u128 exact"}));
                     }
@@ -427,6 +561,9 @@ fn sextic(cfg: &Config) -> Result<()> {
         );
     }
     let w = cfg.window;
+    // Width 2046 joins two adjacent 1023-wide shards. Each sorted
+    // triple must touch both halves, so neither shard is re-searched.
+    let mixed = w == 2046;
     let triples = w as u64 * (w as u64 + 1) * (w as u64 + 2) / 6;
     let slots = (triples * 2).next_power_of_two() as usize;
     let bytes = slots as u64 * 8;
@@ -445,28 +582,40 @@ fn sextic(cfg: &Config) -> Result<()> {
             println!("all configured epochs complete");
             return Ok(());
         }
-        if available_memory() < bytes + 1024 * 1024 * 1024 {
+        if available_memory() < bytes + (bytes / 4).max(1024 * 1024 * 1024) {
             eprintln!("waiting for memory headroom");
             thread::sleep(Duration::from_secs(5));
             continue;
         }
         let mut table = Vec::new();
         table.try_reserve_exact(slots)?;
-        table.resize(slots, 0u64);
-        for a in 1..=w {
-            if pressure() {
+        // Populate incrementally so pressure can be noticed during allocation.
+        while table.len() < slots {
+            if !retain_table()
+                || available_memory()
+                    < (slots - table.len()) as u64 * 8 + (bytes / 8).max(1024 * 1024 * 1024)
+            {
+                drop(table);
+                thread::sleep(Duration::from_secs(5));
+                continue 'epochs;
+            }
+            table.resize((table.len() + 8388608).min(slots), 0u64);
+        }
+        for a in 1..=if mixed { w / 2 } else { w } {
+            if !retain_table() {
                 drop(table);
                 backoff();
                 continue 'epochs;
             }
             for b in a..=w {
-                for c in b..=w {
+                let c0 = if mixed { b.max(w / 2 + 1) } else { b };
+                for c in c0..=w {
                     let h = mix(p[(base + a) as usize]
                         + p[(base + b) as usize]
                         + p[(base + c) as usize]);
-                    let entry = (((h >> 30) | 1) << 30)
-                        | ((a as u64) << 20)
-                        | ((b as u64) << 10)
+                    let entry = (((h >> 33) | 1) << 33)
+                        | ((a as u64) << 22)
+                        | ((b as u64) << 11)
                         | c as u64;
                     let mut i = h as usize & mask;
                     while table[i] != 0 {
@@ -484,13 +633,15 @@ fn sextic(cfg: &Config) -> Result<()> {
         );
         let mut first = st.f.max(base + 2);
         while first <= cfg.max_f {
-            let end = (first + cfg.threads as u32).min(cfg.max_f + 1);
+            let end = (first + thread_budget(cfg.threads) as u32).min(cfg.max_f + 1);
             let results = thread::scope(|scope| {
                 let mut handles = Vec::new();
                 for f in first..end {
                     let table = &table;
                     let p = &p;
-                    handles.push(scope.spawn(move || query_f(table, p, base, w, f)));
+                    handles.push(scope.spawn(move || {
+                        query_f(table, p, base, w, f, (f - first) as usize, cfg.threads)
+                    }));
                 }
                 handles
                     .into_iter()
@@ -520,6 +671,51 @@ fn sextic(cfg: &Config) -> Result<()> {
         save(&path, &st)?;
     }
 }
+fn start_heartbeat(cfg: Config, mode: String) {
+    thread::spawn(move || {
+        let mut previous: Option<(u64, u64)> = None;
+        loop {
+            let ticks = fs::read_to_string("/proc/stat").ok().and_then(|text| {
+                let t: Vec<u64> = text
+                    .lines()
+                    .next()?
+                    .split_whitespace()
+                    .skip(1)
+                    .take(8)
+                    .filter_map(|n| n.parse().ok())
+                    .collect();
+                Some((t.iter().sum::<u64>(), t.get(3)? + t.get(4)?))
+            });
+            let busy = ticks.zip(previous).and_then(|((total, idle), (t, i))| {
+                let dt = total.checked_sub(t)?;
+                let di = idle.checked_sub(i)?;
+                (dt > 0 && di <= dt).then(|| 100.0 * (dt - di) as f64 / dt as f64)
+            });
+            previous = ticks;
+            let total = fs::read_to_string("/proc/meminfo").ok().and_then(|mem| {
+                mem.lines()
+                    .find(|l| l.starts_with("MemTotal:"))?
+                    .split_whitespace()
+                    .nth(1)?
+                    .parse::<u64>()
+                    .ok()
+            });
+            let free = available_memory();
+            let used = total
+                .filter(|_| free > 0)
+                .map(|kb| (kb * 1024).saturating_sub(free) as f64 / 1073741824.);
+            let data = json!({"peer":cfg.peer,"status":if pressure(){"backoff"}else{"iroh_worker"},
+                "mode":mode,"os":env::consts::OS,"cpu_busy_pct":busy,"cpu_cores":thread::available_parallelism().ok().map(|n|n.get()),
+                "ram_gib":total.map(|kb|kb as f64/1048576.),"ram_used_gib":used,
+                "load_1m":load(),"package_celsius":linux_thermal().0.map(|t|t as f64/1000.)});
+            if let Err(e) = post(&cfg, "/heartbeat", data) {
+                eprintln!("heartbeat failed: {e}");
+            }
+            thread::sleep(Duration::from_secs(15));
+        }
+    });
+}
+
 fn main() -> Result<()> {
     let mode = env::args().nth(1).unwrap_or_else(|| "help".into());
     if mode == "help" || mode == "--help" {
@@ -543,7 +739,10 @@ fn main() -> Result<()> {
         ram: number("LTS_RAM_MIB", 512)
             .checked_mul(1024 * 1024)
             .ok_or("RAM overflow")?,
-        window: number("LTS_WINDOW", 256).clamp(1, 1023) as u32,
+        window: match number("LTS_WINDOW", 256) {
+            n @ (1..=1023 | 2046) => n as u32,
+            _ => return Err("window must be 1..1023 or 2046 for mixed triples".into()),
+        },
         max_f: number("LTS_MAX_F", 40000).clamp(3, 40000) as u32,
         epoch_start: number("LTS_EPOCH_START", 0).min(39999) as u32,
         epoch_end: number("LTS_EPOCH_END", 39999).min(39999) as u32,
@@ -561,6 +760,9 @@ fn main() -> Result<()> {
     use std::os::fd::AsRawFd;
     if unsafe { flock(lock.as_raw_fd(), 2 | 4) } != 0 {
         return Err(io::Error::last_os_error().into());
+    }
+    if env::var("LTS_HEARTBEAT").as_deref() == Ok("1") {
+        start_heartbeat(cfg.clone(), mode.clone());
     }
     match mode.as_str() {
         "lease" => lease(&cfg),

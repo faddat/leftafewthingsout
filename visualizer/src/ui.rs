@@ -493,14 +493,103 @@ pub fn render(d: &Value, period: &str) -> String {
         out = "<div class=\"pub-empty\">No verified public settlements yet</div>".into()
     }
     raw(&mut m, "pubLeaderboard", out);
+    put(&mut m, "cpu214Busy", pct(&l["cpu_busy_pct"]));
+    bar(&mut m, "cpu214BusyBar", n(&l["cpu_busy_pct"]));
+    put(
+        &mut m,
+        "macThermal",
+        if mac["thermal_pressure"].is_null() {
+            "Unavailable".into()
+        } else {
+            txt(&mac["thermal_pressure"])
+        },
+    );
+    let mut linux_workers = String::new();
+    if let Some(t) = l["package_celsius"].as_f64() {
+        let _ = write!(
+            linux_workers,
+            "<div class=worker-note>CPU package {t:.0}°C · thermal backoff starts at 70°C</div>"
+        );
+    }
+    for (key, label) in [("ram", "Sextic"), ("mixed", "Mixed triples")] {
+        let ram = &l["rust_workers"][key];
+        if let (Some(epoch), Some(f)) = (ram["epoch"].as_u64(), ram["f"].as_u64()) {
+            let age = &l["rust_worker_status"][key]["age_seconds"];
+            let _ = write!(
+                linux_workers,
+                "<div class=worker-note>{label} · epoch {epoch} · f={f} · {}s ago</div>",
+                count(age)
+            );
+        }
+    }
+    for key in ["cpu", "gpu"] {
+        linux_workers.push_str(&worker_progress(
+            key,
+            &l["rust_workers"][key],
+            &l["rust_worker_status"][key],
+        ));
+    }
+    raw(&mut m, "linuxWorkers", linux_workers);
+    let gp = &l["gpu_process"];
+    put(
+        &mut m,
+        "linuxGpuProcess",
+        if gp["percent"].is_number() {
+            format!("Rust GPU process engine-time share: {}% across {} process(es), sampled {}s. May exceed 100% across engines.",txt(&gp["percent"]),count(&gp["process_count"]),txt(&gp["sample_seconds"]))
+        } else {
+            "Rust GPU process engine-time share unavailable".into()
+        },
+    );
     let worker = &d["mac_worker"];
-    let lease = &worker["lease"];
-    let sextic = &worker["sextic"];
     let mut worker_html = String::new();
-    if worker["available"].as_bool().unwrap_or(false) {
-        let _=write!(worker_html,"<div><b>Lease cursor</b> {} · {}</div><div><b>Sextic</b> epoch {} · f={} / {}</div><div>Checkpoint {} · {} recent events</div>",esc(&count(&lease["next"])),age(&worker["lease_updated"]),esc(&count(&sextic["epoch"])),esc(&count(&sextic["f"])),esc(&count(&sextic["max_f"])),age(&worker["sextic_updated"]),rows(&worker["recent_events"]).len());
-    } else {
-        worker_html.push_str("Waiting for native worker checkpoints");
+    for key in ["cpu", "gpu"] {
+        let engine = &worker[key];
+        let checkpoint = &engine["progress"];
+        let label = key.to_uppercase();
+        if checkpoint.is_null() {
+            let _ = write!(
+                worker_html,
+                "<div class=\"worker-progress\"><b>{label}</b> · checkpoint unavailable</div>"
+            );
+            continue;
+        }
+        let fresh = if engine["active"].as_bool() == Some(true) {
+            "recent checkpoint"
+        } else {
+            "stale / inactive checkpoint"
+        };
+        let _ = write!(
+            worker_html,
+            "<div class=\"worker-progress\"><b>Rust {label}</b> · {}<br>",
+            fresh
+        );
+        if !checkpoint["lease"].is_null() {
+            let lease = &checkpoint["lease"];
+            let lo = n(&lease["start"]);
+            let hi = n(&lease["end"]);
+            let next = n(&checkpoint["next"]);
+            let progress = if hi > lo {
+                ((next - lo) / (hi - lo) * 100.0).clamp(0.0, 100.0)
+            } else {
+                0.0
+            };
+            let _=write!(worker_html,"{} · cursor {} / {} · {progress:.1}%<div class=\"meter-track\"><div class=\"meter-fill\" style=\"width:{progress:.2}%;background:var(--cyan)\"></div></div>",esc(&txt(&lease["task"])),esc(&count(&checkpoint["next"])),esc(&count(&lease["end"])));
+        } else if !checkpoint["max_f"].is_null() && n(&checkpoint["max_f"]) > 0.0 {
+            let _ = write!(
+                worker_html,
+                "Sextic epoch {} · f={} / {}",
+                esc(&count(&checkpoint["epoch"])),
+                esc(&count(&checkpoint["f"])),
+                esc(&count(&checkpoint["max_f"]))
+            );
+        } else {
+            let _ = write!(
+                worker_html,
+                "Lease cursor {} · between leases",
+                esc(&count(&checkpoint["next"]))
+            );
+        }
+        let _=write!(worker_html,"<div class=\"worker-note\">Saved {} · activity inferred from checkpoint writes</div></div>",age(&engine["updated"]));
     }
     raw(&mut m, "macWorker", worker_html);
     raw(&mut m, "netCanvas", topology(d));
@@ -545,7 +634,7 @@ fn topology(d: &Value) -> String {
     let up = d["iroh_ok"].as_bool().unwrap_or(false);
     let host_detail = |v: &Value| {
         format!(
-            "Load {} / {} cores · RAM {} / {} GiB · GPU {}",
+            "System load {} / {} cores · RAM {} / {} GiB · GPU busy {}",
             txt(&v["loadavg"][0]),
             txt(&v["cpu_cores"]),
             txt(&v["ram_used_gib"]),
@@ -558,7 +647,7 @@ fn topology(d: &Value) -> String {
             x: 220.0,
             y: 270.0,
             label: "MacBook M2 Max".into(),
-            sub: "LOCAL · SOLE SIGNER".into(),
+            sub: format!("CPU busy {} · signer", pct(&mac["cpu_busy_pct"])),
             detail: host_detail(mac),
             color: "#34d399",
             online: !mac.is_null(),
@@ -568,7 +657,11 @@ fn topology(d: &Value) -> String {
             x: 570.0,
             y: 270.0,
             label: "Linux .214 Hub".into(),
-            sub: "IROH QUIC · WORKER HUB".into(),
+            sub: format!(
+                "Load {} / {} cores",
+                txt(&hub["loadavg"][0]),
+                txt(&hub["cpu_cores"])
+            ),
             detail: host_detail(hub),
             color: "#38bdf8",
             online: up,
@@ -619,15 +712,25 @@ fn topology(d: &Value) -> String {
                 continue;
             }
             let cores = n(&p["cpu_cores"]).max(1.0);
-            let load = p["cpu_pct"]
+            let load = p["cpu_busy_pct"]
                 .as_f64()
-                .or_else(|| p["load_1m"].as_f64().map(|v| v / cores * 100.0));
+                .or_else(|| p["load_1m"].as_f64().map(|v| v / cores * 100.0))
+                .or_else(|| p["cpu_pct"].as_f64());
             let index = nodes.len();
             nodes.push(Node {
                 x: 140.0 + (extra % 4) as f64 * 205.0,
                 y: 440.0 + (extra / 4) as f64 * 140.0,
                 label: name.clone(),
-                sub: format!("{} · {} cores", txt(&p["status"]), txt(&p["cpu_cores"])),
+                sub: if p["cpu_busy_pct"].is_number() {
+                    format!("CPU busy · {}", pct(&p["cpu_busy_pct"]))
+                } else if let Some(avg) = p["load_1m"]
+                    .as_f64()
+                    .or_else(|| p["cpu_pct"].as_f64().map(|pct| pct * cores / 100.0))
+                {
+                    format!("Load {avg:.1} / {} cores", txt(&p["cpu_cores"]))
+                } else {
+                    txt(&p["status"])
+                },
                 detail: format!(
                     "{} · RAM {} / {} GiB · GPU {} {}",
                     name,
@@ -776,4 +879,29 @@ fn spark(d: &Value) -> String {
     }
     out.push_str("<text x=\"8\" y=\"12\" fill=\"#38bdf8\" font-size=\"10\">Mac CPU</text><text x=\"90\" y=\"12\" fill=\"#fbbf24\" font-size=\"10\">GPU</text><text x=\"140\" y=\"12\" fill=\"#34d399\" font-size=\"10\">RAM</text></svg>");
     out
+}
+
+fn worker_progress(label: &str, checkpoint: &Value, status: &Value) -> String {
+    if checkpoint.is_null() {
+        return format!(
+            "<div class=\"worker-progress\"><b>{}</b> · checkpoint unavailable</div>",
+            esc(&label.to_uppercase())
+        );
+    }
+    let start = n(&checkpoint["start"]);
+    let end = n(&checkpoint["end"]);
+    let next = n(&checkpoint["next"]);
+    let progress = if end > start {
+        ((next - start) / (end - start) * 100.0).clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    let fresh = if status["stale"].as_bool() == Some(true) {
+        "stale checkpoint"
+    } else if status["stale"].as_bool() == Some(false) {
+        "recent checkpoint"
+    } else {
+        "freshness unavailable"
+    };
+    format!("<div class=\"worker-progress\"><b>{}</b> · {}<br>Cursor {} / {} · {:.1}%<div class=\"meter-track\"><div class=\"meter-fill\" style=\"width:{progress:.2}%;background:var(--cyan)\"></div></div><span class=\"worker-note\">{} · {}s old</span></div>",esc(&label.to_uppercase()),esc(&txt(&checkpoint["task"])),esc(&count(&checkpoint["next"])),esc(&count(&checkpoint["end"])),progress,fresh,esc(&txt(&status["age_seconds"])))
 }

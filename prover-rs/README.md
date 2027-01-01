@@ -28,3 +28,18 @@ staging path is restored after checking rather than deleted.
 `scorer` and `catalog` read the local OMA catalog and git tracked-file inventory;
 they do not fetch remote data. Audit recognizes both legacy Python and native
 Rust submission command spellings. Point rounding follows Python ties-to-even.
+
+## Artificial Analysis catalog utility
+
+`target/debug/build_aa_catalog` replaces the former Python catalog builder. It
+emits `generated/aaCatalog.json` and `generated/AA_CATALOG.md` inside this crate,
+and never rewrites or deletes existing `configs/aa` files. Provider definitions
+are preserved in `data/aa_api_providers.json`.
+
+Flags: `--refresh`, `--providers`, `--offline`, `--cache-dir PATH`,
+`--provider-definitions PATH`, `--output PATH`, and `--report PATH`. The default
+cache is `.cache/aa` inside this crate; point `--cache-dir` at an existing cache
+to reuse it. Offline mode requires every requested cache entry and never makes
+network requests. Provider-page requests run sequentially. The JSON catalog
+retains the original model/provider/route schema, RSC extraction and table
+fallback, exact/loose OpenRouter matching, and enterprise endpoint indicators.

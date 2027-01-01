@@ -28,14 +28,15 @@ Configuration via environment:
 | `LTS_HUB` | `http://127.0.0.1:7420` | Loopback tunnel endpoint |
 | `LTS_STATE` | `worker-state` | Persistent directory |
 | `LTS_PEER` | `rust-worker` | Hub lease peer label |
+| `LTS_HEARTBEAT` | 0 | Set to 1 on one process per machine to publish worker telemetry every 15 seconds |
 | `LTS_THREADS` | all available CPUs | Lease threads, 1–256 |
 | `LTS_SPAN` | 100000000 | Requested lease span |
 | `LTS_RAM_MIB` | 512 | Maximum table bytes in MiB |
-| `LTS_WINDOW` | 256 | Sextic triple window, 1–1023 |
+| `LTS_WINDOW` | 256 | Sextic triple window, 1–1023 or 2046 for mixed triples |
 | `LTS_MAX_F` | 40000 | Sextic maximum f, 3–40000 |
 
 Each mode takes a process lock in its state directory. Lease cursors are
-saved every 4096 integers; sextic cursors after each parallel f batch. Atomic synced
+saved every 262144 integers; sextic cursors after each parallel f batch. Atomic synced
 checkpoints allow replay after interruption; a sextic table is rebuilt on
 restart. Do not change window/max-f while reusing its state directory.
 Events are synced to `events.jsonl` before advancing checkpoints, so replay
@@ -44,8 +45,8 @@ can duplicate events but does not silently lose a candidate.
 Linux `/proc/meminfo` and `/proc/loadavg`, or macOS `vm_stat` and `sysctl
 vm.loadavg`, supply pressure observations. Work pauses if available memory
 falls below 512 MiB or one-minute load exceeds 140% of available CPU count.
-A table requires another 1 GiB of headroom before allocation, and is dropped
-on observed pressure, preserving the current f for replay. These are
+A table needs another 25% of its size or 1 GiB of headroom, whichever is greater. Allocation is incremental. The table is dropped
+on sustained memory pressure, preserving the current f for replay. Short thermal pauses can retain the table on Linux. These are
 best-effort host observations, not a hard RSS/cgroup guarantee. Unknown
 memory telemetry pauses work. Load averages can delay restart while old
 load decays. CPU backoff checkpoints occur between bounded work chunks.
@@ -65,12 +66,34 @@ LTS_STATE=worker-hub LTS_RAM_MIB=4096 LTS_WINDOW=1023 LTS_EPOCH_START=0 LTS_EPOC
 LTS_STATE=worker-mac LTS_RAM_MIB=4096 LTS_WINDOW=1023 LTS_EPOCH_START=20 LTS_EPOCH_END=38 ./lts-worker sextic
 ```
 
-Epoch bounds are inclusive and part of the persisted configuration. The
-packed coordinate format limits windows to 1023; larger RAM budgets are
-accepted but do not enlarge this window. Both modes are portable between
-Linux and macOS; build on the target OS with Cargo.
+Epoch bounds are inclusive and part of the persisted configuration. Linux
+and macOS builds use Cargo on the target OS.
+
+Optional mixed search for hosts with at least 40 GiB available:
+
+```sh
+LTS_STATE=worker-mixed LTS_RAM_MIB=32768 LTS_WINDOW=2046 LTS_EPOCH_END=18 LTS_THREADS=2 ./lts-worker sextic
+```
+
+The 32 GiB table holds sorted triples spanning both halves of a pair of
+adjacent 1023-wide windows. It skips triples entirely in either half, which
+are already covered by the smaller workers. Use a separate state directory.
+The mixed search is still restricted to these pairs of windows.
 
 Pressure observations are cached for two seconds. Linux memory PSI full
 avg10 above 2% and macOS kernel memory pressure levels above normal also
 pause work. Query batches checkpoint only after all assigned f finish;
 interrupted batches replay without skipping unfinished f.
+
+Lease checkpoints batch 262144 integers to reduce synchronous disk writes.
+A crash replays at most that batch; the 4096 primality witness bound is
+unchanged. Each lane checks pressure every 256 screened integers.
+
+On Linux, CPU/package thermal-zone and coretemp/k10temp/zenpower hwmon
+readings share a two-second cache. The hottest reported temperature reduces
+the active thread budget linearly from all configured threads at 70°C to
+one near 82°C. Both lease and sextic query batches use this budget, and
+already-running lanes yield as the budget falls. At 82°C work pauses until
+below 72°C, independently of memory/load pressure hysteresis. Sextic table
+construction is single-threaded and retains the existing pressure guard.
+Missing thermal telemetry leaves the configured budget in effect.

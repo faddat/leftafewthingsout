@@ -92,13 +92,20 @@ fn canonical(v: &Value) -> String {
     }
     out
 }
-fn atomic(p: &Path, v: &str) {
-    if let Some(d) = p.parent() {
-        let _ = fs::create_dir_all(d);
-    }
+fn persist(p: &Path, v: &str) -> std::io::Result<()> {
     let tmp = p.with_extension(format!("tmp.{}", std::process::id()));
-    if fs::write(&tmp, v).is_ok() {
-        let _ = fs::rename(tmp, p);
+    let mut f = fs::File::create(&tmp)?;
+    f.write_all(v.as_bytes())?;
+    f.sync_all()?;
+    fs::rename(&tmp, p)?;
+    if let Some(parent) = p.parent() {
+        fs::File::open(parent)?.sync_all()?;
+    }
+    Ok(())
+}
+fn atomic(p: &Path, v: &str) {
+    if let Err(error) = persist(p, v) {
+        eprintln!("Unable to save {}: {error}", p.display());
     }
 }
 fn append(p: &Path, v: &Value) {
@@ -128,6 +135,225 @@ fn hostname() -> String {
         .trim_end_matches('\0')
         .to_owned()
 }
+#[derive(Default)]
+struct UtilizationSample {
+    at: Option<std::time::Instant>,
+    cpu: Option<(u64, u64)>,
+    gpu: BTreeMap<String, (String, u64)>,
+    output: Value,
+}
+fn cpu_ticks() -> Option<(u64, u64, usize)> {
+    let text = fs::read_to_string("/proc/stat").ok()?;
+    let line = text.lines().find(|line| line.starts_with("cpu "))?;
+    // guest and guest_nice are already counted in user/nice; exclude them.
+    let fields: Vec<u64> = line
+        .split_whitespace()
+        .skip(1)
+        .take(8)
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    if fields.len() < 5 {
+        return None;
+    }
+    let cores = text
+        .lines()
+        .filter(|line| {
+            line.strip_prefix("cpu")
+                .is_some_and(|tail| tail.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        })
+        .count();
+    Some((fields.iter().sum(), fields[3] + fields[4], cores))
+}
+fn intel_gpu_counters() -> (BTreeMap<String, (String, u64)>, usize) {
+    let mut counters = BTreeMap::new();
+    let mut processes = HashSet::new();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return (counters, 0);
+    };
+    for entry in entries.flatten() {
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .chars()
+            .all(|c| c.is_ascii_digit())
+        {
+            continue;
+        }
+        let dir = entry.path();
+        if fs::read_to_string(dir.join("comm"))
+            .unwrap_or_default()
+            .trim()
+            != "lts-gpu"
+        {
+            continue;
+        }
+        // Include process start time to avoid interpreting PID reuse as utilization.
+        let Ok(stat) = fs::read_to_string(dir.join("stat")) else {
+            continue;
+        };
+        let Some(start) = stat
+            .rsplit_once(") ")
+            .and_then(|(_, tail)| tail.split_whitespace().nth(19))
+        else {
+            continue;
+        };
+        let Ok(fds) = fs::read_dir(dir.join("fdinfo")) else {
+            continue;
+        };
+        for fd in fds.flatten() {
+            let Ok(text) = fs::read_to_string(fd.path()) else {
+                continue;
+            };
+            let values: BTreeMap<_, _> = text
+                .lines()
+                .filter_map(|l| l.split_once(':'))
+                .map(|(k, v)| (k.trim(), v.trim()))
+                .collect();
+            if !values
+                .get("drm-driver")
+                .is_some_and(|v| ["i915", "xe"].contains(v))
+            {
+                continue;
+            }
+            let Some(client) = values.get("drm-client-id") else {
+                continue;
+            };
+            let Some(device) = values.get("drm-pdev") else {
+                continue;
+            };
+            for (name, value) in &values {
+                let Some(engine) = name.strip_prefix("drm-engine-") else {
+                    continue;
+                };
+                let parts: Vec<_> = value.split_whitespace().collect();
+                if parts.len() != 2 || parts[1] != "ns" {
+                    continue;
+                }
+                let Ok(ns) = parts[0].parse::<u64>() else {
+                    continue;
+                };
+                // Duplicate descriptors for a DRM client expose the same counters.
+                let key = format!(
+                    "{}:{start}:{device}:{client}:{engine}",
+                    entry.file_name().to_string_lossy()
+                );
+                counters
+                    .entry(key)
+                    .and_modify(|v: &mut (String, u64)| v.1 = v.1.max(ns))
+                    .or_insert((engine.to_string(), ns));
+                processes.insert(entry.file_name());
+            }
+        }
+    }
+    (counters, processes.len())
+}
+fn utilization() -> Value {
+    static CACHE: std::sync::OnceLock<Mutex<UtilizationSample>> = std::sync::OnceLock::new();
+    let mut cache = CACHE
+        .get_or_init(|| Mutex::new(UtilizationSample::default()))
+        .lock()
+        .unwrap();
+    let at = std::time::Instant::now();
+    if cache
+        .at
+        .is_some_and(|last| at.duration_since(last).as_secs_f64() < 1.0)
+    {
+        return cache.output.clone();
+    }
+    let ticks = cpu_ticks();
+    let cpu = ticks.map(|(total, idle, _)| (total, idle));
+    let (gpu, process_count) = intel_gpu_counters();
+    let elapsed = cache.at.map(|last| at.duration_since(last).as_secs_f64());
+    let mut out = json!({"cpu_pct":null,"cpu_sample_seconds":elapsed,"cpu_source":"proc_stat_delta","cpu_cores":ticks.map(|(_,_,cores)|cores)});
+    if let (Some((total, idle)), Some((old_total, old_idle))) = (cpu, cache.cpu) {
+        if let (Some(dt), Some(di)) = (total.checked_sub(old_total), idle.checked_sub(old_idle)) {
+            if dt > 0 && di <= dt {
+                out["cpu_pct"] = json!(((dt - di) as f64 / dt as f64 * 1000.).round() / 10.);
+            }
+        }
+    }
+    if let Some(seconds) = elapsed {
+        let mut engines: BTreeMap<String, f64> = BTreeMap::new();
+        for (key, (engine, ticks)) in &gpu {
+            if let Some((_, old)) = cache.gpu.get(key) {
+                if let Some(delta) = ticks.checked_sub(*old) {
+                    *engines.entry(engine.clone()).or_default() +=
+                        delta as f64 / (seconds * 1e9) * 100.;
+                }
+            }
+        }
+        if !engines.is_empty() {
+            let total = engines.values().sum::<f64>();
+            for pct in engines.values_mut() {
+                *pct = (*pct * 10.).round() / 10.;
+            }
+            out["gpu_process"] = json!({"percent":(total*10.).round()/10.,"engine_percent":engines,"sample_seconds":seconds,"process_count":process_count,"source":"proc_fdinfo","label":"lts-gpu Intel GPU engine time / wall time (%)"});
+        }
+    }
+    cache.at = Some(at);
+    cache.cpu = cpu;
+    cache.gpu = gpu;
+    cache.output = out.clone();
+    out
+}
+fn file_freshness(path: &Path) -> Value {
+    let age = fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| SystemTime::now().duration_since(t).ok())
+        .map(|d| d.as_secs());
+    json!({"stale":age.is_none_or(|a|a>300),"age_seconds":age})
+}
+fn worker_cursors(v: &mut Value) {
+    v["rust_workers"] = json!({});
+    v["rust_worker_status"] = json!({});
+    let root = env::var_os("LTS_WORKER_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join("oma_work/lts-rust-20270102"));
+    for (key, dir) in [("ram", "ram-state"), ("mixed", "mixed-state")] {
+        let path = root.join(dir).join("sextic.json");
+        if let Some(state) = fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        {
+            v["rust_workers"][key] = json!({"epoch":state["epoch"].as_u64(),"f":state["f"].as_u64(),"max_f":state["max_f"].as_u64(),"window":state["window"].as_u64()});
+            v["rust_worker_status"][key] = file_freshness(&path);
+        }
+    }
+    for (key, dir) in [("cpu", "cpu-state"), ("gpu", "gpu-state")] {
+        let path = root.join(dir).join("lease.json");
+        let mut status = file_freshness(&path);
+        let state = fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        if let Some(state) = state {
+            let lease = &state["lease"];
+            if lease.is_object() {
+                let mut row = json!({});
+                for name in ["start", "end"] {
+                    if lease[name].as_u64().is_some() {
+                        row[name] = lease[name].clone();
+                    }
+                }
+                if state["next"].as_u64().is_some() {
+                    row["next"] = state["next"].clone();
+                }
+                if lease["task"].as_str().is_some_and(valid_id) {
+                    row["task"] = lease["task"].clone();
+                }
+                if lease["lease_id"].as_u64().is_some() {
+                    row["id"] = lease["lease_id"].clone();
+                }
+                v["rust_workers"][key] = row;
+            }
+        } else {
+            status["stale"] = json!(true);
+        }
+        v["rust_worker_status"][key] = status;
+    }
+}
+
 fn telemetry() -> Value {
     let mut loads = [0f64; 3];
     let count = unsafe { libc::getloadavg(loads.as_mut_ptr(), 3) };
@@ -153,15 +379,48 @@ fn telemetry() -> Value {
     if !busy.is_empty() {
         v["gpu_pct"] = json!((busy.iter().sum::<f64>() / busy.len() as f64 * 10.).round() / 10.);
     }
+    v.as_object_mut()
+        .unwrap()
+        .extend(utilization().as_object().unwrap().clone());
+    let temp = glob::glob("/sys/class/thermal/thermal_zone*")
+        .unwrap()
+        .flatten()
+        .filter(|path| {
+            fs::read_to_string(path.join("type")).is_ok_and(|s| s.trim() == "x86_pkg_temp")
+        })
+        .filter_map(|path| {
+            fs::read_to_string(path.join("temp"))
+                .ok()?
+                .trim()
+                .parse::<u32>()
+                .ok()
+        })
+        .max();
+    v["package_celsius"] = json!(temp.map(|t| t as f64 / 1000.0));
+    worker_cursors(&mut v);
+    v["engine_status"] = json!({});
     for (key, path) in [
         ("nvme_prime", "oma_work/nvme_engine/nvme_hits.log"),
         ("ram_mitm", "oma_work/cpu_gpu_hunter/ram_hits.log"),
         ("gpu_cl", "oma_work/cpu_gpu_hunter/gpu_cl_hits.log"),
         ("lean_sweep", "oma_work/zero_token_sweep.log"),
     ] {
-        if let Ok(t) = fs::read(home().join(path)) {
-            v["engines"][key] = json!(String::from_utf8_lossy(&t).lines().last().unwrap_or(""));
+        let path = home().join(path);
+        let status = file_freshness(&path);
+        if status["stale"] == false {
+            // Read only a bounded tail, even when old engine logs have grown large.
+            if let Ok(mut file) = fs::File::open(&path) {
+                use std::io::{Seek, SeekFrom};
+                let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+                let _ = file.seek(SeekFrom::Start(len.saturating_sub(8192)));
+                let mut bytes = vec![];
+                if file.take(8192).read_to_end(&mut bytes).is_ok() {
+                    v["engines"][key] =
+                        json!(String::from_utf8_lossy(&bytes).lines().last().unwrap_or(""));
+                }
+            }
         }
+        v["engine_status"][key] = status;
     }
     if let Ok(d) = fs::read_dir(home().join("oma_work/zero_token_solved")) {
         v["zero_token_solved_count"] = json!(d
@@ -517,10 +776,13 @@ impl Hub {
                 let end = start + span * if task == "oeis-a000215" { 2 } else { 1 };
                 self.cursors[task] = json!(end);
                 self.issued += 1;
-                atomic(
+                if let Err(error) = persist(
                     &self.dir.join("iroh_work_leases.json"),
                     &json!({"cursors":self.cursors,"leases_issued":self.issued}).to_string(),
-                );
+                ) {
+                    eprintln!("Lease persistence failure: {error}");
+                    return err(503, "lease_storage_unavailable");
+                }
                 (
                     200,
                     json!({"ok":true,"lease_id":self.issued,"peer":cut(d["peer"].as_str().unwrap_or("unknown"),64),"task":task,"start":start,"end":end,"span":span}),

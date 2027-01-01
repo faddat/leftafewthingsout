@@ -53,9 +53,6 @@ fn modified(path: &Path) -> f64 {
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.)
 }
-fn fresh(path: &Path) -> bool {
-    now() - modified(path) < 120.
-}
 #[cfg(target_os = "macos")]
 fn command(cmd: &str, args: &[&str]) -> String {
     let Ok(mut child) = Command::new(cmd)
@@ -101,21 +98,29 @@ impl State {
     fn mac(&mut self) -> Value {
         let runs = self.harness.join("runs");
         let mut load = [0f64; 3];
-        unsafe {
-            libc::getloadavg(load.as_mut_ptr(), 3);
-        }
-        let cores = thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(12);
+        let load_count = unsafe { libc::getloadavg(load.as_mut_ptr(), 3) };
+        let loads: Vec<f64> = load[..load_count.max(0) as usize]
+            .iter()
+            .map(|n| round(*n, 2))
+            .collect();
+        let cores = thread::available_parallelism().ok().map(|n| n.get());
+        let load_pct = loads
+            .first()
+            .copied()
+            .zip(cores)
+            .map(|(l, c)| round(l / c as f64 * 100., 1));
         let mut disk = std::mem::MaybeUninit::<libc::statvfs>::uninit();
         let (free, total) = if unsafe { libc::statvfs(c"/".as_ptr(), disk.as_mut_ptr()) } == 0 {
             let d = unsafe { disk.assume_init() };
             (
-                round(d.f_bfree as f64 * d.f_frsize as f64 / 1073741824., 1),
-                round(d.f_blocks as f64 * d.f_frsize as f64 / 1073741824., 1),
+                Some(round(d.f_bfree as f64 * d.f_frsize as f64 / 1073741824., 1)),
+                Some(round(
+                    d.f_blocks as f64 * d.f_frsize as f64 / 1073741824.,
+                    1,
+                )),
             )
         } else {
-            (0., 0.)
+            (None, None)
         };
         #[allow(unused_mut)]
         let (mut cpu, mut gpu, mut ram, mut ram_total) =
@@ -174,36 +179,63 @@ impl State {
                     "Pages wired down",
                     "Pages occupied by compressor",
                 ];
-                if keys.iter().all(|k| pages.contains_key(*k)) {
+                if size > 0 && keys.iter().all(|k| pages.contains_key(*k)) {
                     let used: u64 = keys.iter().map(|k| pages[*k]).sum();
                     ram = json!(round(100. * used as f64 * size as f64 / physical as f64, 1));
                 }
             }
         }
-        let metal = line(&runs.join("mac_metal_hits.log"));
-        let mitm = line(&runs.join("mac_ram_hits.log"));
-        let nvme = line(&runs.join("mac_nvme_hits.log"));
-        let pari = line(&runs.join("mac_pari_z3.log"));
-        let (cur, max) = if let Some(c) = re(r"verified<=(\d+)\s*/\s*(\d+)").captures(&nvme) {
-            (
-                c[1].parse::<u64>().unwrap_or(0),
-                c[2].parse::<u64>().unwrap_or(274877906943),
-            )
+        let worker = self.worker_stats();
+        let mut engines = json!({});
+        let mut statuses = json!({});
+        for (key, name) in [
+            ("metal", "mac_metal_hits.log"),
+            ("ram_mitm", "mac_ram_hits.log"),
+            ("nvme_prime", "mac_nvme_hits.log"),
+            ("pari_gp", "mac_pari_z3.log"),
+        ] {
+            let path = runs.join(name);
+            let updated = modified(&path);
+            let current = updated > 0. && now() - updated < 120.;
+            engines[key] = if current {
+                json!(line(&path))
+            } else {
+                Value::Null
+            };
+            statuses[key] =
+                json!({"stale":!current,"updated":if updated>0.{Some(updated as u64)}else{None}});
+        }
+        let nvme = engines["nvme_prime"].as_str().unwrap_or("");
+        let (cur, max) = re(r"verified<=(\d+)\s*/\s*(\d+)")
+            .captures(nvme)
+            .map(|c| (c[1].parse::<u64>().ok(), c[2].parse::<u64>().ok()))
+            .unwrap_or((None, None));
+        #[allow(unused_mut)]
+        let mut thermal = Value::Null;
+        #[cfg(target_os = "macos")]
+        {
+            let raw = command("pmset", &["-g", "therm"]);
+            if let Some(c) = re(r"CPU_Speed_Limit\s*=\s*(\d+)").captures(&raw) {
+                thermal = json!(format!("CPU speed limit {}%", &c[1]));
+            } else if raw.contains("No thermal warning level has been recorded") {
+                thermal = json!("No recorded thermal warning");
+            }
+        }
+        let gpu_progress = &worker["gpu"]["progress"];
+        let gpu_active = worker["gpu"]["active"] == true;
+        let cpu_active = worker["cpu"]["active"] == true;
+        let mitm_f = if cpu_active {
+            worker["sextic"]["f"].clone()
         } else {
-            let max = 274877906943;
-            let cur = re(r"\((\d+\.\d+)\s*GiB\)")
-                .captures(&nvme)
-                .and_then(|c| c[1].parse::<f64>().ok())
-                .map(|n| (n / 16. * max as f64) as u64)
-                .unwrap_or(0);
-            (cur, max)
+            Value::Null
         };
-        json!({"host":"macbook-m2-max","cpu_cores":cores,"loadavg":load.map(|v|round(v,2)),"load_per_core_pct":round(load[0]/cores as f64*100.,1).min(99.9),"ram_total_gib":ram_total,"cpu_busy_pct":cpu,"ram_used_pct":ram,"gpu_name":"Apple M2 Max Metal GPU","gpu_pct":gpu,"gpu_active":fresh(&runs.join("mac_metal_hits.log"))&&metal.starts_with("METAL_PROGRESS"),"disk_free_gib":free,"disk_total_gib":total,"metal_a000215":number(r"gpu_a000215<=(\d+)",&metal),"metal_a085053":number(r"gpu_a085053<=(\d+)",&metal),"nvme_cur":cur,"nvme_max":max,"mitm_f":number(r"f=(\d+)",&mitm),"engines":{"metal":metal,"ram_mitm":mitm,"nvme_prime":nvme,"pari_gp":pari}})
+        json!({"host":"macbook-m2-max","cpu_cores":cores,"loadavg":loads,"load_per_core_pct":load_pct,"ram_total_gib":ram_total,"cpu_busy_pct":cpu,"ram_used_pct":ram,"thermal_pressure":thermal,"gpu_name":"Apple M2 Max Metal GPU","gpu_pct":gpu,"gpu_active":gpu_active,"cpu_worker_active":cpu_active,"disk_free_gib":free,"disk_total_gib":total,"metal_a000215":null,"metal_a085053":if gpu_active{gpu_progress["next"].clone()}else{Value::Null},"nvme_cur":cur,"nvme_max":max,"mitm_f":mitm_f,"engines":engines,"engine_status":statuses})
     }
+
     fn hub(&mut self, mac: &Value) -> Value {
         if now() - self.heartbeat >= 12. {
             self.heartbeat = now();
-            let body = json!({"peer":"macbook-m2-max","os":"macos","cpu_cores":mac["cpu_cores"],"ram_gib":mac["ram_total_gib"],"cpu_busy_pct":mac["cpu_busy_pct"],"gpu":"Apple M2 Max Metal","load_1m":mac["loadavg"][0],"load_per_core_pct":mac["load_per_core_pct"],"ram_used_pct":mac["ram_used_pct"],"gpu_pct":mac["gpu_pct"],"nvme_cur":mac["nvme_cur"],"mitm_f":mac["mitm_f"],"status":if fresh(&self.harness.join("runs/mac_ram_hits.log"))||mac["gpu_active"]==true{"computing"}else{"connected"}});
+            let body = json!({"peer":"macbook-m2-max","os":"macos","cpu_cores":mac["cpu_cores"],"ram_gib":mac["ram_total_gib"],"cpu_busy_pct":mac["cpu_busy_pct"],"gpu":"Apple M2 Max Metal","load_1m":mac["loadavg"][0],"load_per_core_pct":mac["load_per_core_pct"],"ram_used_pct":mac["ram_used_pct"],"gpu_pct":mac["gpu_pct"],"nvme_cur":mac["nvme_cur"],"mitm_f":mac["mitm_f"],"status":if mac["cpu_worker_active"]==true||mac["gpu_active"]==true{"computing"}else{"connected"}});
             let _ = self
                 .client
                 .post("http://127.0.0.1:7420/heartbeat")
@@ -251,6 +283,26 @@ impl State {
             events.drain(..events.len() - 24);
         }
         result["recent_events"] = json!(events);
+        for (key, state_dir) in [
+            ("cpu", dir.clone()),
+            ("gpu", self.harness.join("runs/metal-worker")),
+        ] {
+            let checkpoint = if key == "cpu"
+                && modified(&state_dir.join("sextic.json"))
+                    >= modified(&state_dir.join("lease.json"))
+            {
+                state_dir.join("sextic.json")
+            } else {
+                state_dir.join("lease.json")
+            };
+            let updated = modified(&checkpoint);
+            let progress: Value = fs::read(&checkpoint)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or(Value::Null);
+            result[key] = json!({"progress":progress,"updated":if updated>0.{Some(updated as u64)}else{None},"active":updated>0.&&now()-updated<120.,"stale":updated==0.||now()-updated>=120.,"activity_source":"checkpoint modification time"});
+        }
+
         result
     }
     fn workers(&self) -> Vec<Value> {
@@ -348,21 +400,23 @@ impl State {
         }
         let h = &hub["hub"];
         let mem = &h["mem_gib"];
-        let total = mem["MemTotal"].as_f64().unwrap_or(62.55);
-        let avail = mem["MemAvailable"].as_f64().unwrap_or(36.);
-        let cached = mem["Cached"].as_f64().unwrap_or(35.);
-        let used = round((total - avail).max(0.), 2);
-        let load = h["loadavg"]
-            .as_array()
-            .cloned()
-            .unwrap_or(vec![json!(0); 3]);
+        let total = mem["MemTotal"].as_f64();
+        let avail = mem["MemAvailable"].as_f64();
+        let cached = mem["Cached"].as_f64();
+        let used = total.zip(avail).map(|(t, a)| round((t - a).max(0.), 2));
+        let cores = h["cpu_cores"].as_u64();
+        let load = h["loadavg"].as_array().cloned().unwrap_or_default();
+        let load_pct = load
+            .first()
+            .and_then(Value::as_f64)
+            .zip(cores.filter(|c| *c > 0))
+            .map(|(l, c)| round(l / c as f64 * 100., 1));
         let engines = h["engines"].as_object().cloned().unwrap_or_default();
-        let gpu = engines.get("gpu_cl").and_then(Value::as_str).unwrap_or("");
-        let ram = engines
-            .get("ram_mitm")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let linux = json!({"host":h["host"].as_str().unwrap_or("onnig-z690mitxax"),"cpu_cores":16,"loadavg":load.iter().map(|n|round(n.as_f64().unwrap_or(0.),2)).collect::<Vec<_>>(),"load_per_core_pct":round(load.first().and_then(Value::as_f64).unwrap_or(0.)/16.*100.,1).min(99.9),"ram_total_gib":total,"ram_used_gib":used,"ram_available_gib":avail,"ram_cached_gib":cached,"ram_used_pct":round(used/total.max(1.)*100.,1).min(99.9),"gpu_name":"Intel UHD Graphics 770 (OpenCL)","gpu_pct":h["gpu_pct"],"gpu_active":re(r"ts=(\d+)").captures_iter(gpu).any(|c|{let age=ts-c[1].parse::<f64>().unwrap_or(0.);(0.0..180.0).contains(&age)}),"gpu_a000215":number(r"gpu_a000215<=(\d+)",gpu),"gpu_a085053":number(r"gpu_a085053<=(\d+)",gpu),"mitm_f":number(r"f=(\d+)",ram),"engines":engines});
+        let workers = &h["rust_workers"];
+        let status = &h["rust_worker_status"];
+        let gpu_active = status["gpu"]["stale"] == false;
+        let cpu_active = status["cpu"]["stale"] == false;
+        let linux = json!({"host":h["host"],"cpu_cores":cores,"cpu_busy_pct":h["cpu_pct"],"cpu_sample_seconds":h["cpu_sample_seconds"],"cpu_source":h["cpu_source"],"loadavg":load,"load_per_core_pct":load_pct,"ram_total_gib":total,"ram_used_gib":used,"ram_available_gib":avail,"ram_cached_gib":cached,"ram_used_pct":used.zip(total.filter(|t|*t>0.)).map(|(u,t)|round(u/t*100.,1)),"gpu_name":"Intel GPU","gpu_pct":h["gpu_pct"],"gpu_process":h["gpu_process"],"gpu_active":gpu_active,"cpu_worker_active":cpu_active,"gpu_a000215":null,"gpu_a085053":if gpu_active{workers["gpu"]["next"].clone()}else{Value::Null},"package_celsius":h["package_celsius"],"mitm_f":if status["ram"]["stale"]==false{workers["ram"]["f"].clone()}else{Value::Null},"engines":engines,"engine_status":h["engine_status"],"rust_workers":workers,"rust_worker_status":status});
         let (count, recent, activity) = receipts(
             &self
                 .harness

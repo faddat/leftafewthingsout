@@ -1,8 +1,8 @@
 # LeftAFewThingsOut Mobile (Android + iOS)
 
-Contribute **CPU + Native Mobile GPU (Apple Metal / Android GLES 3.1 Compute) + BYOK LLM (Anthropic / Gemini / OpenAI / NVIDIA NIM / Ollama)** directly from an iPhone, iPad, or Android device!
+Contribute **CPU + Native Mobile GPU (Apple Metal / Android GLES 3.1 Compute) + Multi-Account LLM theorem proving** directly from an iPhone, iPad, or Android device.
 
-> **Attribution / Credit Notice:** For now, accepted proofs routed through our shared Iroh swarm coordinator appear under **`@faddat`** on Left to Solve (until per-contributor split-credit routing is added). Your LLM API key stays **strictly on-device** and is sent only to your chosen model provider.
+> **Attribution / Credit Notice:** For now, accepted proofs routed through our shared Iroh swarm coordinator appear under **`@faddat`** on Left to Solve (until per-contributor split-credit routing is added). Signed-in OAuth tokens and API keys stay **strictly on-device** and are sent only to the chosen model provider.
 
 ## Features
 - **CPU Engine (`src/engines/cpuHunter.ts`):** Exact 64-bit deterministic Miller-Rabin counterexample engine targeting disjoint `50B+` mobile lanes (`oeis-a000215` 40 pts, `oeis-a085053` 32 pts) with built-in thermal duty-cycle cap (`25%–85%`).
@@ -10,7 +10,22 @@ Contribute **CPU + Native Mobile GPU (Apple Metal / Android GLES 3.1 Compute) + 
   - **iOS (`native/ios/MetalHunterModule.swift` + `HunterShaders.metal`):** Native Apple Metal compute shaders for A-series & M-series GPUs.
   - **Android (`native/android/AndroidGpuHunterModule.kt`):** Native headless EGL + OpenGL ES 3.1 compute shader for Snapdragon Adreno, ARM Mali, and Google Tensor GPUs.
   - **Web fallback:** WebGPU adapter detection when running via `npx expo start --web`.
-- **BYOK LLM Theorem Prover (`src/engines/llmContributor.ts`):** Implements the `leftafewthingsout` protocol right from your phone — fetches live open compact `mo-*`/`mse-*`/`-c2` roots, HTTP-HEAD verifies `404` on `main`, rejects `sorryAx` traps, screens out open conjectures, and sends genuine Lean 4 proofs to the Swarm Hub for kernel verification!
+- **Multi-Account Sign-In (`src/auth/providerCatalog.ts`):** Connect one or more accounts and keep credentials on-device:
+  - **Antigravity** — Google Antigravity OAuth, companion session, or API token (Neon / Hydrogen / Carbon).
+  - **Google** — Google OAuth 2.0 PKCE Bearer token (`ya29...`) or Gemini AI Studio API key (`AIza...`).
+  - **Grok** — xAI account OAuth or xAI API key, routed to `https://api.x.ai/v1`.
+  - **DeepSeek** — DeepSeek API key for `deepseek-reasoner` (R1) and `deepseek-chat` (V3).
+  - **Kimi** — Moonshot Kimi account or API key, routed to `https://api.moonshot.ai/v1`.
+  - **Muse** — Muse account OAuth or Muse API token, routed to `https://api.muse.ai/v1`.
+  - **Claude** — Anthropic API key for Sonnet / Opus.
+  - **OpenAI** — OpenAI API key for o3 / GPT-4.1.
+  - **OpenRouter** — 1-tap PKCE OAuth (no client ID required) plus optional API key.
+  - OAuth uses RFC 7636 PKCE (`S256`). Callbacks arrive on `leftafewthingsout://oauth/callback`. The pool round-robins healthy accounts and skips any account cooling down after HTTP 429.
+- **Multi-Account LLM Theorem Prover (`src/engines/llmContributor.ts`):** Implements the `leftafewthingsout` protocol from the phone — leases compact open roots, screens out open conjectures, drafts Lean 4 proofs, and sends them to the Swarm Hub for kernel verification. Google OAuth uses `Authorization: Bearer`; Gemini API keys use `?key=`. DeepSeek / Kimi `<think>...</think>` blocks are stripped before Lean extraction.
+- **Contribution scales:**
+  - **Eco (1x):** 1 prover lane, 2 Lean repair attempts.
+  - **Turbo (3x):** 3 parallel prover lanes, 3 Lean repair attempts.
+  - **BIG WAY (6x Max):** 6 parallel multi-account prover lanes plus a 4-shot Lean 4.33.1 repair loop. Each repair prompt includes the previous Lean file and the exact compiler error output so the next attempt can fix the failure.
 - **Swarm Mesh Bridge (`src/swarm/swarmClient.ts`):** Connects to `iroh_cluster_hub.py` over LAN or an Iroh `dumbpipe` gateway (`POST /heartbeat`, `POST /hit`, `GET /health`).
 
 ## Quickstart

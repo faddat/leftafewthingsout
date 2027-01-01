@@ -355,6 +355,15 @@ start_compute_worker() {
     OMP_NUM_THREADS="$safe_threads" nohup nice -n 19 "$bin_dir/hunter_omp" \
       >> "$INSTALL_DIR/runs/worker_omp.log" 2>&1 &
     echo "      Started OpenMP CPU hunter (${safe_threads}T, PID $!)"
+    if command -v gcc >/dev/null 2>&1 && [[ -f "$INSTALL_DIR/hunter_gpu_cl.c" ]]; then
+      if [[ ! -x "$bin_dir/hunter_gpu_cl" ]]; then
+        gcc -O3 "$INSTALL_DIR/hunter_gpu_cl.c" -lOpenCL -o "$bin_dir/hunter_gpu_cl" 2>/dev/null || true
+      fi
+      if [[ -x "$bin_dir/hunter_gpu_cl" ]]; then
+        nohup nice -n 18 "$bin_dir/hunter_gpu_cl" >> "$INSTALL_DIR/runs/worker_gpu_cl.log" 2>&1 &
+        echo "      Started OpenCL GPU hunter (PID $!)"
+      fi
+    fi
   fi
 
   curl -fsS -X POST "$ENDPOINT/work/lease" \

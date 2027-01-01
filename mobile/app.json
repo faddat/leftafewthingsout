@@ -2,7 +2,8 @@
   "expo": {
     "name": "LeftAFewThingsOut",
     "slug": "leftafewthingsout-mobile",
-    "version": "1.0.0",
+    "scheme": "leftafewthingsout",
+    "version": "1.1.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "ios": {

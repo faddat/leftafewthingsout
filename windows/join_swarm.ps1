@@ -18,7 +18,7 @@
   powershell -ExecutionPolicy Bypass -File .\join_swarm.ps1 -Ticket "endpoint..."
 #>
 param(
-    [string]$Ticket = "",
+    [string]$Ticket = "endpointadevan3tl2ahdijruu7q53fjjqp2ngohyyor6b2c47jx76yfenyy2baaenuhi5dqom5c6l3von3tcljrfzzgk3dbpexg4mbonfzg62bonruw42zof4aqbqficllkpjydaeambkas46t2oaybadfzhbrv4krqc",
     [int]$LocalPort = 7420,
     [string]$WorkDir = "$env:USERPROFILE\leftafewthingsout_win",
     [switch]$SkipCpuRam
@@ -46,9 +46,15 @@ Write-Host "[HW] Host=$hostName | LogicalCPUs=$cpuCores | RAM=${ramGiB} GiB | GP
 $dumbpipeExe = Join-Path $BinDir "dumbpipe.exe"
 $sendmeExe   = Join-Path $BinDir "sendme.exe"
 if (-not (Test-Path $dumbpipeExe)) {
-    Write-Host "[IROH] Downloading dumbpipe v0.40.4 (Windows x86_64)..."
+    Write-Host "[IROH] Downloading & SHA-256 verifying dumbpipe v0.40.4 (Windows x86_64)..."
     $zip = Join-Path $WorkDir "dumbpipe.zip"
     Invoke-WebRequest -Uri "https://github.com/n0-computer/dumbpipe/releases/download/v0.40.4/dumbpipe-v0.40.4-windows-x86_64.zip" -OutFile $zip
+    $expectedSha = "AEE3D236629C7D6858A41880B82E840A374AD69080ADC004EF94834114F5A10A"
+    $actualSha = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToUpper()
+    if ($actualSha -ne $expectedSha) {
+        Remove-Item $zip -Force -ErrorAction SilentlyContinue
+        throw "[SECURITY ABORT] SHA-256 mismatch for dumbpipe-v0.40.4-windows-x86_64.zip ($actualSha != $expectedSha)"
+    }
     Expand-Archive -Path $zip -DestinationPath $BinDir -Force
     Remove-Item $zip -Force
 }

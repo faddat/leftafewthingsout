@@ -44,26 +44,51 @@ fn combinations<F: FnMut(&[usize]) -> std::io::Result<()>>(
 }
 
 fn write_cnf(n: usize, path: &Path) -> Result<()> {
+    // Enforce the CLI's supported bound before arithmetic or literal allocation.
+    if !(4..=60).contains(&n) {
+        return Err("vertex count must be in 4..=60".into());
+    }
     let variables = n * (n - 1) / 2;
     let clauses = n as u64 * (choose(n - 1, 4) + choose(n - 1, n - 3)) + 3 * choose(n, 4);
     let mut out = BufWriter::new(File::create(path)?);
     writeln!(out, "p cnf {variables} {clauses}")?;
+    // At n<=60 there are at most 1770 variables. Cache their ASCII encodings
+    // once, rather than formatting each literal in millions of clauses.
+    let positive: Vec<Vec<u8>> = (0..=variables)
+        .map(|x| format!("{x} ").into_bytes())
+        .collect();
+    let negative: Vec<Vec<u8>> = (0..=variables)
+        .map(|x| format!("-{x} ").into_bytes())
+        .collect();
+    let mut clause = Vec::with_capacity(n * 6 + 2);
     for v in 0..n {
         let neighbors: Vec<_> = (0..n).filter(|&u| u != v).map(|u| var(n, v, u)).collect();
         combinations(&neighbors, 4, |c| {
-            for x in c { write!(out, "-{x} ")?; }
-            writeln!(out, "0")
+            clause.clear();
+            for &x in c {
+                clause.extend_from_slice(&negative[x]);
+            }
+            clause.extend_from_slice(b"0\n");
+            out.write_all(&clause)
         })?;
         combinations(&neighbors, n - 3, |c| {
-            for x in c { write!(out, "{x} ")?; }
-            writeln!(out, "0")
+            clause.clear();
+            for &x in c {
+                clause.extend_from_slice(&positive[x]);
+            }
+            clause.extend_from_slice(b"0\n");
+            out.write_all(&clause)
         })?;
     }
     combinations(&(0..n).collect::<Vec<_>>(), 4, |v| {
         let (a, b, c, d) = (v[0], v[1], v[2], v[3]);
-        for cycle in [[a,b,c,d], [a,c,b,d], [a,b,d,c]] {
-            for i in 0..4 { write!(out, "-{} ", var(n, cycle[i], cycle[(i + 1) % 4]))?; }
-            writeln!(out, "0")?;
+        for cycle in [[a, b, c, d], [a, c, b, d], [a, b, d, c]] {
+            clause.clear();
+            for i in 0..4 {
+                clause.extend_from_slice(&negative[var(n, cycle[i], cycle[(i + 1) % 4])]);
+            }
+            clause.extend_from_slice(b"0\n");
+            out.write_all(&clause)?;
         }
         Ok(())
     })?;
@@ -238,6 +263,14 @@ mod tests {
             .collect();
         assert!(!accepts(4, &k4));
     }
+    #[test]
+    fn excessive_literal_preallocation_is_rejected() {
+        let path = temp("invalid-bound");
+        assert!(write_cnf(usize::MAX, &path).is_err());
+        assert!(write_cnf(61, &path).is_err());
+        assert!(!path.exists());
+    }
+
     #[test]
     fn callback_error_is_preserved() {
         let mut count = 0;

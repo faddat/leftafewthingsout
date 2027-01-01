@@ -512,6 +512,201 @@ fn mix(v: u128) -> u64 {
     h = h.wrapping_mul(0x94d049bb133111eb);
     h ^ (h >> 31)
 }
+#[cfg(test)]
+mod sextic_hot_path_tests {
+    use super::*;
+    fn table(p: &[u128], base: u32, w: u32) -> Vec<u64> {
+        let count = w as usize * (w as usize + 1) * (w as usize + 2) / 6;
+        let mut table = vec![0; (2 * count).next_power_of_two()];
+        let mask = table.len() - 1;
+        for a in 1..=w {
+            for b in a..=w {
+                for c in b..=w {
+                    let h = mix(p[(base + a) as usize]
+                        + p[(base + b) as usize]
+                        + p[(base + c) as usize]);
+                    let slot = (((h >> 33) | 1) << 33)
+                        | ((a as u64) << 22)
+                        | ((b as u64) << 11)
+                        | c as u64;
+                    let mut i = h as usize & mask;
+                    while table[i] != 0 {
+                        i = (i + 1) & mask;
+                    }
+                    table[i] = slot;
+                }
+            }
+        }
+        table
+    }
+    // The original hot path, retained only as an independent reference/benchmark.
+    fn original(
+        table: &[u64],
+        p: &[u128],
+        base: u32,
+        w: u32,
+        f: u32,
+        mut hit: impl FnMut([u32; 6]),
+    ) {
+        let (min, max) = (3 * p[(base + 1) as usize], 3 * p[(base + w) as usize]);
+        let mask = table.len() - 1;
+        for d in 1..f {
+            let rem = p[f as usize] - p[d as usize];
+            if rem <= min {
+                break;
+            }
+            let offset =
+                p[d as usize..f as usize].partition_point(|&power| power < rem.saturating_sub(max));
+            for e in d + offset as u32..f {
+                if p[e as usize] >= rem {
+                    break;
+                }
+                let target = rem - p[e as usize];
+                if target > max {
+                    continue;
+                }
+                if target < min {
+                    break;
+                }
+                let h = mix(target);
+                let mut i = h as usize & mask;
+                while table[i] != 0 {
+                    let slot = table[i];
+                    if slot >> 33 == ((h >> 33) | 1) {
+                        let a = base + ((slot >> 22) & 2047) as u32;
+                        let b = base + ((slot >> 11) & 2047) as u32;
+                        let c = base + (slot & 2047) as u32;
+                        if p[a as usize] + p[b as usize] + p[c as usize] == target {
+                            hit([a, b, c, d, e, f]);
+                        }
+                    }
+                    i = (i + 1) & mask;
+                }
+            }
+        }
+    }
+    fn optimized(
+        table: &[u64],
+        p: &[u128],
+        base: u32,
+        w: u32,
+        f: u32,
+        mut hit: impl FnMut([u32; 6]),
+    ) {
+        let (min, max) = (3 * p[(base + 1) as usize], 3 * p[(base + w) as usize]);
+        for d in 1..f {
+            let rem = p[f as usize] - p[d as usize];
+            if rem <= min || p[d as usize] > rem - min {
+                break;
+            }
+            sextic_query_d(table, p, base, d, f, min, max, &mut hit);
+        }
+    }
+    #[test]
+    fn sextic_hot_path_preserves_hits() {
+        for exponent in [1u32, 2, 6] {
+            for base in [0, 7] {
+                let p: Vec<_> = (0..96u128).map(|n| n.pow(exponent)).collect();
+                let table = table(&p, base, 12);
+                for f in base + 2..96 {
+                    let mut old = Vec::new();
+                    let mut new = Vec::new();
+                    original(&table, &p, base, 12, f, |hit| old.push(hit));
+                    optimized(&table, &p, base, 12, f, |hit| new.push(hit));
+                    assert_eq!(old, new, "exponent={exponent},base={base},f={f}");
+                }
+            }
+        }
+    }
+    #[test]
+    #[ignore = "explicit bounded single-thread microbenchmark"]
+    fn sextic_hot_path_benchmark() {
+        let p: Vec<_> = (0..=360u128).map(|n| n.pow(6)).collect();
+        let table = table(&p, 0, 96);
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        for round in 0..6 {
+            for optimized_first in [round % 2 == 0, round % 2 != 0] {
+                let started = std::time::Instant::now();
+                let mut checksum = 0u64;
+                for _ in 0..40 {
+                    for f in 97..=360 {
+                        let mut hit = |h: [u32; 6]| {
+                            checksum =
+                                checksum.wrapping_add(h.iter().map(|&v| v as u64).sum::<u64>());
+                        };
+                        if optimized_first {
+                            optimized(std::hint::black_box(&table), &p, 0, 96, f, &mut hit);
+                        } else {
+                            original(std::hint::black_box(&table), &p, 0, 96, f, &mut hit);
+                        }
+                    }
+                }
+                std::hint::black_box(checksum);
+                if optimized_first {
+                    after.push(started.elapsed().as_secs_f64());
+                } else {
+                    before.push(started.elapsed().as_secs_f64());
+                }
+            }
+        }
+        before.sort_by(f64::total_cmp);
+        after.sort_by(f64::total_cmp);
+        println!(
+            "single_thread_sextic median_before_seconds={} median_after_seconds={} speedup={:.3}x",
+            before[3],
+            after[3],
+            before[3] / after[3]
+        );
+    }
+}
+// The lower search already guarantees target<=max. One upper-bound check
+// replaces the original three residual-bound branches per table probe.
+#[inline(always)]
+fn sextic_query_d(
+    table: &[u64],
+    p: &[u128],
+    base: u32,
+    d: u32,
+    f: u32,
+    min: u128,
+    max: u128,
+    mut hit: impl FnMut([u32; 6]),
+) {
+    let rem = p[f as usize] - p[d as usize];
+    if rem <= min {
+        return;
+    }
+    let powers = &p[d as usize..f as usize];
+    let first = powers.partition_point(|&power| power < rem.saturating_sub(max));
+    let upper = rem - min;
+    let mask = table.len() - 1;
+    for (offset, &power) in powers[first..].iter().enumerate() {
+        if power > upper {
+            break;
+        }
+        let e = d + first as u32 + offset as u32;
+        let target = rem - power;
+        let h = mix(target);
+        let fingerprint = (h >> 33) | 1;
+        let mut i = h as usize & mask;
+        loop {
+            let slot = table[i];
+            if slot == 0 {
+                break;
+            }
+            if slot >> 33 == fingerprint {
+                let a = base + ((slot >> 22) & 2047) as u32;
+                let b = base + ((slot >> 11) & 2047) as u32;
+                let c = base + (slot & 2047) as u32;
+                if p[a as usize] + p[b as usize] + p[c as usize] == target {
+                    hit([a, b, c, d, e, f]);
+                }
+            }
+            i = (i + 1) & mask;
+        }
+    }
+}
 fn query_f(
     table: &[u64],
     p: &[u128],
@@ -522,7 +717,6 @@ fn query_f(
     threads: usize,
 ) -> (bool, Vec<Value>) {
     let mut hits = Vec::new();
-    let mask = table.len() - 1;
     if !retain_table() {
         return (false, hits);
     }
@@ -543,42 +737,47 @@ fn query_f(
             }
         }
         let rem = p[f as usize] - p[d as usize];
-        if rem <= min {
+        if rem <= min || p[d as usize] > rem - min {
             break;
         }
-        // Sixth powers are increasing. Skip e for which the residual
-        // exceeds every triple in this window.
-        let lower = rem.saturating_sub(max);
-        let offset = p[d as usize..f as usize].partition_point(|&power| power < lower);
-        for e in d + offset as u32..f {
-            if p[e as usize] >= rem {
-                break;
-            }
-            let target = rem - p[e as usize];
-            if target > max {
-                continue;
-            }
-            if target < min {
-                break;
-            }
-            let h = mix(target);
-            let mut i = h as usize & mask;
-            while table[i] != 0 {
-                let slot = table[i];
-                if slot >> 33 == ((h >> 33) | 1) {
-                    let a = base + ((slot >> 22) & 2047) as u32;
-                    let b = base + ((slot >> 11) & 2047) as u32;
-                    let c = base + (slot & 2047) as u32;
-                    if p[a as usize] + p[b as usize] + p[c as usize] == target {
-                        hits.push(json!({"event":"sextic_equality_verified","a":a,"b":b,"c":c,"d":d,"e":e,"f":f,"arithmetic":"u128 exact"}));
-                    }
-                }
-                i = (i + 1) & mask;
-            }
-        }
+        sextic_query_d(table, p, base, d, f, min, max, |[a, b, c, d, e, f]| {
+            hits.push(json!({"event":"sextic_equality_verified","a":a,"b":b,"c":c,"d":d,"e":e,"f":f,"arithmetic":"u128 exact"}));
+        });
     }
     (true, hits)
 }
+
+fn sextic_epoch_bounds(epoch: u32, window: u32) -> Result<(u32, u32)> {
+    let base = epoch
+        .checked_mul(window)
+        .ok_or("checkpoint epoch multiplication overflow")?;
+    let end = base
+        .checked_add(window)
+        .ok_or("checkpoint epoch window overflow")?;
+    Ok((base, end))
+}
+
+#[cfg(test)]
+mod sextic_checkpoint_bounds_tests {
+    use super::sextic_epoch_bounds;
+
+    #[test]
+    fn corrupted_checkpoint_bounds_return_errors_without_wrapping() {
+        assert_eq!(sextic_epoch_bounds(0, 256).unwrap(), (0, 256));
+        assert_eq!(
+            sextic_epoch_bounds(39_999, 2046).unwrap(),
+            (81_837_954, 81_840_000)
+        );
+        assert_eq!(
+            sextic_epoch_bounds(u32::MAX - 1, 1).unwrap(),
+            (u32::MAX - 1, u32::MAX)
+        );
+        assert!(sextic_epoch_bounds(u32::MAX, 1).is_err());
+        assert!(sextic_epoch_bounds(u32::MAX, 2).is_err());
+        assert!(sextic_epoch_bounds(u32::MAX / 2046, 2046).is_err());
+    }
+}
+
 fn sextic(cfg: &Config) -> Result<()> {
     let path = cfg.dir.join("sextic.json");
     let mut st: State = if path.exists() {
@@ -620,8 +819,8 @@ fn sextic(cfg: &Config) -> Result<()> {
     let p: Vec<u128> = (0..=cfg.max_f).map(|n| (n as u128).pow(6)).collect();
     'epochs: loop {
         backoff();
-        let base = st.epoch.checked_mul(w).ok_or("epoch overflow")?;
-        if base + w >= cfg.max_f || st.epoch > cfg.epoch_end {
+        let (base, window_end) = sextic_epoch_bounds(st.epoch, w)?;
+        if window_end >= cfg.max_f || st.epoch > cfg.epoch_end {
             println!("all configured epochs complete");
             return Ok(());
         }

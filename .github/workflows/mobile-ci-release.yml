@@ -57,6 +57,8 @@ jobs:
       - name: Prebuild Native Android Project & Inject GLES 3.1 Compute Module
         working-directory: mobile
         run: |
+          # Align React Native's Gradle version catalog Kotlin pin (1.9.24 -> 1.9.25) with Compose Compiler 1.5.15
+          find node_modules/@react-native/gradle-plugin -name "libs.versions.toml" -exec sed -i 's/1\.9\.24/1.9.25/g' {} + || true
           npx expo prebuild --platform android --non-interactive --clean
           echo "android.kotlinVersion=1.9.25" >> android/gradle.properties
           sed -i 's/1\.9\.24/1.9.25/g' android/build.gradle

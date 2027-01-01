@@ -59,13 +59,14 @@ jobs:
         run: |
           npx expo prebuild --platform android --non-interactive --clean
           echo "android.kotlinVersion=1.9.25" >> android/gradle.properties
+          sed -i 's/1\.9\.24/1.9.25/g' android/build.gradle
           mkdir -p android/app/src/main/java/com/faddat/leftafewthingsout
           cp native/android/AndroidGpuHunterModule.kt android/app/src/main/java/com/faddat/leftafewthingsout/
       - name: Build Android Release APK
         working-directory: mobile/android
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon --stacktrace
+          ./gradlew assembleRelease -Pandroid.kotlinVersion=1.9.25 -PkotlinVersion=1.9.25 --no-daemon --stacktrace
       - name: Locate Built APK
         id: apk
         working-directory: mobile

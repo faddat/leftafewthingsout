@@ -82,3 +82,72 @@ trusted local account/machine; this launcher does not hide argv from the OS.
 A stopped listener invalidates the usefulness of its saved ticket until that same
 endpoint is available again. `offer-ssh` starts a fresh endpoint and requires a new
 output file each time; do not silently reuse a previous listener's ticket.
+
+## Persistent SSH listener for supervision
+
+On Linux or macOS, `serve-ssh` reuses a privately stored endpoint identity across
+restarts and atomically refreshes its ticket:
+
+```sh
+lts-fleet serve-ssh "$HOME/.config/leftafewthingsout/worker-ssh"
+```
+
+The directory is created privately if absent. An existing directory must be owned
+by the invoking user, have no group/other access (0700), and not be a symlink.
+The launcher generates 32 random bytes from the OS random source on first use and
+stores their hexadecimal form in `iroh_secret.key`, mode 0600. It validates and
+reuses that file thereafter; malformed identities cause failure rather than silent
+rotation. The secret is passed to `dumbpipe` only through its `IROH_SECRET`
+environment, never through arguments or logs. Treat the service directory as
+private identity material and back it up securely. Do not copy its secret to the
+coordinator; transfer only `ssh_ticket.txt` privately.
+
+`ssh_ticket.txt` is refreshed using a new 0600 temporary file, file sync, atomic
+rename and directory sync whenever a valid endpoint ticket is emitted. The
+endpoint identity stays stable, but ticket routing information may change: prefer
+the most recently refreshed ticket. A retained ticket file does not certify that
+the listener is currently running. An advisory lock prevents two launchers from
+using the same directory concurrently.
+
+Run the command in the foreground under your existing supervisor. For systemd,
+use an absolute executable path and directory in `ExecStart`, set the intended
+unprivileged `User`, `Restart=on-failure`, `RestartSec=3`, and keep
+`KillMode=control-group` so both launcher and dumbpipe stop together. SSH must
+already listen on `127.0.0.1:22`. Supervision supplies restart policy; the launcher
+does not daemonize or alter SSH configuration. Avoid running the same stored
+identity on multiple machines simultaneously.
+
+The original `offer-ssh NEW-ticket-file` remains the one-off mode. `serve-ssh`
+provides persistent identity management; it does not alter the hub/ssh client
+modes or grant any SSH account permissions. As with other modes, privileged local
+process inspection may read a process environment, so use a trusted local account.
+
+## Persistent control transport without SSH
+
+`serve-control DIRECTORY` uses the same identity storage, permissions, exclusive
+lock and atomic ticket refresh as `serve-ssh`, but forwards only to
+`127.0.0.1:7461`. It does not expose port 22 or launch an SSH server. Start the
+intended local control service on port 7461 first, then launch:
+
+```sh
+lts-fleet serve-control "$HOME/.config/leftafewthingsout/worker-control"
+```
+
+Files are `DIRECTORY/iroh_secret.key` (private stable identity),
+`DIRECTORY/control_ticket.txt` (share only this ticket privately), and
+`DIRECTORY/service.lock`. Use a dedicated directory per listener. The launcher
+only transports the existing service; its authentication and permitted operations
+remain the responsibility of that service.
+
+On the coordinator, after privately receiving the ticket file:
+
+```sh
+lts-fleet control ./worker-control.ticket 7462
+```
+
+The optional client port defaults to 7462 and binds only to `127.0.0.1`. Connect
+the control client to `127.0.0.1:7462`; no SSH login is involved. `control` accepts
+a ticket **file path**, not inline ticket contents. A successful TCP preflight
+confirms only that something listens on the target port; it does not authenticate
+or verify the control protocol. Supervise this listener with the same restart and
+whole-process-group shutdown settings described above.

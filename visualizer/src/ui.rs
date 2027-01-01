@@ -702,6 +702,7 @@ pub fn render_with_refresh(d: &Value, period: &str, live: bool) -> String {
     if !mac["nvme_cur"].is_number() {
         put(&mut m, "nvmeMacText", "No checkpoint");
     }
+    raw(&mut m, "jacobWorker", jacob_worker(d));
     raw(&mut m, "netCanvas", topology(d));
     raw(&mut m, "sparkCanvas", spark(d));
     // Substitute only template tokens, never recursively interpret feed contents.
@@ -1038,4 +1039,74 @@ fn screen_depth_note(engine: &str, task: &Value) -> String {
         return String::new();
     };
     format!("<div class=\"worker-note\">OEIS A085053 · {} bounded screen · k ≤ {depth}. Candidate screening only; full predicate not verified.</div>",esc(&engine.to_uppercase()))
+}
+
+fn jacob_worker(d: &Value) -> String {
+    let peer = &d["peers"]["jacob-asrock-z690mitx"];
+    if peer.is_null() {
+        return "<p>No current Jacob heartbeat reported by the hub.</p><p class=\"worker-note\">Temperature, device usage and lease progress unavailable.</p>".into();
+    }
+    let mut out=format!("<div><b>{}</b> · {}</div><div class=\"worker-note\">Heartbeat {} · mode {}. Presence alone does not confirm computation.</div>",esc(&txt(&peer["peer"])),esc(&txt(&peer["status"])),age(&peer["last_seen"]),esc(&txt(&peer["mode"])));
+    let temperature = peer["package_celsius"]
+        .as_f64()
+        .map(|v| format!("{v:.1} °C"))
+        .unwrap_or_else(|| "Unavailable".into());
+    let busy = if peer["cpu_busy_pct"].is_number() {
+        pct(&peer["cpu_busy_pct"])
+    } else {
+        "Unavailable".into()
+    };
+    let rate = peer["lease_rate_per_second"]
+        .as_f64()
+        .map(|v| format!("{v:.1} candidates/s"))
+        .unwrap_or_else(|| "Unavailable".into());
+    let throttle = if peer["package_throttle_count"].is_number() {
+        count(&peer["package_throttle_count"])
+    } else {
+        "Unavailable".into()
+    };
+    let ram = if peer["ram_used_gib"].is_number() && peer["ram_gib"].is_number() {
+        format!(
+            "{:.1} / {:.1} GiB",
+            n(&peer["ram_used_gib"]),
+            n(&peer["ram_gib"])
+        )
+    } else {
+        "Unavailable".into()
+    };
+    let load = if peer["load_1m"].is_number() {
+        format!(
+            "{} / {} cores",
+            txt(&peer["load_1m"]),
+            txt(&peer["cpu_cores"])
+        )
+    } else {
+        "Unavailable".into()
+    };
+    out.push_str("<div class=\"peer-metrics\">");
+    for (label, value) in [
+        ("CPU busy · whole device", busy),
+        ("CPU package", temperature),
+        ("System load", load),
+        ("RAM · whole device", ram),
+        ("Saved lease cursor rate", rate),
+        ("Thermal throttle events · cumulative", throttle),
+    ] {
+        let _ = write!(
+            out,
+            "<div><span>{}</span><b>{}</b></div>",
+            esc(label),
+            esc(&value)
+        );
+    }
+    out.push_str("</div>");
+    let status =
+        serde_json::json!({"stale":peer["lease_stale"],"age_seconds":peer["lease_age_seconds"]});
+    out.push_str(&worker_progress("cpu", &peer["lease"], &status));
+    let sample = peer["cpu_sample_seconds"]
+        .as_f64()
+        .map(|v| format!("{v:.1}s"))
+        .unwrap_or_else(|| "unavailable".into());
+    let _=write!(out,"<p class=\"worker-note\">CPU sample: {}. Rate compares saved cursors within one lease; it is unavailable until two recent samples. Throttle count is cumulative, not a current throttling signal.</p>",esc(&sample));
+    out
 }

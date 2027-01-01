@@ -2,6 +2,7 @@
 mod macos;
 #[cfg(unix)]
 mod thermal_shared;
+mod governor;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -49,6 +50,10 @@ fn save(path: &Path, state: &State) -> Result<()> {
     f.write_all(&serde_json::to_vec(state)?)?;
     f.sync_all()?;
     fs::rename(tmp, path)?;
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        fs::File::open(dir)?.sync_all()?;
+    }
     Ok(())
 }
 fn record(dir: &Path, event: Value) -> Result<()> {
@@ -392,6 +397,7 @@ fn screen(n: u64) -> bool {
     true
 }
 fn lease(cfg: &Config) -> Result<()> {
+    let mut governor = governor::Governor::new(cfg.threads);
     let path = cfg.dir.join("lease.json");
     let mut st: State = if path.exists() {
         serde_json::from_slice(&fs::read(&path)?)?
@@ -427,13 +433,17 @@ fn lease(cfg: &Config) -> Result<()> {
             return Err("invalid saved lease".into());
         }
         while st.next < hi {
+            let chunk_started = std::time::Instant::now();
+            let pressure_seen = std::sync::atomic::AtomicBool::new(pressure());
+            let throttle_before = governor.enabled().then(governor::package_counters).flatten();
             backoff();
             let start = st.next;
             let end = hi.min(start.saturating_add(262144));
-            let threads = thread_budget(cfg.threads);
+            let threads = governor.threads(thread_budget(cfg.threads));
             let candidates = thread::scope(|scope| {
                 let mut handles = Vec::new();
                 for t in 0..threads {
+                    let pressure_seen = &pressure_seen;
                     handles.push(scope.spawn(move || {
                         let mut hits = Vec::new();
                         let mut n = start + t as u64;
@@ -447,6 +457,7 @@ fn lease(cfg: &Config) -> Result<()> {
                                         permit = Some(p);
                                         break;
                                     }
+                                    pressure_seen.store(true, std::sync::atomic::Ordering::Relaxed);
                                     backoff();
                                 }
                             }
@@ -464,6 +475,17 @@ fn lease(cfg: &Config) -> Result<()> {
                     .flat_map(|h| h.join().expect("screen worker panicked"))
                     .collect::<Vec<_>>()
             });
+            if governor.enabled() {
+                let mut event = governor.finish(end - start, chunk_started.elapsed(), threads,
+                    thread_budget(cfg.threads), linux_thermal().0,
+                    pressure_seen.load(std::sync::atomic::Ordering::Relaxed) || pressure(),
+                    throttle_before, governor::package_counters());
+                event["sample_unix_seconds"] = json!(std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs());
+                event["lease_id"] = l["lease_id"].clone();
+                governor::publish(&cfg.dir, &event)?;
+                record(&cfg.dir, event)?;
+            }
             for n in candidates {
                 record(
                     &cfg.dir,
@@ -694,25 +716,37 @@ fn sextic(cfg: &Config) -> Result<()> {
 }
 fn start_heartbeat(cfg: Config, mode: String) {
     thread::spawn(move || {
-        let mut previous: Option<(u64, u64)> = None;
+        use std::time::{Instant, SystemTime};
+        let mut previous: Option<(u64, u64, Instant)> = None;
+        let mut previous_lease: Option<(Value, u64, Instant)> = None;
         loop {
+            let sampled = Instant::now();
             let ticks = fs::read_to_string("/proc/stat").ok().and_then(|text| {
-                let t: Vec<u64> = text
-                    .lines()
-                    .next()?
-                    .split_whitespace()
-                    .skip(1)
+                let mut fields = text.lines().next()?.split_whitespace();
+                if fields.next()? != "cpu" {
+                    return None;
+                }
+                let t = fields
                     .take(8)
-                    .filter_map(|n| n.parse().ok())
-                    .collect();
-                Some((t.iter().sum::<u64>(), t.get(3)? + t.get(4)?))
+                    .map(str::parse::<u64>)
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                    .ok()?;
+                if t.len() < 5 {
+                    return None;
+                }
+                Some((
+                    t.iter().try_fold(0u64, |s, &n| s.checked_add(n))?,
+                    t[3].checked_add(t[4])?,
+                ))
             });
-            let busy = ticks.zip(previous).and_then(|((total, idle), (t, i))| {
+            let seconds = previous.map(|(_, _, at)| sampled.duration_since(at).as_secs_f64());
+            let busy = ticks.zip(previous).and_then(|((total, idle), (t, i, _))| {
                 let dt = total.checked_sub(t)?;
                 let di = idle.checked_sub(i)?;
-                (dt > 0 && di <= dt).then(|| 100.0 * (dt - di) as f64 / dt as f64)
+                (dt > 0 && di <= dt && seconds.is_some_and(|s| s > 0. && s <= 75.))
+                    .then(|| 100.0 * (dt - di) as f64 / dt as f64)
             });
-            previous = ticks;
+            previous = ticks.map(|(t, i)| (t, i, sampled));
             let total = fs::read_to_string("/proc/meminfo").ok().and_then(|mem| {
                 mem.lines()
                     .find(|l| l.starts_with("MemTotal:"))?
@@ -725,10 +759,112 @@ fn start_heartbeat(cfg: Config, mode: String) {
             let used = total
                 .filter(|_| free > 0)
                 .map(|kb| (kb * 1024).saturating_sub(free) as f64 / 1073741824.);
+            let load = fs::read_to_string("/proc/loadavg")
+                .ok()
+                .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok());
+            let path = cfg.dir.join("lease.json");
+            let age = fs::metadata(&path)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| SystemTime::now().duration_since(t).ok())
+                .map(|d| d.as_secs_f64());
+            let state = fs::read(&path)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+            let lease = state.as_ref().and_then(|s| {
+                let l = &s["lease"];
+                let (start, end, next) = (l["start"].as_u64()?, l["end"].as_u64()?, s["next"].as_u64()?);
+                if end <= start || next < start || next > end || l["lease_id"].is_null() { return None; }
+                Some(json!({"id":l["lease_id"],"task":l["task"],"start":start,"end":end,"next":next}))
+            });
+            let recent = lease.is_some() && age.is_some_and(|s| s <= 120.);
+            let rate = if recent {
+                lease
+                    .as_ref()
+                    .zip(previous_lease.as_ref())
+                    .and_then(|(l, (id, old, at))| {
+                        let dt = sampled.duration_since(*at).as_secs_f64();
+                        let next = l["next"].as_u64()?;
+                        let identity = json!([l["id"], l["task"], l["start"], l["end"]]);
+                        (identity == *id && dt > 0. && dt <= 75.).then_some(())?;
+                        Some(next.checked_sub(*old)? as f64 / dt)
+                    })
+            } else {
+                None
+            };
+            previous_lease = if recent {
+                lease.as_ref().map(|l| {
+                    (
+                        json!([l["id"], l["task"], l["start"], l["end"]]),
+                        l["next"].as_u64().unwrap(),
+                        sampled,
+                    )
+                })
+            } else {
+                None
+            };
+            // Package throttle counters are mirrored on logical CPUs; deduplicate by package ID.
+            let mut packages = std::collections::BTreeMap::<u64, u64>::new();
+            if let Ok(entries) = fs::read_dir("/sys/devices/system/cpu") {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    let package = fs::read_to_string(p.join("topology/physical_package_id"))
+                        .ok()
+                        .and_then(|s| s.trim().parse::<u64>().ok());
+                    let count =
+                        fs::read_to_string(p.join("thermal_throttle/package_throttle_count"))
+                            .ok()
+                            .and_then(|s| s.trim().parse::<u64>().ok());
+                    if let Some((id, count)) = package.zip(count) {
+                        packages
+                            .entry(id)
+                            .and_modify(|v| *v = (*v).max(count))
+                            .or_insert(count);
+                    }
+                }
+            }
+            let throttle = if packages.is_empty() {
+                None
+            } else {
+                packages
+                    .values()
+                    .try_fold(0u64, |sum, &n| sum.checked_add(n))
+            };
+            let mut temperatures = Vec::<f64>::new();
+            if let Ok(devices) = fs::read_dir("/sys/class/hwmon") {
+                for device in devices.flatten() {
+                    if let Ok(entries) = fs::read_dir(device.path()) {
+                        for entry in entries.flatten() {
+                            let name = entry.file_name().to_string_lossy().into_owned();
+                            if !name.starts_with("temp") || !name.ends_with("_label") {
+                                continue;
+                            }
+                            let label = fs::read_to_string(entry.path()).unwrap_or_default();
+                            if !(label.starts_with("Package id")
+                                || matches!(label.trim(), "Tdie" | "Tctl"))
+                            {
+                                continue;
+                            }
+                            let input = device.path().join(name.replace("_label", "_input"));
+                            if let Some(t) = fs::read_to_string(input)
+                                .ok()
+                                .and_then(|s| s.trim().parse::<f64>().ok())
+                                .filter(|t| t.is_finite() && *t > 0. && *t < 150000.)
+                            {
+                                temperatures.push(t / 1000.);
+                            }
+                        }
+                    }
+                }
+            }
             let data = json!({"peer":cfg.peer,"status":if pressure(){"backoff"}else{"iroh_worker"},
-                "mode":mode,"os":env::consts::OS,"cpu_busy_pct":busy,"cpu_cores":thread::available_parallelism().ok().map(|n|n.get()),
-                "ram_gib":total.map(|kb|kb as f64/1048576.),"ram_used_gib":used,
-                "load_1m":load(),"package_celsius":linux_thermal().0.map(|t|t as f64/1000.)});
+                "mode":mode,"os":env::consts::OS,"cpu_busy_pct":busy,"cpu_sample_seconds":seconds,"cpu_scope":"whole host, all jobs","cpu_source":"proc_stat_delta",
+                "cpu_cores":thread::available_parallelism().ok().map(|n|n.get()),
+                "ram_gib":total.map(|kb|kb as f64/1048576.),"ram_used_gib":used,"load_1m":load,
+                "package_celsius":temperatures.into_iter().reduce(f64::max),"package_temperature_source":"hwmon package/Tdie/Tctl maximum",
+                "package_throttle_count":throttle,"package_throttle_source":"sysfs package_throttle_count, deduplicated by physical package",
+                "lease":lease,"lease_age_seconds":age,"lease_stale":!recent,"lease_rate_per_second":rate,
+                "lease_rate_scope":"checkpoint cursor advance per second, not verified proofs"});
             if let Err(e) = post(&cfg, "/heartbeat", data) {
                 eprintln!("heartbeat failed: {e}");
             }

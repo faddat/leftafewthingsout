@@ -283,6 +283,12 @@
   .meter-fill[data-missing=true] {visibility:hidden}
   .stage-legend>span {line-height:1.6;color:#b5c6da}
   .worker-item>span {max-width:85px;text-align:right;font-size:10px;line-height:1.4}
+
+  .peer-detail {font-size:11px;line-height:1.65;overflow-wrap:anywhere}
+  .peer-metrics {display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:8px 0}
+  .peer-metrics>div {border:1px solid #23354b;border-radius:7px;padding:6px 8px;background:#091322}
+  .peer-metrics span {display:block;font-size:10px;color:var(--muted)}
+  .peer-metrics b {font-weight:600;color:#dbeafe}
 </style>
 </head>
 <body>
@@ -348,6 +354,7 @@
       </div>
     </div>
 
+    <div class="panel"><h2>Jacob .234 · Rust worker</h2><div class="peer-detail">{{jacobWorker}}</div></div>
     <div class="panel"><h2>Linux jobs · saved progress</h2><p class="worker-note">Progress bars show completed range, not hardware utilization.</p><div class="conn-list">{{linuxWorkers}}</div><div class="worker-note">{{linuxGpuProcess}}</div></div>
 
     <div class="panel">

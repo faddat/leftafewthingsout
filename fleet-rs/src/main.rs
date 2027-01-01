@@ -53,17 +53,104 @@ fn save(path: &Path, t: &str) -> Result<()> {
     f.sync_all()?;
     Ok(())
 }
+#[cfg(unix)]
+fn secure_random_hex() -> Result<String> {
+    let mut bytes = [0u8; 32];
+    fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+#[cfg(unix)]
+fn atomic_private(path: &Path, value: &str) -> Result<()> {
+    let parent = path.parent().ok_or("missing output directory")?;
+    let tmp = parent.join(format!(".pending-{}", secure_random_hex()?));
+    let result = (|| -> Result<()> {
+        save(&tmp, value)?;
+        fs::rename(&tmp, path)?;
+        fs::File::open(parent)?.sync_all()?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+#[cfg(unix)]
+fn prepare_service(dir: &Path) -> Result<(String, fs::File)> {
+    use std::os::unix::{
+        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+        io::AsRawFd,
+    };
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+        fn flock(fd: i32, operation: i32) -> i32;
+    }
+    if !dir.exists() {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+    }
+    let meta = fs::symlink_metadata(dir)?;
+    let uid = unsafe { geteuid() };
+    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+        return Err(
+            "service directory must be owned by this user, not a symlink, and private (0700)"
+                .into(),
+        );
+    }
+    let lock_path = dir.join("service.lock");
+    if let Ok(meta) = fs::symlink_metadata(&lock_path) {
+        if !meta.is_file() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+            return Err("unsafe service lock file".into());
+        }
+    }
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(lock_path)?;
+    if unsafe { flock(lock.as_raw_fd(), 2 | 4) } != 0 {
+        return Err("another service instance already owns this directory".into());
+    }
+    let path = dir.join("iroh_secret.key");
+    let secret = match fs::symlink_metadata(&path) {
+        Ok(meta) => {
+            if !meta.is_file()
+                || meta.uid() != uid
+                || meta.mode() & 0o777 != 0o600
+                || meta.len() > 128
+            {
+                return Err("identity must be a regular, user-owned 0600 file".into());
+            }
+            let mut raw = String::new();
+            fs::File::open(&path)?.take(130).read_to_string(&mut raw)?;
+            let value = raw.trim();
+            if value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err("invalid persisted Iroh identity; refusing to replace it".into());
+            }
+            value.to_owned()
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let value = secure_random_hex()?;
+            atomic_private(&path, &value)?;
+            value
+        }
+        Err(e) => return Err(e.into()),
+    };
+    Ok((secret, lock))
+}
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let Some(mode) = args.first() else {
         println!(
-            "lts-fleet hub|ssh [ticket-file] [local-port]\nlts-fleet offer-ssh NEW-ticket-file"
+            "lts-fleet hub|ssh|control [ticket-file] [local-port]\nlts-fleet offer-ssh NEW-ticket-file\nlts-fleet serve-ssh|serve-control PRIVATE-DIRECTORY"
         );
         return Ok(());
     };
     if mode == "--help" || mode == "-h" {
         println!(
-            "lts-fleet hub|ssh [ticket-file] [local-port]\nlts-fleet offer-ssh NEW-ticket-file"
+            "lts-fleet hub|ssh|control [ticket-file] [local-port]\nlts-fleet offer-ssh NEW-ticket-file\nlts-fleet serve-ssh|serve-control PRIVATE-DIRECTORY"
         );
         return Ok(());
     }
@@ -72,10 +159,18 @@ fn main() -> Result<()> {
     }
     let default = match mode.as_str() {
         "hub" => 7420,
-        "ssh" | "offer-ssh" => 7422,
+        "control" | "serve-control" => 7462,
+        "ssh" | "offer-ssh" | "serve-ssh" => 7422,
         _ => return Err("unknown transport".into()),
     };
-    let path = if let Some(path) = args.get(1) {
+    let persistent = mode == "serve-ssh" || mode == "serve-control";
+    if persistent && args.len() != 2 {
+        return Err("persistent listener requires a private directory".into());
+    }
+    if mode == "control" && args.len() < 2 {
+        return Err("control requires a private ticket file".into());
+    }
+    let mut path = if let Some(path) = args.get(1) {
         PathBuf::from(path)
     } else {
         PathBuf::from(env::var_os("HOME").ok_or("HOME is unset; provide an explicit ticket file")?)
@@ -86,8 +181,28 @@ fn main() -> Result<()> {
     pipe.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    if mode == "offer-ssh" {
-        if args.len() != 2 || path.exists() {
+    #[cfg(unix)]
+    let _service_lock = if persistent {
+        let (secret, lock) = prepare_service(&path)?;
+        pipe.env("IROH_SECRET", secret);
+        path = path.join(if mode == "serve-control" {
+            "control_ticket.txt"
+        } else {
+            "ssh_ticket.txt"
+        });
+        Some(lock)
+    } else {
+        None
+    };
+    #[cfg(not(unix))]
+    if persistent {
+        return Err(
+            "persistent listeners currently require Linux or macOS for private identity storage"
+                .into(),
+        );
+    }
+    if mode == "offer-ssh" || persistent {
+        if mode == "offer-ssh" && (args.len() != 2 || path.exists()) {
             return Err("provide a new private ticket path".into());
         }
         let parent = path
@@ -97,8 +212,9 @@ fn main() -> Result<()> {
         if !parent.is_dir() {
             return Err("ticket parent directory must already exist".into());
         }
-        std::net::TcpStream::connect_timeout(&addr(22).into(), Duration::from_secs(2))?;
-        pipe.args(["listen-tcp", "--host", "127.0.0.1:22"]);
+        let target = addr(if mode == "serve-control" { 7461 } else { 22 });
+        std::net::TcpStream::connect_timeout(&target.into(), Duration::from_secs(2))?;
+        pipe.args(["listen-tcp", "--host", &target.to_string()]);
     } else {
         let port = args
             .get(2)
@@ -126,19 +242,27 @@ fn main() -> Result<()> {
                 return Err("could not read dumbpipe status output".into());
             }
         };
-        if mode == "offer-ssh" && !saved {
+        if (mode == "offer-ssh" && !saved) || persistent {
             if let Some(t) = line
                 .split(|c: char| !c.is_ascii_alphanumeric())
                 .find(|s| valid_ticket(s))
             {
-                if let Err(e) = save(&path, t) {
+                #[cfg(unix)]
+                let result = if persistent {
+                    atomic_private(&path, t)
+                } else {
+                    save(&path, t)
+                };
+                #[cfg(not(unix))]
+                let result = save(&path, t);
+                if let Err(e) = result {
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(e);
                 }
                 saved = true;
                 eprintln!(
-                    "SSH ticket saved to {}. Keep this process running.",
+                    "{mode} ticket saved to {}. Keep this process running.",
                     path.display()
                 );
             }
@@ -150,7 +274,7 @@ fn main() -> Result<()> {
     if !child.wait()?.success() {
         return Err("dumbpipe exited unsuccessfully; check the executable version, network availability, and local port".into());
     }
-    if mode == "offer-ssh" && !saved {
+    if (mode == "offer-ssh" || persistent) && !saved {
         return Err(
             "dumbpipe exited without emitting a valid endpoint ticket; no ticket was saved".into(),
         );

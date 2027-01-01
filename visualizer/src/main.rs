@@ -16,6 +16,126 @@ use std::{
 // Allow two 30-second dashboard refresh intervals plus collection latency.
 const MAX_SAMPLE_SECONDS: f64 = 75.;
 
+// Worker heartbeats arrive every 15 seconds. Preserve their fields (including
+// Jacob's worker mode and host metrics), but never expose old readings as live.
+fn normalized_peers(hub: &Value, at: f64) -> serde_json::Map<String, Value> {
+    let mut peers = serde_json::Map::new();
+    for (name, raw) in hub["peers"].as_object().into_iter().flatten() {
+        let Some(mut fields) = raw.as_object().cloned() else {
+            continue;
+        };
+        let age = raw["last_seen"]
+            .as_f64()
+            .filter(|t| t.is_finite())
+            .map(|t| at - t);
+        let fresh =
+            hub["ok"] == true && age.is_some_and(|v| (0.0..=MAX_SAMPLE_SECONDS).contains(&v));
+        fields.insert("online".into(), json!(fresh));
+        fields.insert("stale".into(), json!(!fresh));
+        fields.insert("telemetry_stale".into(), json!(!fresh));
+        fields.insert("age_seconds".into(), json!(age));
+        fields.insert("sample_age_seconds".into(), json!(age));
+        fields.insert(
+            "telemetry_source".into(),
+            json!("worker heartbeat; host metrics are self-reported"),
+        );
+        let lease_age = raw["lease_age_seconds"]
+            .as_f64()
+            .filter(|v| v.is_finite() && *v >= 0.)
+            .zip(age.filter(|v| *v >= 0.))
+            .map(|(a, d)| a + d);
+        let lease = &raw["lease"];
+        let lease_valid = lease["start"]
+            .as_u64()
+            .zip(lease["end"].as_u64())
+            .zip(lease["next"].as_u64())
+            .is_some_and(|((start, end), next)| end > start && next >= start && next <= end);
+        let lease_fresh = fresh
+            && lease_valid
+            && raw["lease_stale"] == false
+            && lease_age.is_some_and(|a| a <= MAX_SAMPLE_SECONDS);
+        fields.insert("lease_age_seconds".into(), json!(lease_age));
+        fields.insert("lease_stale".into(), json!(!lease_fresh));
+        if !lease_fresh
+            || !raw["lease_rate_per_second"]
+                .as_f64()
+                .is_some_and(|v| v.is_finite() && v >= 0.)
+        {
+            fields.insert("lease_rate_per_second".into(), Value::Null);
+        }
+        if !fresh {
+            for key in [
+                "cpu_busy_pct",
+                "cpu_pct",
+                "gpu_pct",
+                "gpu_process",
+                "load_1m",
+                "loadavg",
+                "load_per_core_pct",
+                "ram_used_gib",
+                "ram_used_pct",
+                "package_celsius",
+                "nvme_cur",
+                "mitm_f",
+            ] {
+                fields.insert(key.into(), Value::Null);
+            }
+            for key in [
+                "active",
+                "cpu_worker_active",
+                "gpu_active",
+                "ram_worker_active",
+                "mixed_worker_active",
+            ] {
+                fields.insert(key.into(), json!(false));
+            }
+            fields.insert("reported_status".into(), raw["status"].clone());
+            fields.insert("status".into(), json!("stale"));
+            fields.insert("cpu_sample_seconds".into(), Value::Null);
+            fields.insert("package_throttle_count".into(), Value::Null);
+        } else {
+            for key in ["cpu_busy_pct", "cpu_pct", "gpu_pct", "ram_used_pct"] {
+                if !fields
+                    .get(key)
+                    .and_then(Value::as_f64)
+                    .is_some_and(|v| v.is_finite() && (0.0..=100.0).contains(&v))
+                {
+                    fields.insert(key.into(), Value::Null);
+                }
+            }
+            if !raw["cpu_sample_seconds"]
+                .as_f64()
+                .is_some_and(|v| v > 0. && v <= MAX_SAMPLE_SECONDS)
+            {
+                fields.insert("cpu_busy_pct".into(), Value::Null);
+            }
+            let cores = raw["cpu_cores"].as_u64().filter(|v| *v > 0);
+            let load = raw["load_1m"]
+                .as_f64()
+                .filter(|v| v.is_finite() && *v >= 0.0);
+            fields.insert(
+                "load_per_core_pct".into(),
+                json!(load.zip(cores).map(|(l, c)| round(l / c as f64 * 100., 1))),
+            );
+            let used = raw["ram_used_gib"]
+                .as_f64()
+                .filter(|v| v.is_finite() && *v >= 0.);
+            let total = raw["ram_gib"].as_f64().filter(|v| v.is_finite() && *v > 0.);
+            if fields["ram_used_pct"].is_null() {
+                fields.insert(
+                    "ram_used_pct".into(),
+                    json!(used
+                        .zip(total)
+                        .filter(|(u, t)| u <= t)
+                        .map(|(u, t)| round(u / t * 100., 1))),
+                );
+            }
+        }
+        peers.insert(name.clone(), Value::Object(fields));
+    }
+    peers
+}
+
 fn now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -400,6 +520,7 @@ impl State {
         }
         let mac = self.mac();
         let hub = self.hub(&mac);
+        let peers = normalized_peers(&hub, now());
         let leaderboard = if hub["ok"] == true {
             self.client
                 .get("http://127.0.0.1:7420/public/leaderboard")
@@ -541,7 +662,7 @@ impl State {
         if self.history.len() > 120 {
             self.history.remove(0);
         }
-        let data = json!({"history":self.history,"ts":ts as u64,"iroh_ok":hub["ok"]==true,"iroh_rtt_ms":hub["rtt_ms"],"iroh_version":hub["version"].as_str().unwrap_or("2.0"),"leases_issued":hub["leases_issued"].as_u64().unwrap_or(0),"hits_count":hub["hits_count"].as_u64().unwrap_or(0),"peers":hub["peers"].as_object().cloned().unwrap_or_default(),"linux214":linux,"macbook":mac,"mac_worker":self.worker_stats(),"total_receipts":count,"recent_receipts":recent,"workers":self.workers(),"pareto":pareto,"v2_summary":summary,"activity":activity,"feeds":self.feeds.lock().unwrap().clone(),"public_protocol":public});
+        let data = json!({"history":self.history,"ts":ts as u64,"iroh_ok":hub["ok"]==true,"iroh_rtt_ms":hub["rtt_ms"],"iroh_version":hub["version"].as_str().unwrap_or("2.0"),"leases_issued":hub["leases_issued"].as_u64().unwrap_or(0),"hits_count":hub["hits_count"].as_u64().unwrap_or(0),"peers":peers,"linux214":linux,"macbook":mac,"mac_worker":self.worker_stats(),"total_receipts":count,"recent_receipts":recent,"workers":self.workers(),"pareto":pareto,"v2_summary":summary,"activity":activity,"feeds":self.feeds.lock().unwrap().clone(),"public_protocol":public});
         self.cached = Some((ts, data.clone()));
         data
     }

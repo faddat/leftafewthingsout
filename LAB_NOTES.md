@@ -238,3 +238,24 @@ Exact ownership-verified `audit_agy_arms.py` (`194` unique full roots = **`+7,25
 5. **0-Token Hardware Milestones (Zero OOM / Zero Crashes):**
    - **MacBook M2 Max:** `16 GiB` NVMe Prime Engine **COMPLETED 100% of BOTH `oeis-a155904` & `oeis-a077028` through `274.8 BILLION`** (`NVME_PRIME_ENGINE_DONE`, 0 counterexamples; reclaimed `16 GiB` SSD → `113 GiB` free!). Metal GPU v2 past `round=17430` (`5.07B` / `2.78B`), `17 GiB` MITM `f=35,200`, `89%` RAM free.
    - **Linux `.214`:** Load `8.06`, **`41.51 GiB` RAM available (`0B` swap)**, `6` fast Lean slots (`~15–30s`/check), Intel UHD 770 GPU `round=1780+`.
+
+### Live Checkpoint — 2027-01-02 01:18 (+07:00) — Cycle 11: **`+8,257` Liquid Pts (`+1,000` in 15 min! `227` Full Roots!) — `V2-B1` Breaks `2,012` Solo + 3-Node Iroh Fleet Saturated!**
+Exact ownership-verified `audit_agy_arms.py` (`227` unique full roots = **`+8,257` 100%-liquid points**; **`+34` new SSH-signed receipts in 15 minutes** → `2,750` total in `receipts.tsv`!):
+
+| Arm | Model | Unique Roots | Liquid Pts | Non-Cache Tokens | **Pts / 1M Non-Cache Tok** | **Pts / 1M Total Tok** | vs `v1` (`18.11`) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **V2-B** | **`Gemini Neon (Medium)`** | **98** (+13) | **3,790** (+419) | 6,173,789 | **613.89** (**#1!**) | **15.76** (**#1!**) | **`33.9×`** |
+| **V2-A** | `Gemini Hydrogen (Medium)` | 90 (+14) | 3,125 (+388) | 7,565,888 | 413.04 | 9.10 | **`22.8×`** |
+| **V2-C** | `Gemini Carbon (Medium)` | 39 (+6) | 1,342 (+193) | 6,209,827 | 216.11 | 8.12 | **`11.9×`** |
+
+#### Key Scientific Findings & 3-Node Fleet Telemetry in Cycle 11
+1. **Individual Solo Milestones:**
+   - **`V2-B1` (`Gemini Neon Medium`)** broke **`2,012` liquid points solo (`44` receipts)**, including `oeis-a278992-c2` (`seq=214795`, `+46`, 2nd-order ODE + Leibniz rule).
+   - **`V2-A4` (`Gemini Hydrogen Medium`)** broke **`1,108` liquid points solo** (`10` receipts = `+460` pts in one 25-line slice!).
+   - **`V2-B3` (`Gemini Neon Medium`)** hit **`14` straight landings** (`1,197` gross pts); **`V2-C3` (`Carbon Med`)** hit **`18` receipts (`724` pts)**; **`V2-C2` (`Carbon Med`)** hit **`8/8` (`100%`)** on Wave-4 46-pt roots!
+2. **Freshness Signal Confirmed Across Arms:**
+   - `V2-A2` empirically confirmed that older static `live_fresh_mo_mse_arxiv.jsonl` (`151..210`) & older `c2_wave2` slices are dominated by famous open conjectures (`Pillai`, `Flint-Hills`, `Riemann`, `Bunyakovsky`), whereas **brand-new `<1`-hour-old `*-c2` commit drops** sustain **`75%–100%` solve rates** at `46` liquid pts each.
+3. **3-Node Encrypted Iroh QUIC Fleet (`52` CPU Cores, `188 GiB` RAM, `3` GPUs — Zero OOM / Zero Crashes):**
+   - **`jacob-asrock-z690mitx` (`24C / 62 GiB / Intel UHD 770`):** Live over encrypted Iroh QUIC via hardened `join.bash` at **`87.0%` CPU**, actively crunching leased disjoint `oeis-a085053` block (`60.01B → 60.035B`, `leases_issued=2`).
+   - **`onnig-z690mitxax` (Hub v3.1, `16C / 62 GiB / Intel UHD 770`):** Load `10.71`, `31.2 GiB` RAM available (`0B` swap), `7` Lean procs, OpenCL GPU `round=2340` (`10.613B` / `10.307B`), `191` curated roots in Public BYO-LLM queue.
+   - **`macbook-m2-max` (`12C / 64 GiB / Apple M2 Max Metal`):** Load `19.78` (60FPS Visualizer smooth!), **`89%` RAM free**, **`113 GiB` SSD free**, optimized Metal GPU v2 zoomed through **`9,240` rounds in 13 minutes (`2.92B` / `1.71B`)**, `17 GiB` MITM `f=38,400`, PARI/GP Brocard `n=32,000`.

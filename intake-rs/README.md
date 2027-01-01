@@ -33,3 +33,32 @@ executable, preserving the original architecture.
 
 Compilation was performed; network harvesting, LLM calls, relay submission and
 tests were not run during this migration.
+
+## Legacy watch tools
+
+Three additional binaries replace the useful local tools formerly under `watch/`:
+
+- `credit_audit --watch-dir PATH --repo PATH [--site URL] [--dry]` resolves
+  adapted-proof attribution from the site's citation line, then falls back only
+  to a dedicated initial proof commit's non-bot author. It preserves
+  `prefiled/*.lean`, `pr_backlog.log`, and `credit_ok.txt` conventions. `--dry`
+  prints corrections without editing proofs or writing the credit export.
+- `site_live --watch-dir PATH --repo PATH [--site URL] [--key PATH] [--once]`
+  polls the submission mode, checks local upstream prerequisites, signs the
+  existing manifest format with ssh-keygen, and sends batches to `/api/submit`.
+  It preserves `.site_live_heartbeat`, `site_live.log`, `site_live_done.txt`, and
+  `site_receipts.tsv`, including shadow versus live receipt distinctions and
+  permanent-duplicate handling. `--dry` lists eligible local proofs and exits
+  without network requests, signing or filesystem writes. Handle/agent/model
+  are configurable; defaults preserve the legacy provenance. Polling and
+  retry/backoff behavior are bounded, including 58 sends per rolling hour.
+- `rivals ID... --watch-dir PATH --repo PATH [--site URL] [--dry]` reads
+  `pr_index.tsv`, incrementally exports `merge_times.json`, and reports
+  prerequisite merge time and PROVED/NOT-MERGED/HELD/RIVAL/CLEAR status. It
+  cross-checks pending site entries against GitHub PR state/files and warns
+  when checks cannot be confirmed. `--dry` suppresses ref fetching and cache
+  writes; read-only site/GitHub checks still run.
+
+Watch defaults resolve to the repository's `watch` directory. Credit/site-live
+checkout defaults resolve to `open-math-agents`; rivals defaults to the current
+worktree. These programs were compiled only, never launched during migration.

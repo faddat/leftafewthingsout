@@ -1,0 +1,102 @@
+//! Port of the CPU divisor sieve actually used by the Python program.
+//! The legacy GPU name is preserved, but no GPU backend was called by its main.
+use std::{collections::BTreeSet, error::Error, time::Instant};
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+fn wheel(limit: usize, primorial: usize) -> Vec<usize> {
+    let mut candidates = BTreeSet::new();
+    for t in 1..=limit / primorial {
+        let n = primorial * t;
+        if n > 24 { candidates.insert(n); }
+    }
+    for u in 0..=limit / (360_360 * 8) {
+        let n = 360_360 * (8 * u + 3);
+        if n > 24 && n <= limit { candidates.insert(n); }
+    }
+    candidates.into_iter().collect()
+}
+
+fn divisor_counts(max: usize) -> Result<Vec<u32>> {
+    let mut tau = Vec::new();
+    tau.try_reserve_exact(max + 1)?;
+    tau.resize(max + 1, 1u32);
+    tau[0] = 0;
+    for d in 2..=max {
+        for multiple in (d..=max).step_by(d) { tau[multiple] += 1; }
+    }
+    Ok(tau)
+}
+
+fn main() -> Result<()> {
+    let mut max_n = 10_000_000usize;
+    let mut wheel_limit = 100_000_000usize;
+    let mut wheel_count = 1_000usize;
+    let mut primorial = 720_720usize;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--help" || arg == "-h" {
+            println!("erdos647-gpu-sieve [--max-n 10000000] [--wheel-limit 100000000] [--wheel-count 1000] [--primorial 720720]");
+            return Ok(());
+        }
+        let value = args.next().ok_or_else(|| format!("missing value for {arg}"))?;
+        match arg.as_str() {
+            "--max-n" => max_n = value.parse()?, "--wheel-limit" => wheel_limit = value.parse()?,
+            "--wheel-count" => wheel_count = value.parse()?, "--primorial" => primorial = value.parse()?,
+            _ => return Err(format!("unknown option: {arg}").into()),
+        }
+    }
+    if !(1..=10_000_000).contains(&max_n) || wheel_limit > 100_000_000 || wheel_count > 1_000 || primorial == 0 {
+        return Err("require max-n=1..10000000, wheel-limit<=100000000, wheel-count<=1000, primorial>0".into());
+    }
+    let all_wheel = wheel(wheel_limit, primorial);
+    let checked_wheel = &all_wheel[..wheel_count.min(all_wheel.len())];
+    // A wheel candidate needs every tau(m) with m<n, including those beyond max_n.
+    let sieve_max = max_n.max(checked_wheel.last().copied().unwrap_or(1).saturating_sub(1));
+    println!("Erdos647 divisor sieve (CPU backend)");
+    println!("Contiguous search through {max_n}; {} selected wheel candidates through {wheel_limit}", checked_wheel.len());
+    println!("Computing tau through {sieve_max}; storage about {:.1} MiB", (sieve_max + 1) as f64 * 4.0 / 1_048_576.0);
+    let start = Instant::now();
+    let tau = divisor_counts(sieve_max)?;
+    println!("Divisor sieve completed in {:.1}s", start.elapsed().as_secs_f64());
+    let mut running_max = 0u64;
+    let mut candidates = Vec::new();
+    let mut witnesses = Vec::new();
+    let mut wheel_index = 0;
+    let mut record_gaps = Vec::new();
+    let mut maximum_gap = 0;
+    let mut maximum_gap_n = 0;
+    let mut final_gap = 0;
+    // Evaluate n before incorporating tau(n): running_max is over m<n.
+    for n in 1..=sieve_max + 1 {
+        if n >= 25 && n <= max_n && running_max <= n as u64 + 2 {
+            candidates.push((n, running_max, n as u64 + 2));
+        }
+        if checked_wheel.get(wheel_index) == Some(&n) {
+            if running_max <= n as u64 + 2 { witnesses.push((n, running_max)); }
+            wheel_index += 1;
+        }
+        if n <= sieve_max {
+            running_max = running_max.max(n as u64 + tau[n] as u64);
+            if n <= max_n {
+                let gap = running_max - n as u64;
+                if record_gaps.is_empty() || gap > maximum_gap {
+                    maximum_gap = gap;
+                    maximum_gap_n = n;
+                    record_gaps.push((n, gap));
+                }
+                if n == max_n { final_gap = gap; }
+            }
+        }
+    }
+    println!("Contiguous candidates: {}", candidates.len());
+    for &(n, maximum, bound) in candidates.iter().take(10) { println!("n={n}: max={maximum}, bound={bound}"); }
+    println!("Wheel candidates tested: {} of {} generated", checked_wheel.len(), all_wheel.len());
+    for &(n, maximum) in &witnesses { println!("NUMERICAL_WITNESS | n={n} | max={maximum}"); }
+    if witnesses.is_empty() { println!("No witnesses in wheel candidates tested"); }
+    println!("Gap at n={max_n}: {final_gap}");
+    println!("Maximum gap: {maximum_gap} at n={maximum_gap_n}");
+    println!("Number of gap records: {}", record_gaps.len());
+    for &(n, gap) in &record_gaps[record_gaps.len().saturating_sub(10)..] { println!("n={n}: gap={gap}"); }
+    println!("Numerical results only; no formal proof or submission is produced.");
+    Ok(())
+}

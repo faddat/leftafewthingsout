@@ -43,3 +43,24 @@ to reuse it. Offline mode requires every requested cache entry and never makes
 network requests. Provider-page requests run sequentially. The JSON catalog
 retains the original model/provider/route schema, RSC extraction and table
 fallback, exact/loose OpenRouter matching, and enterprise endpoint indicators.
+
+## Reuse pipeline
+
+`target/debug/reuse_pipeline` reads scout JSONL feeds and plans candidate reuse.
+It defaults to an offline, read-only dry run: no claims, checker launches,
+submissions or file writes. `--dry` explicitly selects the same behavior.
+
+Live execution requires `--apply`. The live path claims one wiki reuse item at a
+time, renews its lease, fetches its proof, stages it under the state directory,
+and invokes the Rust `receipts-rs` `check_and_submit` helper with OMA_SUBMIT=site.
+Only confirmed receipts or an already-receipted result are marked submitted.
+Leases are released on every completed or failed operation. There is no desk
+shell, GitHub, or pull-request fallback.
+
+Options include `--clone DIR`, repeated `--feed FILE`, `--state-dir DIR`,
+`--submit-bin FILE`, `--agent NAME`, `--timeout SECONDS`, and `--watch`.
+`--max N` limits attempted candidates (default 2; zero means unlimited), including
+failures, so a bounded run cannot silently become unbounded. Without `--watch`,
+the process exits when the current feeds are exhausted. Existing `dry_checked`
+ledger records do not prevent later real submission. Live mode retains the
+pipeline TSV ledger, triage JSONL, status JSON, log and exclusive file lock.

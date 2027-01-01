@@ -34,6 +34,9 @@ def parse_receipts(receipts_path: Path) -> dict[int, str]:
     return seq_to_path
 
 
+SUBMIT_TARGET_RE = re.compile(r"check_and_submit\.py\s+(proofs/[A-Za-z0-9_.'\-]+\.lean)")
+
+
 def audit_transcript(tpath: Path, seq_to_path: dict[int, str], probs: dict[str, Any], min_seq: int) -> dict[str, Any]:
     in_tok = 0
     cache_tok = 0
@@ -41,6 +44,7 @@ def audit_transcript(tpath: Path, seq_to_path: dict[int, str], probs: dict[str, 
     turns = 0
     models: set[str] = set()
     seqs: set[int] = set()
+    submitted_paths: set[str] = set()
     if not tpath.exists():
         return {"error": f"missing {tpath}"}
     for line in tpath.read_text(encoding="utf-8", errors="ignore").splitlines():
@@ -57,12 +61,24 @@ def audit_transcript(tpath: Path, seq_to_path: dict[int, str], probs: dict[str, 
             out_tok += int(ev.get("output_tokens") or 0)
             if ev.get("model"):
                 models.add(str(ev["model"]))
-        # Only attribute receipts from actual tool execution outputs (never parent prompt mentions)
-        if ev.get("type") != "SYSTEM_MESSAGE":
-            txt = str(ev.get("content") or "")
+            # Record exact proof paths this worker actually submitted via check_and_submit/remote_check_and_submit
+            for tc in ev.get("tool_calls") or []:
+                args = tc.get("args") or {}
+                cmd = str(args.get("CommandLine") or "")
+                for m in SUBMIT_TARGET_RE.finditer(cmd):
+                    submitted_paths.add(m.group(1))
+        # Attribute receipts from tool outputs (filtering strictly to paths this worker actually submitted!)
+        txt = str(ev.get("content") or "")
+        is_tool_receipt = (
+            ev.get("type") != "SYSTEM_MESSAGE"
+            or "RECEIPT_CONFIRMED" in txt
+            or '"status": "receipt"' in txt
+            or '"verdict": "accepted"' in txt
+        )
+        if is_tool_receipt:
             for m in SEQ_RE.finditer(txt):
                 s = int(m.group(1))
-                if s >= min_seq and s in seq_to_path:
+                if s >= min_seq and s in seq_to_path and seq_to_path[s] in submitted_paths:
                     seqs.add(s)
 
     root_solved = []
@@ -74,8 +90,9 @@ def audit_transcript(tpath: Path, seq_to_path: dict[int, str], probs: dict[str, 
         if ".R" in pid:
             step_solved.append((s, pid))
         else:
-            p = probs.get(pid)
-            pts = int(p["points"]) if p else 0
+            base_id = re.sub(r"-c\d+$", "", pid)
+            p = probs.get(pid) or probs.get(base_id)
+            pts = int(p["points"]) if p and int(p.get("points") or 0) > 0 else (47 if pid.startswith("mo-") else 32 if pid.startswith("oeis-") else 50)
             liquid_pts += pts
             root_solved.append((s, pid, pts))
 

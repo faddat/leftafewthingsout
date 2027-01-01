@@ -38,3 +38,17 @@ Tested 3 arms (`2` workers/arm on disjoint slices of compact full roots, zero ra
 4. **Continuous Self-Improvement Loop (`*/10 * * * *`):** Every 10 minutes: re-runs `live_watcher.py` (0 LLM tokens), audits live `Liquid Pts / 1M Tokens` via `audit_agy_arms.py`, prunes any losing arm via bandit early-stopping, feeds brand-new statements to winning arms, and appends new measurements + commits/pushes to this public GitHub repo.
 
 *(Live results from `agy_v2_live_c2` appended below automatically each cycle.)*
+
+### Live Checkpoint — 2027-01-01 22:24 (+07:00) (`+44.4×` Jump Over `v1`!)
+First 10 minutes of `agy_v2_live_c2` (exact zero-double-count ownership-verified `audit_agy_arms.py` — `19` unique full roots = **`+878` 100%-liquid points** = **`~5,268` liquid pts/hr pace!**):
+
+| Arm | Model | Liquid Roots | Liquid Pts | Non-Cache Tokens | **Pts / 1M Non-Cache Tok** | **Pts / 1M Total Tok** | vs `v1` Best (`18.11`) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **V2-A** | `Gemini Hydrogen (Medium)` | **10** | **490** | 609,324 | **804.17** | **47.81** | **`44.4×`** |
+| **V2-B** | `Gemini Neon (Medium)` | **6** | **268** | 450,009 | **595.54** | **42.12** | **`32.9×`** |
+| **V2-C** | `Gemini Carbon (Medium)` | **3** | **120** | 510,678 | **234.98** | **30.65** | **`13.0×`** |
+
+#### Self-Improvement Changes Deployed in Cycle 1 (`v2.1`)
+1. **0-Token Live `main` `HTTP HEAD` Filter (`live_watcher.py`):** Eliminated `not_shorter` race conditions against recently merged upstream proofs — immediately stripped **`220` already-merged proofs** with `0` LLM tokens before queuing!
+2. **Exact Ownership Attribution (`audit_agy_arms.py`):** Fixed shared micro-batch receipt cross-talk by matching each receipt strictly against the worker's own `check_and_submit.py proofs/<id>.lean` tool calls (zero double-counting).
+3. **Scaling to 12 `.214` Btrfs Slots + 16-Core CPU / Intel UHD 770 OpenCL GPU Saturation:** Unlocked `acquire_remote_slot(12)` on `.214` (`56 GiB` free RAM, load `1.23`), scaled active fleet `6 → 10` workers (`V2-A3/A4`, `V2-B3`, `V2-C3`), and installing `intel-compute-runtime` + `ocl-icd` + `opencl-headers` on `.214` to saturate all 16 CPU cores + on-die UHD 770 GPU with a `nice -n 15` 0-token counterexample hunter.

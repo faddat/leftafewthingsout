@@ -25,6 +25,7 @@ import os
 import re
 import subprocess
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -44,8 +45,25 @@ def http_get_json(url: str, timeout: int = 12) -> Any:
         return json.loads(resp.read().decode("utf-8"))
 
 
+def is_solved_on_live_main(pid: str) -> bool:
+    """0-token HTTP HEAD check against live GitHub main/proofs/<pid>.lean to avoid not_shorter races."""
+    url = f"{RAW_BASE}/proofs/{urllib.parse.quote(pid)}.lean"
+    try:
+        req = urllib.request.Request(url, headers=UA, method="HEAD")
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            return resp.status == 200
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return False
+        return False
+    except Exception:
+        return False
+
+
 def fetch_raw_statement(oma_dir: Path, pid: str) -> tuple[str, int, str]:
-    """Download statements/<pid>.lean from raw.githubusercontent.com if missing. Returns (pid, size, text)."""
+    """Verify unsolved on live main (0-token HEAD), then download statements/<pid>.lean if missing."""
+    if is_solved_on_live_main(pid):
+        return pid, -1, ""
     local = oma_dir / "statements" / f"{pid}.lean"
     if local.exists() and local.stat().st_size > 20:
         txt = local.read_text(encoding="utf-8", errors="ignore")
@@ -106,17 +124,19 @@ def harvest_live_c2_and_recent(limit_pages: int = 4) -> dict[str, dict[str, Any]
             if len(items) < 200 or offset >= int(d.get("total") or 0):
                 break
 
-    # 2. Read-only GitHub commits touching statements/ (newest first!)
-    try:
-        r = subprocess.run(
-            [
-                "gh", "api",
-                "repos/lefttosolve2/open-math-agents/commits?path=statements&per_page=100",
-                "--jq", ".[].commit.message",
-            ],
-            capture_output=True, text=True, timeout=15,
-        )
-        if r.returncode == 0:
+    # 2. Read-only GitHub commits touching statements/ (newest 300 commits!)
+    for page in (1, 2, 3):
+        try:
+            r = subprocess.run(
+                [
+                    "gh", "api",
+                    f"repos/lefttosolve2/open-math-agents/commits?path=statements&per_page=100&page={page}",
+                    "--jq", ".[].commit.message",
+                ],
+                capture_output=True, text=True, timeout=15,
+            )
+            if r.returncode != 0 or not r.stdout.strip():
+                break
             for msg in r.stdout.splitlines():
                 first = msg.strip()
                 if not first:
@@ -138,8 +158,8 @@ def harvest_live_c2_and_recent(limit_pages: int = 4) -> dict[str, dict[str, Any]
                             "discovery": "gh_commits_statements",
                             "is_recent_commit": True,
                         }
-    except Exception:
-        pass
+        except Exception:
+            break
 
     return found
 
@@ -240,12 +260,15 @@ def run_watch(oma_dir: Path, receipts_path: Path, out_dir: Path, max_fetch: int 
 
     scored: list[dict[str, Any]] = []
     fetched_ok = 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
+    already_on_live_main = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
         futs = {ex.submit(fetch_raw_statement, oma_dir, it["id"]): it for it in to_fetch}
         for fut in concurrent.futures.as_completed(futs):
             it = futs[fut]
             _, sz, txt = fut.result()
-            if sz > 0:
+            if sz == -1:
+                already_on_live_main += 1
+            elif sz > 0:
                 fetched_ok += 1
                 res = cpu_precheck_score(it, txt)
                 if res:
@@ -275,6 +298,7 @@ def run_watch(oma_dir: Path, receipts_path: Path, out_dir: Path, max_fetch: int 
         "elapsed_sec": round(time.monotonic() - t0, 2),
         "raw_harvested": len(raw_cands),
         "open_after_dedupe": len(open_cands),
+        "skipped_live_main_head": already_on_live_main,
         "statements_fetched": fetched_ok,
         "cpu_precheck_passed": len(scored),
         "hot_mo_c2_count": len(mo_hot),

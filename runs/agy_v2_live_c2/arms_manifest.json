@@ -51,6 +51,34 @@
       "model": "Gemini Carbon (Medium)",
       "conversation_id": "b38c636d-2d9f-45d2-9267-e61913eeae82",
       "slice": "live_hot_oeis_c2.jsonl:131..195"
+    },
+    {
+      "arm": "V2A_HydrogenMed_SigFirst",
+      "role": "V2-A3 HydrogenMed Hot-MO-c2-B",
+      "model": "Gemini Hydrogen (Medium)",
+      "conversation_id": "37494443-c2b1-4dc6-91e0-a2a7e099e788",
+      "slice": "live_hot_mo_c2.jsonl:1..72"
+    },
+    {
+      "arm": "V2A_HydrogenMed_SigFirst",
+      "role": "V2-A4 HydrogenMed Hot-OEIS-c2-B",
+      "model": "Gemini Hydrogen (Medium)",
+      "conversation_id": "567356e3-cd6c-4e5f-9c30-d891ebcf1843",
+      "slice": "live_hot_oeis_c2.jsonl:196..270"
+    },
+    {
+      "arm": "V2B_NeonMed_SigFirst",
+      "role": "V2-B3 NeonMed Hot-MO-c2-B",
+      "model": "Gemini Neon (Medium)",
+      "conversation_id": "4b5603ff-be00-42e1-b842-0bb7bcc01a57",
+      "slice": "live_hot_mo_c2.jsonl:73..144"
+    },
+    {
+      "arm": "V2C_CarbonMed_SigFirst",
+      "role": "V2-C3 CarbonMed Hot-OEIS-c2-B",
+      "model": "Gemini Carbon (Medium)",
+      "conversation_id": "7814cd69-17db-4b3f-8632-054e975a7014",
+      "slice": "live_hot_oeis_c2.jsonl:271..336"
     }
   ]
 }

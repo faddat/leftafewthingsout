@@ -1,0 +1,19 @@
+{
+  "expo": {
+    "name": "LeftAFewThingsOut",
+    "slug": "leftafewthingsout-mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.faddat.leftafewthingsout"
+    },
+    "android": {
+      "package": "com.faddat.leftafewthingsout"
+    },
+    "web": {
+      "bundler": "metro"
+    }
+  }
+}

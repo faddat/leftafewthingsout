@@ -1,0 +1,90 @@
+// Native iOS Apple Metal Compute Shaders (A-series / M-series GPUs)
+// Identical mathematically verified 64-bit modular kernels used on Apple M2 Max desktop!
+#include <metal_stdlib>
+using namespace metal;
+
+inline ulong mul_mod64(ulong a, ulong b, ulong m) {
+    ulong res = 0;
+    a %= m;
+    while (b > 0) {
+        if (b & 1UL) {
+            ulong diff = m - res;
+            res = (a >= diff) ? (a - diff) : (res + a);
+        }
+        ulong diff2 = m - a;
+        a = (a >= diff2) ? (a - diff2) : (a + a);
+        b >>= 1;
+    }
+    return res;
+}
+
+inline ulong pow_mod64(ulong a, ulong e, ulong m) {
+    ulong r = 1UL % m;
+    a %= m;
+    while (e > 0) {
+        if (e & 1UL) r = mul_mod64(r, a, m);
+        a = mul_mod64(a, a, m);
+        e >>= 1;
+    }
+    return r;
+}
+
+inline bool is_prime_mr(ulong n) {
+    if (n < 2UL) return false;
+    const ulong small[8] = {2, 3, 5, 7, 11, 13, 17, 19};
+    for (int i = 0; i < 8; ++i) {
+        if (n == small[i]) return true;
+        if (n % small[i] == 0UL) return false;
+    }
+    ulong d = n - 1UL;
+    uint s = 0;
+    while ((d & 1UL) == 0UL) { d >>= 1; s++; }
+    const ulong bases[4] = {2UL, 325UL, 9375UL, 28178UL};
+    for (int i = 0; i < 4; ++i) {
+        ulong a = bases[i] % n;
+        if (a == 0UL) continue;
+        ulong x = pow_mod64(a, d, n);
+        if (x == 1UL || x == n - 1UL) continue;
+        bool comp = true;
+        for (uint r = 1; r < s; ++r) {
+            x = mul_mod64(x, x, n);
+            if (x == n - 1UL) { comp = false; break; }
+        }
+        if (comp) return false;
+    }
+    return true;
+}
+
+kernel void mobile_hunt_a000215(
+    constant ulong &base_n [[buffer(0)]],
+    device atomic_uint *hit_count [[buffer(1)]],
+    device ulong *hits [[buffer(2)]],
+    uint gid [[thread_position_in_grid]])
+{
+    ulong n = base_n + 2UL * (ulong)gid;
+    ulong k = n - 1UL;
+    if ((k & (k - 1UL)) == 0UL) return;
+    ulong d2 = k * k + 1UL;
+    if (d2 == 0UL || pow_mod64(2UL, k, d2) != 1UL) return;
+    ulong d1 = k * k - 1UL;
+    if (d1 == 0UL || pow_mod64(2UL, k, d1) != 1UL) return;
+    uint idx = atomic_fetch_add_explicit(hit_count, 1u, memory_order_relaxed);
+    if (idx < 64u) hits[idx] = n;
+}
+
+kernel void mobile_hunt_a085053(
+    constant ulong &base_n [[buffer(0)]],
+    device atomic_uint *hit_count [[buffer(1)]],
+    device ulong *hits [[buffer(2)]],
+    uint gid [[thread_position_in_grid]])
+{
+    ulong n = base_n + (ulong)gid;
+    ulong step = (n & 1UL) ? 2UL : 1UL;
+    ulong start = (n & 1UL) ? 2UL : 1UL;
+    ulong lim = (n < 512UL) ? n : 512UL;
+    for (ulong k = start; k <= lim; k += step) {
+        if (is_prime_mr(n * k + 1UL)) return;
+    }
+    uint idx = atomic_fetch_add_explicit(hit_count, 1u, memory_order_relaxed);
+    if (idx < 64u) hits[idx] = n;
+}

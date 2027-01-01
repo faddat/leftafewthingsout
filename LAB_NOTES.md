@@ -170,3 +170,26 @@ Exact ownership-verified `audit_agy_arms.py` (`105` unique full roots = **`+4,34
 4. **Live Hardware Saturation (Zero OOM / Zero Crashes):**
    - **Linux `.214`:** Load `34.84` (all 12 Lean slots + 12 nice-17 hunter threads), Intel UHD 770 OpenCL GPU at `round=1240` (`10.325B` / `10.162B`), `17 GiB` MITM `f=23,600`, RAM `62.55 GiB` (`35.48 GiB` cached, `36.23 GiB` available, `0B` swap).
    - **MacBook M2 Max:** Metal GPU `round=2490` (`3.11B` / `1.80B`), `16 GiB` NVMe Prime Engine past **`102.2B / 274.8B`**, `17 GiB` MITM `f=20,800`, PARI/GP `m=30`, `92%` memory free, `98 GiB` free SSD.
+
+### Live Checkpoint — 2027-01-02 00:38 (+07:00) — Cycle 8: **iOS CI Build GREEN + Android CI Fixed + `.214` Btrfs 10× Unblock (`24+` Completed Proofs Queued = `+1,100+` Pts) + `202` Fresh Roots Sniped!**
+Exact ownership-verified `audit_agy_arms.py` (`105` audited unique full roots = **`+4,347` 100%-liquid points**; **`24+` additional completed proofs = `+1,100+` pts** written on disk by `V2-B1` (10), `V2-B2` (6), and `V2-B3` (8), now draining after fixing `.214` Btrfs slot contention!):
+
+| Arm | Model | Unique Roots | Liquid Pts | Non-Cache Tokens | **Pts / 1M Non-Cache Tok** | **Pts / 1M Total Tok** | vs `v1` (`18.11`) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **V2-B** | **`Gemini Neon (Medium)`** | **49** (+24 queued!) | **2,017** | 4,304,665 | **468.56** (**#1!**) | **13.15** (**#1!**) | **`25.9×`** |
+| **V2-A** | `Gemini Hydrogen (Medium)` | 41 | 1,759 | 4,531,265 | 388.19 | 10.14 | **`21.4×`** |
+| **V2-C** | `Gemini Carbon (Medium)` | 15 | 571 | 4,665,018 | 122.40 | 5.26 | **`6.8×`** |
+
+#### Key Engineering Fixes & Milestones in Cycle 8
+1. **Diagnosed & Eliminated `.214` Btrfs `CHECK_RC: 124 (build=538s)` Bottleneck:**
+   - Root cause: running `12` concurrent `lake build` processes across `12` Btrfs CoW slots (`fc_0..fc_11`, `12 GiB` apparent each) alongside `7` CPU hunter threads triggered `12` `kworker btrfs-endio-meta` threads (`500%+` kernel CPU), starving every Lean verification until the `540s` timeout!
+   - **Fix:** Capped `remote_check_and_submit.py` to `6` concurrent `.214` slots (`acquire_remote_slot(6)`) and applied `CPUQuota=180%/100%` + `Nice=19` + `IOSchedulingClass=idle` to `.214`'s `hunter-ram-v5` / `hunter-omp-v5` (keeping Intel UHD 770 OpenCL GPU at 100%). Unblocks `24+` completed proofs (`+1,100+` liquid pts) immediately!
+2. **GitHub Actions Mobile CI/CD (`mobile-ci-release.yml`):**
+   - `Test Mobile Engines & Typecheck` **PASSED (27s)** & `Build iOS App (Apple Metal GPU + CPU + LLM)` **PASSED on `macos-15` (13m42s)**, publishing `leftafewthingsout-ios-simulator` artifact on the first run!
+   - Fixed Android APK CI job by removing deprecated `android-actions/setup-android@v3` (`Failed to find package 'tools'`), using `ubuntu-latest`'s pre-installed `$ANDROID_HOME` directly + `actions/setup-java@v5`.
+3. **60FPS Live Swarm Network Visualizer (`visualizer/`):**
+   - Fixed 3-column CSS Grid so the live **who-is-connected-to-who Iroh QUIC topology diagram** sits prominently center-stage, eliminated `backdrop-filter`/`shadowBlur` & tuned `hunter_metal` (`3` CPU threads + `131K` Metal batch + `2ms` compositor yield) to restore smooth 60FPS rendering (`load` dropped `152 → 24`, `92%` RAM free!).
+4. **0-Token Harvesting & Hardware Milestones:**
+   - `harvest_latest_commits.py` sniped **`202 / 332` brand-new HTTP-HEAD 404-verified `-c2` roots** (commit `17:34:59Z`, 13–24 lines each, `46` liquid pts each) -> `queues/live_hot_cycle8.jsonl`.
+   - **MacBook M2 Max:** `16 GiB` NVMe Prime Engine reached **`272.2B / 274.8B` (99.0% complete!)**; Metal GPU `round=3690` (`1.47B` / `983M`); `17 GiB` MITM `f=28,800`; PARI/GP Brocard `n=36,000`; **`92%` memory free (`35` pageouts)**.
+   - **Linux `.214`:** Intel UHD 770 OpenCL GPU past `round=1580` (`10.414B` / `10.207B`); `17 GiB` MITM `f=18,600`; `36 GiB` RAM available (`0B` swap); Iroh QUIC Hub RTT `24.0 ms`.

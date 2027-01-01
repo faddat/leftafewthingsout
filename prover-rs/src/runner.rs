@@ -6,6 +6,7 @@ use std::{
 };
 #[derive(Default, Clone, Copy)]
 struct Usage {
+    incomplete: bool,
     input: u64,
     write: u64,
     cache: u64,
@@ -16,6 +17,7 @@ impl Usage {
         self.input + self.write + self.cache + self.output
     }
     fn add(&mut self, o: Self) {
+        self.incomplete |= o.incomplete;
         self.input += o.input;
         self.write += o.write;
         self.cache += o.cache;
@@ -24,53 +26,136 @@ impl Usage {
     fn value(self) -> V {
         json!({"input_tokens":self.input,"cache_write_tokens":self.write,"cache_read_tokens":self.cache,"output_tokens":self.output})
     }
-    fn cost(self, model: &str, cfg: &V) -> f64 {
-        let defaults = [
-            ("claude-opus-4-6", [15., 18.75, 1.5, 75.]),
-            ("claude-sonnet-4-6", [3., 3.75, 0.3, 15.]),
-            ("claude-haiku-4-5", [1., 1.25, 0.1, 5.]),
-            ("claude-opus-4-5", [15., 18.75, 1.5, 75.]),
-            ("claude-sonnet-4-5", [3., 3.75, 0.3, 15.]),
-            ("gpt-5", [1.25, 1.25, 0.125, 10.]),
-            ("gemini-2.5-pro", [1.25, 1.25, 0.31, 10.]),
-            ("gemini-2.5-flash", [0.15, 0.15, 0.0375, 0.6]),
-        ];
-        let custom = cfg["pricing"]
-            .get(model)
-            .or_else(|| {
-                defaults
-                    .iter()
-                    .find(|(k, _)| model.starts_with(k))
-                    .and_then(|(k, _)| cfg["pricing"].get(k))
-            })
-            .or_else(|| {
-                cfg["pricing"].as_object().and_then(|o| {
-                    o.iter()
-                        .find(|(k, _)| model.starts_with(k.as_str()))
-                        .map(|(_, v)| v)
-                })
-            });
-        let p = if let Some(v) = custom {
-            [
-                n(v, "input"),
-                num(v, "cache_write", n(v, "input")),
-                num(v, "cache_read", n(v, "input")),
-                n(v, "output"),
-            ]
-        } else {
-            defaults
-                .iter()
-                .find(|(k, _)| *k == model)
-                .or_else(|| defaults.iter().find(|(k, _)| model.starts_with(k)))
-                .map(|x| x.1)
-                .unwrap_or([0.; 4])
-        };
-        (self.input as f64 * p[0]
+    fn cost(self, cfg: &V, triage: bool) -> Option<f64> {
+        if self.incomplete {
+            return None;
+        }
+        if self.total() == 0 {
+            return Some(0.);
+        }
+        let p = prices(cfg, triage)?;
+        let usd = (self.input as f64 * p[0]
             + self.write as f64 * p[1]
             + self.cache as f64 * p[2]
             + self.output as f64 * p[3])
-            / 1e6
+            / 1e6;
+        usd.is_finite().then_some(usd)
     }
+}
+
+fn prices(cfg: &V, triage: bool) -> Option<[f64; 4]> {
+    let model = s(cfg, if triage { "triage_model" } else { "model" });
+    if model.is_empty() {
+        return None;
+    }
+    let provider = if triage {
+        cfg["triage_provider"]
+            .as_str()
+            .unwrap_or(s(cfg, "provider"))
+    } else {
+        s(cfg, "provider")
+    };
+    let route = if triage {
+        cfg.get("triage_overrides").unwrap_or(cfg)
+    } else {
+        cfg
+    };
+    let same_route = provider == s(cfg, "provider") && route.get("base_url") == cfg.get("base_url");
+    let own_price = triage && cfg["triage_overrides"].get("pricing").is_some();
+    let pricing = if own_price {
+        route.get("pricing")
+    } else {
+        cfg.get("pricing")
+    };
+    let defaults = [
+        ("claude-opus-4-6", [15., 18.75, 1.5, 75.]),
+        ("claude-sonnet-4-6", [3., 3.75, 0.3, 15.]),
+        ("claude-haiku-4-5", [1., 1.25, 0.1, 5.]),
+        ("claude-opus-4-5", [15., 18.75, 1.5, 75.]),
+        ("claude-sonnet-4-5", [3., 3.75, 0.3, 15.]),
+        ("gpt-5", [1.25, 1.25, 0.125, 10.]),
+        ("gemini-2.5-pro", [1.25, 1.25, 0.31, 10.]),
+        ("gemini-2.5-flash", [0.15, 0.15, 0.0375, 0.6]),
+    ];
+    let catalog = cfg.get("aa_slug").is_some() || route.get("aa_slug").is_some();
+    let p = if let Some(pricing) = pricing {
+        let map = pricing.as_object()?;
+        let flat = map.contains_key("input") || map.contains_key("output");
+        let entry = if flat {
+            if !own_price && (!same_route || model != s(cfg, "model")) {
+                return None;
+            }
+            if map.values().any(V::is_object) {
+                return None;
+            }
+            pricing
+        } else {
+            if !own_price && !same_route && model == s(cfg, "model") {
+                return None;
+            }
+            map.get(model)?
+        };
+        let rate = |v: &V| v.as_f64().filter(|r| r.is_finite() && *r >= 0.);
+        let input = rate(entry.get("input")?)?;
+        let output = rate(entry.get("output")?)?;
+        if catalog && input == 0. && output == 0. {
+            return None;
+        }
+        let cache = |key| entry.get(key).map_or(Some(input), rate);
+        [input, cache("cache_write")?, cache("cache_read")?, output]
+    } else {
+        if catalog {
+            return None;
+        }
+        // Never apply standard provider rates to a reseller or a similarly named model.
+        let url = route.get("base_url").and_then(V::as_str);
+        match provider {
+            "anthropic"
+                if model.starts_with("claude-")
+                    && url.is_none_or(|u| u == "https://api.anthropic.com/v1/messages") =>
+            {
+                ()
+            }
+            "openai" | "openai_compat"
+                if model == "gpt-5"
+                    && url.is_none_or(|u| u == "https://api.openai.com/v1/chat/completions") =>
+            {
+                ()
+            }
+            "gemini" if model.starts_with("gemini-") => (),
+            _ => return None,
+        }
+        defaults.iter().find(|(k, _)| *k == model)?.1
+    };
+    Some(p)
+}
+
+pub fn pricing(path: &Path) -> Result<()> {
+    let files = if path.is_dir() {
+        entries(path)?
+            .into_iter()
+            .filter(|p| p.extension().is_some_and(|ext| ext == "json"))
+            .collect()
+    } else {
+        vec![path.to_owned()]
+    };
+    anyhow::ensure!(!files.is_empty(), "No JSON configurations found");
+    let mut rows = vec![];
+    for file in files {
+        let cfg = read(&file)?;
+        for triage in [false, true] {
+            let model = s(&cfg, if triage { "triage_model" } else { "model" });
+            if triage && model.is_empty() {
+                continue;
+            }
+            let rates = prices(&cfg, triage).map(|[input,write,cache,output]| {
+                json!({"input":input,"cache_write":write,"cache_read":cache,"output":output})
+            });
+            rows.push(json!({"config":file.file_name().unwrap_or_default().to_string_lossy(),"model":model,"triage":triage,"usd_per_million":rates}));
+        }
+    }
+    println!("{}", serde_json::to_string_pretty(&rows)?);
+    Ok(())
 }
 fn llm(
     provider: &str,
@@ -173,6 +258,7 @@ fn llm(
     let text = match provider {
         "anthropic" => {
             let a = &r["usage"];
+            u.incomplete = !a["input_tokens"].is_u64() || !a["output_tokens"].is_u64();
             u.input = n(a, "input_tokens") as u64;
             u.write = n(a, "cache_creation_input_tokens") as u64;
             u.cache = n(a, "cache_read_input_tokens") as u64;
@@ -188,6 +274,7 @@ fn llm(
         }
         "gemini" => {
             let a = &r["usageMetadata"];
+            u.incomplete = !a["promptTokenCount"].is_u64() || !a["candidatesTokenCount"].is_u64();
             u.cache = n(a, "cachedContentTokenCount") as u64;
             u.input = (n(a, "promptTokenCount") as u64).saturating_sub(u.cache);
             u.output = (n(a, "candidatesTokenCount") + n(a, "thoughtsTokenCount")) as u64;
@@ -201,6 +288,7 @@ fn llm(
         }
         _ => {
             let a = &r["usage"];
+            u.incomplete = !a["prompt_tokens"].is_u64() || !a["completion_tokens"].is_u64();
             u.cache = n(&a["prompt_tokens_details"], "cached_tokens") as u64;
             u.input = (n(a, "prompt_tokens") as u64).saturating_sub(u.cache);
             u.output = n(a, "completion_tokens") as u64;
@@ -544,6 +632,7 @@ fn problem(item: &V, cfg: &V, oma: &Path, proofs: &Path, live: bool) -> Result<V
                 }
             }
             Err(e) => {
+                tu.incomplete = true;
                 verdict = "error";
                 note = format!("triage_err: {e}").chars().take(200).collect();
             }
@@ -612,7 +701,7 @@ fn problem(item: &V, cfg: &V, oma: &Path, proofs: &Path, live: bool) -> Result<V
         }
     }
     Ok(
-        json!({"problem_id":item["id"],"repo_path":item["repo_path"],"target_type":item["target_type"],"bucket":item["bucket"],"difficulty":item["difficulty"],"utility":item["utility"],"liquid_points_worth":item["liquid_points"],"provider":provider,"model":model,"triage_model":cfg["triage_model"],"verdict":verdict,"liquid_points_earned":0,"credit_verified":false,"estimated_points_if_credited":if verdict=="receipted" || verdict=="locally_verified"{n(item,"liquid_points") as u64}else{0},"receipt_seq":seq,"attempts":attempts,"lean_seconds":round(lean,2),"wall_seconds":round(start.elapsed().as_secs_f64(),2),"usage":usage.value(),"triage_usage":tu.value(),"est_usd":round(usage.cost(model,cfg)+tu.cost(triage,cfg),6),"note":note,"proof_sha256":sha}),
+        json!({"problem_id":item["id"],"repo_path":item["repo_path"],"target_type":item["target_type"],"bucket":item["bucket"],"difficulty":item["difficulty"],"utility":item["utility"],"liquid_points_worth":item["liquid_points"],"provider":provider,"model":model,"triage_model":cfg["triage_model"],"verdict":verdict,"liquid_points_earned":0,"credit_verified":false,"estimated_points_if_credited":if verdict=="receipted" || verdict=="locally_verified"{n(item,"liquid_points") as u64}else{0},"receipt_seq":seq,"attempts":attempts,"lean_seconds":round(lean,2),"wall_seconds":round(start.elapsed().as_secs_f64(),2),"usage":usage.value(),"triage_usage":tu.value(),"est_usd":usage.cost(cfg,false).zip(tu.cost(cfg,true)).map(|(a,b)| a+b),"note":note,"proof_sha256":sha}),
     )
 }
 pub fn run(
@@ -656,7 +745,7 @@ pub fn run(
         .collect();
     let mut pts = 0.;
     let mut tokens = 0.;
-    let mut usd = 0.;
+    let mut usd = Some(0.);
     for (idx, item) in items.iter().enumerate() {
         let res = problem(item, &cfg, oma, &proofs, live)?;
         let mut f = fs::OpenOptions::new()
@@ -673,8 +762,10 @@ pub fn run(
             .sum::<f64>();
         pts += n(&res, "liquid_points_earned");
         tokens += tok;
-        usd += n(&res, "est_usd");
-        println!("[{}/{}] {:32} verdict={:13} pts=+{:3} tok={:6} usd=${:.4} | CUM pts={} ({:.1} pts/1M tok, ${:.3})",idx+1,items.len(),s(&res,"problem_id"),s(&res,"verdict"),n(&res,"liquid_points_earned") as i64,tok as u64,n(&res,"est_usd"),pts as i64,ratio(pts,tokens,1e6),usd);
+        let cost = res["est_usd"].as_f64();
+        usd = usd.zip(cost).map(|(sum, current)| sum + current);
+        let display = |v: Option<f64>| v.map_or_else(|| "N/A".into(), |x| format!("${x:.6}"));
+        println!("[{}/{}] {:32} verdict={:13} pts=+{:3} tok={:6} usd={} | CUM pts={} ({:.1} pts/1M tok, {})",idx+1,items.len(),s(&res,"problem_id"),s(&res,"verdict"),n(&res,"liquid_points_earned") as i64,tok as u64,display(cost),pts as i64,ratio(pts,tokens,1e6),display(usd));
     }
     Ok(())
 }

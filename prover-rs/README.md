@@ -9,6 +9,7 @@ cargo build --manifest-path lts_harness/prover-rs/Cargo.toml
 lts_harness/prover-rs/target/debug/lts-prover run --config CONFIG --benchmark QUEUE
 lts_harness/prover-rs/target/debug/lts-prover scorer --oma-dir OMA --out-dir OUTPUT
 lts_harness/prover-rs/target/debug/lts-prover report --json
+lts_harness/prover-rs/target/debug/lts-prover pricing lts_harness/configs/aa
 lts_harness/prover-rs/target/debug/lts-prover audit --manifest MANIFEST
 lts_harness/prover-rs/target/debug/lts-prover catalog --oma-dir OMA
 ```
@@ -17,6 +18,36 @@ The `run` command retains `--limit`, `--offset`, `--run-id`, `--runs-dir`,
 `--oma-dir` and opt-in `--live-submit`. API credentials come from environment
 variables named by config, or ANTHROPIC_API_KEY, OPENAI_API_KEY and GEMINI_API_KEY.
 Gemini authentication uses a header to avoid credentials in error URLs.
+
+## Cost estimates
+
+`pricing PATH` reads one config or a directory of JSON files offline. It lists
+effective USD rates per million tokens for each main and triage model. It does
+not check live provider prices. Prefer exact model keys for multi-model runs.
+
+```json
+{
+  "model": "primary",
+  "triage_model": "small",
+  "pricing": {
+    "primary": {"input": 2, "output": 6, "cache_read": 0.5},
+    "small": {"input": 0.25, "output": 1}
+  }
+}
+```
+
+These example rates are illustrative. A flat `pricing` block applies only to
+the configured model on its route. Explicit `triage_overrides.pricing` takes
+precedence for triage. Omitted cache rates use the input rate. Built-in
+estimates cover a limited set of exact model IDs on standard provider routes.
+Generated AA configs with absent or all-zero input and output pricing are
+treated as unpriced. A catalog estimate may differ from a provider's invoice.
+
+If a billed stage has unknown pricing or incomplete token usage, its trial
+has `est_usd: null`. Reports count `unpriced_trials` and leave total USD and
+points per dollar undefined for incomplete runs. A zero total also leaves
+points per dollar undefined. Historical trial estimates remain as recorded,
+including any legacy zeros.
 
 Statement fetching and live submissions use the migrated Rust `fetch_stmt` and
 `check_and_submit` binaries. The runner searches the OMA directory, the sibling

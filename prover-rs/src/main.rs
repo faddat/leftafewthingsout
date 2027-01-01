@@ -23,6 +23,11 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Mode {
+    /// Inspect effective token prices without contacting any provider.
+    Pricing {
+        /// JSON configuration or directory of JSON configurations.
+        path: PathBuf,
+    },
     Catalog {
         #[arg(long,default_value=OMA)]
         oma_dir: PathBuf,
@@ -86,6 +91,7 @@ fn main() -> Result<()> {
             "{}",
             serde_json::to_string_pretty(&scorer::build(&oma_dir, &receipts, &out_dir)?)?
         ),
+        Mode::Pricing { path } => runner::pricing(&path)?,
         Mode::Report { runs_dir, json } => report::report(&runs_dir, json)?,
         Mode::Audit {
             manifest,

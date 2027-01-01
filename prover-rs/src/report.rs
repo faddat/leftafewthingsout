@@ -43,16 +43,26 @@ pub fn report(dir: &Path, as_json: bool) -> Result<()> {
                     + n(&t["usage"], "cache_write_tokens")
                     + n(&t["usage"], "output_tokens")
                     + n(&t["triage_usage"], "input_tokens")
+                    + n(&t["triage_usage"], "cache_write_tokens")
                     + n(&t["triage_usage"], "output_tokens")
             })
             .sum::<f64>();
-        let usd = sum("est_usd");
-        rows.push(json!({"run":d.file_name().unwrap().to_string_lossy(),"provider":cfg.get("provider").unwrap_or(&json!("?")),"model":cfg.get("model").unwrap_or(&json!("?")),"triage":cfg["triage_model"].as_str().unwrap_or("-"),"max_iters":cfg.get("max_iters").unwrap_or(&json!("-")),"token_cap":cfg.get("token_cap_per_problem").unwrap_or(&json!("-")),"n":count,"solved":solved,"solve_rate_pct":round(100.*solved as f64/count as f64,1),"bail_rate_pct":round(100.*bailed as f64/count as f64,1),"liquid_pts":pts as i64,"total_tokens":tok as i64,"non_cache_tokens":nc as i64,"pts_per_1m_tokens":round(ratio(pts,tok,1e6),2),"pts_per_1m_noncache":round(ratio(pts,nc,1e6),2),"est_usd":round(usd,4),"pts_per_usd":round(ratio(pts,usd,1.),2),"pts_per_hour":round(ratio(pts,sum("wall_seconds"),3600.),1)}));
+        let unpriced_trials = trials.iter().filter(|t| t["est_usd"].as_f64().is_none()).count();
+        // Sum historical estimates as stored; do not reprice past usage.
+        let usd = (unpriced_trials == 0).then(|| sum("est_usd"));
+        let pts_per_usd = usd.filter(|cost| *cost > 0.).map(|cost| round(pts / cost, 2));
+        rows.push(json!({"run":d.file_name().unwrap().to_string_lossy(),"provider":cfg.get("provider").unwrap_or(&json!("?")),"model":cfg.get("model").unwrap_or(&json!("?")),"triage":cfg["triage_model"].as_str().unwrap_or("-"),"max_iters":cfg.get("max_iters").unwrap_or(&json!("-")),"token_cap":cfg.get("token_cap_per_problem").unwrap_or(&json!("-")),"n":count,"solved":solved,"solve_rate_pct":round(100.*solved as f64/count as f64,1),"bail_rate_pct":round(100.*bailed as f64/count as f64,1),"liquid_pts":pts as i64,"total_tokens":tok as i64,"non_cache_tokens":nc as i64,"pts_per_1m_tokens":round(ratio(pts,tok,1e6),2),"pts_per_1m_noncache":round(ratio(pts,nc,1e6),2),"est_usd":usd.map(|cost| round(cost,4)),"pts_per_usd":pts_per_usd,"unpriced_trials":unpriced_trials,"pts_per_hour":round(ratio(pts,sum("wall_seconds"),3600.),1)}));
     }
     rows.sort_by(|a, b| {
         n(b, "pts_per_1m_tokens")
             .total_cmp(&n(a, "pts_per_1m_tokens"))
-            .then(n(b, "pts_per_usd").total_cmp(&n(a, "pts_per_usd")))
+            .then_with(|| b["est_usd"].is_number().cmp(&a["est_usd"].is_number()))
+            .then_with(|| match (a["pts_per_usd"].as_f64(), b["pts_per_usd"].as_f64()) {
+                (Some(a), Some(b)) => b.total_cmp(&a),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            })
             .then(n(b, "liquid_pts").total_cmp(&n(a, "liquid_pts")))
     });
     if as_json {
@@ -66,8 +76,11 @@ pub fn report(dir: &Path, as_json: bool) -> Result<()> {
         );
         println!("{}", "-".repeat(110));
         for r in rows {
+            let cost_efficiency = r["pts_per_usd"].as_f64()
+                .map(|value| format!("{value:.2}"))
+                .unwrap_or_else(|| "N/A".into());
             println!(
-                "{:34.34} {:10.10} {:20.20} {:2}/{:<4} {:5} {:10.2} {:8.2} {:7.1}",
+                "{:34.34} {:10.10} {:20.20} {:2}/{:<4} {:5} {:10.2} {:>8} {:7.1}",
                 s(&r, "run"),
                 s(&r, "provider"),
                 s(&r, "model"),
@@ -75,7 +88,7 @@ pub fn report(dir: &Path, as_json: bool) -> Result<()> {
                 n(&r, "n") as i64,
                 n(&r, "liquid_pts") as i64,
                 n(&r, "pts_per_1m_tokens"),
-                n(&r, "pts_per_usd"),
+                cost_efficiency,
                 n(&r, "pts_per_hour")
             );
         }

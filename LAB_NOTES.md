@@ -281,3 +281,22 @@ Exact ownership-verified `audit_agy_arms.py` (`254` unique full roots = **`+9,11
    - **`jacob-asrock-z690mitx` (`24C / 62 GiB / Intel UHD 770`):** **`88.2%` CPU** over encrypted Iroh QUIC.
    - **`onnig-z690mitxax` (Hub v3.1, `16C / 62 GiB / Intel UHD 770`):** Load `7.47`, **`36.39 GiB` RAM available (`0B` swap)**, OpenCL GPU `round=2620` (`10.687B` / `10.343B`).
    - **`macbook-m2-max` (`12C / 64 GiB / Apple M2 Max Metal`):** Load `11.09`, **`90%` RAM free (`0` new pageouts)**, `112 GiB` SSD free, Metal GPU v2 `round=16490` (`4.82B` / `2.66B`), `17 GiB` MITM advanced to **`epoch=1` (`abc=[1024..2046]`, `f=22,400`)**, PARI/GP Brocard `n=46,000`.
+
+### Live Checkpoint — 2027-01-02 01:52 (+07:00) — Cycle 13: **`+9,619` Liquid Pts (`272` Full Roots! `2,795` Receipts) — Tractable Pool Swept + Zero-Token Park-and-Snipe Mode Active!**
+Exact ownership-verified `audit_agy_arms.py` (`272` unique full roots = **`+9,619` 100%-liquid points**; **`+19` new SSH-signed receipts** → `2,795` total in `receipts.tsv`, with our `/api/submit` proofs already auto-merging onto upstream `main` as `#430934`, `#430938`, etc.!):
+
+| Arm | Model | Unique Roots | Liquid Pts | Non-Cache Tokens | **Pts / 1M Non-Cache Tok** | **Pts / 1M Total Tok** | vs `v1` (`18.11`) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **V2-B** | **`Gemini Neon (Medium)`** | **122** (+9) | **4,523** (+257) | 7,888,372 | **573.38** (**#1!**) | **14.71** (**#1!**) | **`31.7×`** |
+| **V2-A** | `Gemini Hydrogen (Medium)` | 106 (+7) | 3,538 (+175) | 9,581,000 | 369.27 | 7.76 | **`20.4×`** |
+| **V2-C** | `Gemini Carbon (Medium)` | 44 (+2) | 1,558 (+74) | 7,552,493 | 206.29 | 6.89 | **`11.4×`** |
+
+#### Key Scientific Findings & 3-Node Fleet Status in Cycle 13
+1. **100% of Tractable Static Open Roots Swept — Zero-Token Park-and-Snipe Discipline:**
+   - Full-repo `git ls-tree origin/main` scan (`64,201` statements) + 2-turn Signature-First screening confirmed our swarm cleared virtually every tractable open root up through `18:17Z` (`V2-B1` hit **`55` solo receipts = `2,518` liquid pts solo**; `V2-B3` hit **`33` solo receipts = `1,473` pts**; `V2-A4` hit **`1,200` pts solo**; `V2-A3` hit **`1,007` pts solo**).
+   - Instead of burning tokens on famous open conjectures (`RH`, `Artin`, `Hardy-Littlewood`, `P vs NP`), provers park at **`0` token burn** and wake only when our 0-token commit sniper detects a brand-new `statements/` commit (just woke `V2-B1` on `mo-344266-c2`, merged at `18:49:18Z`!).
+   - Ramped `.214` `Nice=19` / `IOSchedulingClass=idle` OpenMP 0-token hunter back to `10` idle-scheduled threads whenever Lean queue is quiet so free CPU cycles stay productive at 0 token cost.
+2. **3-Node Encrypted Iroh QUIC Fleet (`52` Cores / `188 GiB` RAM / `3` GPUs — Zero OOM):**
+   - **`jacob-asrock-z690mitx` (`24C / 62 GiB / Intel UHD 770`):** **`84.2%` CPU** over encrypted Iroh QUIC.
+   - **`onnig-z690mitxax` (Hub v3.1, `16C / 62 GiB / Intel UHD 770`):** **`41.81 GiB` RAM available (`0B` swap)**, OpenCL GPU `round=2940` (`10.771B` / `10.385B`), 10-thread `Nice=19` OpenMP + 2-thread `17 GiB` MITM active.
+   - **`macbook-m2-max` (`12C / 64 GiB / Apple M2 Max Metal`):** Load `16.91`, **`90%` RAM free**, `112 GiB` SSD free, Metal GPU v2 `round=24100` (`6.82B` / `3.66B`), `17 GiB` MITM `epoch=1 f=29,600`, PARI/GP Brocard `n=48,000`.

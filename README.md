@@ -105,6 +105,10 @@ curl -s http://127.0.0.1:7420/health      # Live cross-machine cluster telemetry
 # Launch the 60FPS Live Network, Active-Problems & Capacity Visualizer (http://127.0.0.1:7430):
 python3 visualizer/server.py --port 7430
 
+# Run a PUBLIC Contributor Node (bring YOUR OWN LLM key, submit via our Lean 4 relay, earn SHA-256 Proof-of-Useful-Math credit!):
+# See ./PUBLIC_NODES.md (0% Genesis fee -> 5% steady-state protocol fee for 26x-ROI curated feed + relay!)
+python3 public_node_client.py --endpoint http://127.0.0.1:7420 --handle your_handle --provider gemini --rounds 5
+
 # Share 16 GiB NVMe prime bitsets or queues across machines at multi-Gbps BLAKE3-verified P2P:
 ./iroh_mesh.sh send ~/oma_work/nvme_engine/primes_16G.bin
 ./iroh_mesh.sh recv <SENDME_TICKET>

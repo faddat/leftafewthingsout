@@ -1,0 +1,56 @@
+{
+  "experiment": "agy_v2_live_c2",
+  "started_at": "2027-01-01T22:13:00+07:00",
+  "min_seq": 194929,
+  "objective": "strictly_maximize_liquid_points_per_token",
+  "upgrades_over_v1": [
+    "0-token live_watcher.py harvesting brand-new Jan 1 -c2 and recent statement commits",
+    "10x token-saving signature-first screening (last 25 lines only before reading full file)",
+    "Linux .214 offload via remote_check_and_submit.py (8 client-gated Btrfs slots, 59 GiB free RAM)",
+    "Eliminated losing Low-effort arm; added Carbon (Medium) vs Hydrogen (Medium) vs Neon (Medium)"
+  ],
+  "workers": [
+    {
+      "arm": "V2A_HydrogenMed_SigFirst",
+      "role": "V2-A1 HydrogenMed Hot-MO-c2",
+      "model": "Gemini Hydrogen (Medium)",
+      "conversation_id": "fb182cc0-ccd0-4fb6-a677-4219b9d2b836",
+      "slice": "live_hot_mo_c2.jsonl:1..41"
+    },
+    {
+      "arm": "V2A_HydrogenMed_SigFirst",
+      "role": "V2-A2 HydrogenMed Hot-OEIS-c2",
+      "model": "Gemini Hydrogen (Medium)",
+      "conversation_id": "786e867c-87f9-4fe8-8eaf-73ea82bdf1a4",
+      "slice": "live_hot_oeis_c2.jsonl:1..65"
+    },
+    {
+      "arm": "V2B_NeonMed_SigFirst",
+      "role": "V2-B1 NeonMed Hot-MO-c2",
+      "model": "Gemini Neon (Medium)",
+      "conversation_id": "e7f1f19d-1c71-42e6-9da3-fb45868f280b",
+      "slice": "live_hot_mo_c2.jsonl:42..82"
+    },
+    {
+      "arm": "V2B_NeonMed_SigFirst",
+      "role": "V2-B2 NeonMed Hot-OEIS-c2",
+      "model": "Gemini Neon (Medium)",
+      "conversation_id": "1242b924-c791-4603-9e6d-376c03107be2",
+      "slice": "live_hot_oeis_c2.jsonl:66..130"
+    },
+    {
+      "arm": "V2C_CarbonMed_SigFirst",
+      "role": "V2-C1 CarbonMed Hot-MO-c2",
+      "model": "Gemini Carbon (Medium)",
+      "conversation_id": "240eacf5-1c7d-4d25-bb3d-000987734d56",
+      "slice": "live_hot_mo_c2.jsonl:83..122"
+    },
+    {
+      "arm": "V2C_CarbonMed_SigFirst",
+      "role": "V2-C2 CarbonMed Hot-OEIS-c2",
+      "model": "Gemini Carbon (Medium)",
+      "conversation_id": "b38c636d-2d9f-45d2-9267-e61913eeae82",
+      "slice": "live_hot_oeis_c2.jsonl:131..195"
+    }
+  ]
+}

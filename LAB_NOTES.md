@@ -148,3 +148,25 @@ Exact ownership-verified `audit_agy_arms.py` (`89` audited unique full roots = *
 5. **Dual-Machine 0-Token Hardware Telemetry (Zero OOM / Zero Crashes):**
    - **Linux `.214`:** `16 GiB` NVMe Prime Engine past **`182.2 BILLION / 274.8B` (66%!)**; Intel UHD 770 OpenCL GPU at `round=240` (`10.062B` / `10.031B`); `/dev/shm` 0-token Lean Sweeper clocking **`5.3s` per 12-theorem batch (`0.44s/thm`!)**; RAM `62.55 GiB` (`38.14 GiB` cached, `39.34 GiB` available, `0B` swap).
    - **MacBook M2 Max:** Metal GPU past **`14.18 BILLION`** (`oeis-a000215`) & **`7.34 BILLION`** (`oeis-a085053`); `16 GiB` NVMe Prime Engine built & past **`32.2 BILLION`**; `0` pageouts, `96 GiB` free SSD.
+
+### Live Checkpoint — 2027-01-02 00:18 (+07:00) — Cycle 7: **`+4,347` Liquid Pts (`105` Full Roots!) — `Neon Med` Crosses `2,017` Pts Solo + Android/iOS App & Hourly Opt #1 Shipped!**
+Exact ownership-verified `audit_agy_arms.py` (`105` unique full roots = **`+4,347` 100%-liquid points**; cumulative `receipts.tsv` at **`2,627`**):
+
+| Arm | Model | Unique Roots | Liquid Pts | Non-Cache Tokens | **Pts / 1M Non-Cache Tok** | **Pts / 1M Total Tok** | vs `v1` (`18.11`) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **V2-B** | **`Gemini Neon (Medium)`** | **49** | **2,017** | 4,236,226 | **476.13** (**#1!**) | **13.92** (**#1!**) | **`26.3×`** |
+| **V2-A** | `Gemini Hydrogen (Medium)` | 41 | 1,759 | 4,333,279 | 405.93 | 10.83 | **`22.4×`** |
+| **V2-C** | `Gemini Carbon (Medium)` | 15 | 571 | 3,903,953 | 146.26 | 6.31 | **`8.1×`** |
+
+#### Key Scientific Findings & Full-Stack Optimizations Shipped in Cycle 7
+1. **Cascade Rescues `9 / 9` (`100%` Success = `+396` Liquid Pts Saved):** `V2-A2` landed `mo-236562-c2` (`seq=211325`, `+45`) and `V2-B2` landed **`arxiv-2501.00716-c2` (`seq=211408`, `+55`, all 14 conjuncts)**; all 10 LLM provers now active on fresh `16:57Z` & `17:04Z` `-c2` drops (`112` newly sniped 404-verified roots via authenticated `gh` token).
+2. **Completed Full 0-Token Sweep Milestones on Linux `.214`:**
+   - `16 GiB` NVMe-mmapped Prime Engine completed **ALL `274.8 BILLION`** on both `oeis-a155904` & `oeis-a077028` (`0` counterexamples -> confirms conjecture holds through `2.748 × 10^{11}`).
+   - `/dev/shm` RAMdisk 0-Token Lean Automated Tactic Sweeper completed **all `7,101 / 7,101` compact open roots** (`0` closed by 1-line `omega/decide/aesop/grind` — proving non-trivial reasoning is genuinely required on Left to Solve's remaining roots!).
+3. **Android + iOS App + Hourly Optimization Pass #1 Shipped (`mobile/`, `iroh_cluster_hub.py v2`, `iroh_mesh.sh v2`):**
+   - Cross-platform mobile contributor (`CPU + Native iOS Metal PSO-cached shaders + Persistent Android EGL/GLES 3.1 compute executor + BYOK LLM`, `6/6` tests passing).
+   - Persistent `IROH_SECRET` hub identity + dynamic non-overlapping `/work/lease` coordinator deployed live to `.214` over SSH-over-Iroh (`scp -P 2222`, zero downtime).
+   - Strict zero-credential worker boundary: ALL API keys & Left-to-Solve SSH submission signing keys stay strictly on the sole coordinator MacBook.
+4. **Live Hardware Saturation (Zero OOM / Zero Crashes):**
+   - **Linux `.214`:** Load `34.84` (all 12 Lean slots + 12 nice-17 hunter threads), Intel UHD 770 OpenCL GPU at `round=1240` (`10.325B` / `10.162B`), `17 GiB` MITM `f=23,600`, RAM `62.55 GiB` (`35.48 GiB` cached, `36.23 GiB` available, `0B` swap).
+   - **MacBook M2 Max:** Metal GPU `round=2490` (`3.11B` / `1.80B`), `16 GiB` NVMe Prime Engine past **`102.2B / 274.8B`**, `17 GiB` MITM `f=20,800`, PARI/GP `m=30`, `92%` memory free, `98 GiB` free SSD.

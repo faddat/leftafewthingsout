@@ -38,3 +38,28 @@ The services retain access to the user bus needed by local control; they use
 no `User=` directive because these are user units. `default.target` is the user
 session target. Persisting them across logout additionally requires an existing
 linger policy; these templates do not change account or system policy.
+
+## Control from a trusted coordinator
+
+Keep the endpoint private key on Jacob. Copy only the generated
+`endpoint/control_ticket.txt` and the separately provisioned token through
+a trusted channel, with private permissions and outside the checkout.
+The ticket identifies the Iroh endpoint. The token authorizes worker actions.
+
+On a host with the required network access, keep the first process running
+and run the second command in a separate terminal.
+
+```sh
+lts-fleet control /private/path/control_ticket.txt 7462
+lts-control-client /private/path/token status
+```
+
+If the coordinator cannot bind an Iroh endpoint, the first process can
+run on a trusted Linux bridge. Forward the bridge's loopback port 7462
+to the coordinator over a host-verified SSH connection before using the
+second command. Keep the token on the coordinator. Trust the bridge as
+part of the control path because it terminates the Iroh connection.
+
+The worker accepts only status, start, stop and restart. Check status after
+an uncertain response. A successful start means systemd accepted the
+request. Confirm that the lease cursor advances before reporting work.

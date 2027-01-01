@@ -30,10 +30,21 @@ Configuration via environment:
 | `LTS_PEER` | `rust-worker` | Hub lease peer label |
 | `LTS_HEARTBEAT` | 0 | Set to 1 on one process per machine to publish worker telemetry every 15 seconds |
 | `LTS_THREADS` | all available CPUs | Lease threads, 1–256 |
+| `LTS_AUTOTUNE` | 0 | Set to 1 to tune Linux CPU lease throughput under the thread ceiling |
 | `LTS_SPAN` | 100000000 | Requested lease span |
 | `LTS_RAM_MIB` | 512 | Maximum table bytes in MiB |
 | `LTS_WINDOW` | 256 | Sextic triple window, 1–1023 or 2046 for mixed triples |
 | `LTS_MAX_F` | 40000 | Sextic maximum f, 3–40000 |
+
+With autotuning, a lease starts with up to two lanes. The worker measures
+completed values over at least three chunks and two seconds before trying
+one more lane. A probe must improve the measured rate by more than 5% to
+stay. Missing temperature data or a reading at or above 70°C prevents
+increases. A reading at or above 78°C, observed pressure or an increase in
+the package throttle counter cuts the lane target in half. The existing
+thermal stop and memory checks take precedence. Inspect `governor.json`
+in the state directory for the latest decision and rate. Rates refer to
+bounded screening and do not establish verification or credit.
 
 Each mode takes a process lock in its state directory. Lease cursors are
 saved every 262144 integers; sextic cursors after each parallel f batch. Atomic synced

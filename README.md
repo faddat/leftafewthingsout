@@ -100,7 +100,10 @@ curl -s http://127.0.0.1:7420/health      # Live cross-machine cluster telemetry
 # See ./windows/README.md for the 1-command PowerShell DirectX + Iroh swarm installer!
 
 # On Android & iOS (CPU + Native Metal/GLES 3.1 GPU + BYOK Anthropic/Gemini/OpenAI LLM):
-# See ./mobile/README.md for the Expo / React Native + Metal + GLES 3.1 mobile app!
+# See ./mobile/README.md — auto-built via GitHub Actions CI (.github/workflows/mobile-ci-release.yml)!
+
+# Launch the 60FPS Live Network, Active-Problems & Capacity Visualizer (http://127.0.0.1:7430):
+python3 visualizer/server.py --port 7430
 
 # Share 16 GiB NVMe prime bitsets or queues across machines at multi-Gbps BLAKE3-verified P2P:
 ./iroh_mesh.sh send ~/oma_work/nvme_engine/primes_16G.bin

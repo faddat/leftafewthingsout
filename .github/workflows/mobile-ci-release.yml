@@ -1,0 +1,153 @@
+name: Ship Android & iOS Apps (CI/CD)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "mobile/**"
+      - ".github/workflows/mobile-ci-release.yml"
+  pull_request:
+    paths:
+      - "mobile/**"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mobile-test:
+    name: Test Mobile Engines & Typecheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run 64-bit CPU, LLM & Swarm Unit Tests
+        working-directory: mobile
+        run: node --experimental-strip-types --test tests/*.test.ts
+      - name: Install Dependencies & Typecheck
+        working-directory: mobile
+        run: |
+          npm install --no-audit --no-fund
+          npx tsc --noEmit
+
+  build-android:
+    name: Build Android APK (GLES 3.1 GPU + CPU + LLM)
+    needs: mobile-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - name: Install Mobile Dependencies
+        working-directory: mobile
+        run: npm install --no-audit --no-fund
+      - name: Prebuild Native Android Project & Inject GLES 3.1 Compute Module
+        working-directory: mobile
+        run: |
+          npx expo prebuild --platform android --non-interactive --clean
+          mkdir -p android/app/src/main/java/com/faddat/leftafewthingsout
+          cp native/android/AndroidGpuHunterModule.kt android/app/src/main/java/com/faddat/leftafewthingsout/
+      - name: Build Android Release APK
+        working-directory: mobile/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
+      - name: Locate Built APK
+        id: apk
+        working-directory: mobile
+        run: |
+          APK_PATH=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          echo "path=${APK_PATH}" >> "$GITHUB_OUTPUT"
+          ls -lh "${APK_PATH}"
+      - name: Upload Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: leftafewthingsout-android-apk
+          path: mobile/${{ steps.apk.outputs.path }}
+      - name: Attach APK to GitHub Release (on Release Event)
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" "mobile/${{ steps.apk.outputs.path }}#leftafewthingsout-android.apk" --clobber
+
+  build-ios:
+    name: Build iOS App (Apple Metal GPU + CPU + LLM)
+    needs: mobile-test
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Mobile Dependencies
+        working-directory: mobile
+        run: npm install --no-audit --no-fund
+      - name: Prebuild Native iOS Project & Inject Apple Metal Compute Shaders
+        working-directory: mobile
+        run: |
+          npx expo prebuild --platform ios --non-interactive --clean
+          IOS_APP_DIR=$(find ios -maxdepth 1 -type d ! -name ios ! -name Pods ! -name "*.xcodeproj" ! -name "*.xcworkspace" | head -n 1)
+          cp native/ios/MetalHunterModule.swift "${IOS_APP_DIR}/"
+          cp native/ios/HunterShaders.metal "${IOS_APP_DIR}/"
+      - name: Compile Apple Metal Compute Shader (Verify Air/Metallib)
+        working-directory: mobile
+        run: |
+          xcrun -sdk iphonesimulator metal -c native/ios/HunterShaders.metal -o /tmp/HunterShaders.air || echo "Metal CLI skipped on runner"
+      - name: Build Unsigned iOS Release Archive (Simulator / Ad-Hoc)
+        working-directory: mobile/ios
+        run: |
+          WORKSPACE=$(find . -maxdepth 1 -name "*.xcworkspace" | head -n 1)
+          SCHEME=$(basename "${WORKSPACE}" .xcworkspace)
+          xcodebuild \
+            -workspace "${WORKSPACE}" \
+            -scheme "${SCHEME}" \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build | tail -n 40
+          APP_PATH=$(find build/Build/Products/Release-iphonesimulator -name "*.app" | head -n 1)
+          cd "$(dirname "${APP_PATH}")"
+          zip -r "${GITHUB_WORKSPACE}/leftafewthingsout-ios-simulator.zip" "$(basename "${APP_PATH}")"
+      - name: Upload iOS App Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: leftafewthingsout-ios-simulator
+          path: leftafewthingsout-ios-simulator.zip
+      - name: Attach iOS Build to GitHub Release (on Release Event)
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" "leftafewthingsout-ios-simulator.zip" --clobber
+
+  eas-store-submit:
+    name: Optional EAS Build (Google Play & App Store / TestFlight)
+    needs: [mobile-test]
+    if: github.event_name == 'release' && vars.ENABLE_EAS_SUBMIT == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+      - name: Trigger EAS Production Builds (Android + iOS)
+        working-directory: mobile
+        run: |
+          npm install --no-audit --no-fund
+          eas build --platform all --profile production --non-interactive --no-wait

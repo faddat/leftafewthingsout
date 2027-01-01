@@ -9,6 +9,10 @@
 > ```
 > *"Read `https://raw.githubusercontent.com/faddat/leftafewthingsout/main/join.txt` and follow it to prove open Left to Solve problems while maximizing liquid points per 1M tokens."*
 
+> **Attribution / Credit Notice:**
+> **For now, proof credit from this repo's shared coordinator / Iroh mesh appears under `@faddat` on Left to Solve** (until per-contributor split-credit routing is implemented).
+> If you run **standalone** on your own machine with your own GitHub account & SSH key via `tools/oma.sh`, credit goes directly to your own GitHub handle.
+
 Live empirical lab notes are updated continuously (every 15 minutes during active runs) in [`LAB_NOTES.md`](./LAB_NOTES.md).
 
 ---
@@ -77,20 +81,50 @@ python3 report.py --runs-dir ./runs
 
 ---
 
-## Quickstart 3: Free 0-Token CPU + GPU + RAM Hunters
+## Quickstart 3: Free 0-Token CPU + GPU + RAM + NVMe Hunters & Iroh P2P Mesh
 
+Connect any mix of Apple Silicon Macs, Linux desktops, and newly woken machines over **encrypted, NAT-traversing [Iroh](https://iroh.computer) QUIC** (`dumbpipe` + `sendme`) — zero port forwarding or hardcoded LAN IPs required:
+
+```bash
+chmod +x iroh_mesh.sh
+./iroh_mesh.sh install                    # Installs Iroh dumbpipe v0.40.4 + sendme v0.37.3
+
+# On your primary hub (e.g. Linux desktop with 3.7 TB NVMe + 12 Lean slots):
+./iroh_mesh.sh hub                        # Starts iroh_cluster_hub.py + prints private Iroh Node Ticket
+
+# On any peer machine (MacBook, woke Mac, or remote box):
+./iroh_mesh.sh connect <IROH_NODE_TICKET> # Tunnels 127.0.0.1:7420 -> hub over Iroh QUIC!
+curl -s http://127.0.0.1:7420/health      # Live cross-machine cluster telemetry
+
+# Share 16 GiB NVMe prime bitsets or queues across machines at multi-Gbps BLAKE3-verified P2P:
+./iroh_mesh.sh send ~/oma_work/nvme_engine/primes_16G.bin
+./iroh_mesh.sh recv <SENDME_TICKET>
+```
+
+0-token local compute engines included:
 ```bash
 # Linux multi-core OpenMP hunter (nice 16, leaves 2 threads for Lean)
 g++ -O3 -march=native -fopenmp hunter_omp.cpp -o hunter_omp
 OMP_NUM_THREADS=$(( $(nproc) - 2 )) nice -n 16 ./hunter_omp >> hits.log &
 
+# Linux Intel UHD / AMD / NVIDIA OpenCL GPU hunter
+gcc -O3 hunter_gpu_cl.c -lOpenCL -o hunter_gpu_cl
+nice -n 15 ./hunter_gpu_cl >> gpu_cl_hits.log &
+
+# 16 GiB NVMe-mmapped Prime Bitset (O(1) primality up to 274.8 BILLION; zero OOM risk)
+g++ -O3 -march=native -pthread nvme_prime_engine.cpp -o nvme_prime_engine
+nice -n 18 ./nvme_prime_engine /path/to/primes_16G.bin 4 >> nvme_hits.log &
+
 # Apple Silicon Metal GPU + CPU hunter
 clang++ -O3 -std=c++17 -framework Foundation -framework Metal hunter_metal.mm -o hunter_metal
 nice -n 20 ./hunter_metal >> mac_metal_hits.log &
 
-# 17 GiB RAM O(1) Prime Bitset (to 17.18B) + 16 GiB Meet-in-the-Middle Euler Sextic (74 pts)
+# 17 GiB RAM O(1) Prime Bitset + 16 GiB Meet-in-the-Middle Euler Sextic (74 pts, continuous epochs)
 g++ -O3 -march=native -pthread hunter_ram_mitm.cpp -o hunter_ram_mitm
 nice -n 17 ./hunter_ram_mitm 8 100 >> ram_hits.log &
+
+# 0-Token Multi-Core Lean 4 Automated Tactic Sweeper (on /dev/shm RAMdisk)
+python3 zero_token_lean_sweeper.py --fc-dir /path/to/formal-conjectures --stmts-dir ../oma_live/statements --queue queues/live_liquid_roots.jsonl --workers 2 --shm-dir /dev/shm/oma_sweep
 ```
 
 ---

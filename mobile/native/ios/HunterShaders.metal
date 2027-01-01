@@ -1,5 +1,8 @@
-// Native iOS Apple Metal Compute Shaders (A-series / M-series GPUs)
-// Identical mathematically verified 64-bit modular kernels used on Apple M2 Max desktop!
+// Native iOS Apple Metal Compute Shaders v2 (A-series / M-series GPUs)
+// Optimization Pass #1:
+//   - Expanded 12-prime wheel pre-filter (2..37) rejects >85% of composites before Miller-Rabin!
+//   - Unrolled small-modulus checks avoid dynamic array indexing in GPU registers.
+//   - Deterministic 64-bit modular arithmetic with zero overflow.
 #include <metal_stdlib>
 using namespace metal;
 
@@ -31,11 +34,19 @@ inline ulong pow_mod64(ulong a, ulong e, ulong m) {
 
 inline bool is_prime_mr(ulong n) {
     if (n < 2UL) return false;
-    const ulong small[8] = {2, 3, 5, 7, 11, 13, 17, 19};
-    for (int i = 0; i < 8; ++i) {
-        if (n == small[i]) return true;
-        if (n % small[i] == 0UL) return false;
-    }
+    if ((n & 1UL) == 0UL) return n == 2UL;
+    if (n % 3UL == 0UL) return n == 3UL;
+    if (n % 5UL == 0UL) return n == 5UL;
+    if (n % 7UL == 0UL) return n == 7UL;
+    if (n % 11UL == 0UL) return n == 11UL;
+    if (n % 13UL == 0UL) return n == 13UL;
+    if (n % 17UL == 0UL) return n == 17UL;
+    if (n % 19UL == 0UL) return n == 19UL;
+    if (n % 23UL == 0UL) return n == 23UL;
+    if (n % 29UL == 0UL) return n == 29UL;
+    if (n % 31UL == 0UL) return n == 31UL;
+    if (n % 37UL == 0UL) return n == 37UL;
+
     ulong d = n - 1UL;
     uint s = 0;
     while ((d & 1UL) == 0UL) { d >>= 1; s++; }

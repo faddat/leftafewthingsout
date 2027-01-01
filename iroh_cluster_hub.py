@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
 """
-Iroh Cluster Mesh Hub (HTTP over Iroh dumbpipe QUIC)
+Iroh Cluster Mesh Hub v2 (HTTP over Encrypted Iroh dumbpipe QUIC)
 Binds strictly to 127.0.0.1:7420 and is exposed exclusively over an encrypted,
-NAT-traversing Iroh QUIC tunnel (`dumbpipe listen-tcp --host 127.0.0.1:7420`).
+NAT-traversing Iroh QUIC tunnel (`dumbpipe listen-tcp --host 127.0.0.1:7420`)
+using a persistent `IROH_SECRET` identity so node tickets survive restarts!
 
-Provides:
-  - GET  /health        : Live host CPU/RAM/NVMe/GPU/zero-token-sweeper telemetry + peer heartbeats
-  - POST /heartbeat     : Peers (MacBook, woke Macs, Linux nodes) register hardware stats & search ranges
-  - POST /hit           : Peers report verified `HIT_CONFIRMED` counterexamples or solved Lean proofs
-  - GET  /hits          : List all cluster-wide hits & zero-token proofs
+Security Boundary:
+  - Worker nodes NEVER hold LLM API keys or Left-to-Solve SSH submission signing keys.
+  - Only the sole coordinator MacBook signs & POSTs accepted proofs to lefttosolve.com/api/submit.
 
-Note on attribution: Proofs submitted through the shared coordinator currently credit @faddat
-on Left to Solve (for now). Standalone users running with their own GitHub/SSH key via tools/oma.sh
-receive credit directly to their own handle.
+Endpoints:
+  - GET  /health         : Live host CPU/RAM/NVMe/GPU telemetry + active peers (prunes stale >5m)
+  - POST /heartbeat      : Peers (MacBook, Windows, Linux, Android, iOS) report hardware stats
+  - POST /work/lease     : Dynamically leases non-overlapping numerical search blocks across peers
+  - POST /hit            : Peers report verified `HIT_CONFIRMED` witnesses or drafted Lean 4 proofs
+  - GET  /hits           : Lists all cluster-wide verified hits & submitted mobile LLM drafts
+
+Attribution Note: Shared mesh submissions currently credit @faddat on Left to Solve (for now).
 """
 import argparse
 import http.server
@@ -21,8 +25,11 @@ import os
 import pathlib
 import platform
 import socket
-import subprocess
+import threading
 import time
+
+LOCK = threading.Lock()
+LEASE_FILE = pathlib.Path.home() / "oma_work/iroh_work_leases.json"
 
 STATE = {
     "started_at": int(time.time()),
@@ -30,7 +37,41 @@ STATE = {
     "arch": platform.machine(),
     "peers": {},
     "hits": [],
+    # Monotonic non-overlapping dynamic search cursors for any newly joined Windows/Linux/Mobile peer
+    "cursors": {
+        "oeis-a000215": 60_000_000_001,
+        "oeis-a085053": 60_000_000_000,
+        "euler-sextic-f": 30_000,
+    },
+    "leases_issued": 0,
 }
+
+
+def load_cursors():
+    if LEASE_FILE.exists():
+        try:
+            saved = json.loads(LEASE_FILE.read_text())
+            if isinstance(saved.get("cursors"), dict):
+                STATE["cursors"].update(saved["cursors"])
+            STATE["leases_issued"] = int(saved.get("leases_issued", 0))
+        except Exception:
+            pass
+
+
+def save_cursors():
+    try:
+        LEASE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        LEASE_FILE.write_text(json.dumps({"cursors": STATE["cursors"], "leases_issued": STATE["leases_issued"]}))
+    except Exception:
+        pass
+
+
+def active_peers(max_age_sec=300):
+    now = int(time.time())
+    with LOCK:
+        live = {k: v for k, v in STATE["peers"].items() if now - int(v.get("last_seen", 0)) <= max_age_sec}
+        stale_count = len(STATE["peers"]) - len(live)
+    return live, stale_count
 
 
 def local_telemetry():
@@ -48,7 +89,6 @@ def local_telemetry():
         info["mem_gib"] = mem
     except Exception:
         pass
-    # Read recent zero-token logs if present
     home = pathlib.Path.home()
     logs = {
         "nvme_prime": home / "oma_work/nvme_engine/nvme_hits.log",
@@ -74,27 +114,44 @@ class HubHandler(http.server.BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(body)
 
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.end_headers()
+
     def log_message(self, fmt, *args):
-        return  # Keep stdout clean
+        return
 
     def do_GET(self):
         if self.path == "/health":
+            live, stale = active_peers()
             self._send_json(
                 200,
                 {
                     "ok": True,
+                    "version": "2.0",
                     "transport": "iroh-quic-dumbpipe",
+                    "security_boundary": "Zero-credential worker hub; all API keys & SSH submission keys live strictly on the coordinator MacBook.",
                     "credit_note": "Shared mesh submissions currently credit @faddat on Left to Solve (for now).",
                     "hub": local_telemetry(),
-                    "peers": STATE["peers"],
+                    "peers": live,
+                    "peers_online": len(live),
+                    "stale_peers_pruned": stale,
+                    "cursors": STATE["cursors"],
+                    "leases_issued": STATE["leases_issued"],
                     "hits_count": len(STATE["hits"]),
                 },
             )
         elif self.path == "/hits":
-            self._send_json(200, {"hits": STATE["hits"]})
+            with LOCK:
+                hits_copy = list(STATE["hits"])
+            self._send_json(200, {"hits": hits_copy})
         else:
             self._send_json(404, {"error": "not_found"})
 
@@ -108,18 +165,52 @@ class HubHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if self.path == "/heartbeat":
-            peer = data.get("peer", "unknown")
+            peer = str(data.get("peer", "unknown"))[:64]
             data["last_seen"] = int(time.time())
-            STATE["peers"][peer] = data
-            self._send_json(200, {"ok": True, "peer": peer, "peers_online": len(STATE["peers"])})
+            with LOCK:
+                STATE["peers"][peer] = data
+            live, _ = active_peers()
+            self._send_json(200, {"ok": True, "peer": peer, "peers_online": len(live)})
+        elif self.path == "/work/lease":
+            task = str(data.get("task", "oeis-a085053"))
+            peer = str(data.get("peer", "unknown"))[:64]
+            span = max(1000, min(int(data.get("span", 10_000_000)), 500_000_000))
+            with LOCK:
+                if task not in STATE["cursors"]:
+                    self._send_json(400, {"error": f"unknown_task:{task}"})
+                    return
+                start = int(STATE["cursors"][task])
+                if task == "oeis-a000215":
+                    start |= 1
+                    end = start + span * 2
+                else:
+                    end = start + span
+                STATE["cursors"][task] = end
+                STATE["leases_issued"] += 1
+                lease_id = STATE["leases_issued"]
+                save_cursors()
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "lease_id": lease_id,
+                    "peer": peer,
+                    "task": task,
+                    "start": start,
+                    "end": end,
+                    "span": span,
+                },
+            )
         elif self.path == "/hit":
             data["received_at"] = int(time.time())
-            STATE["hits"].append(data)
+            with LOCK:
+                STATE["hits"].append(data)
+                total = len(STATE["hits"])
             hit_log = pathlib.Path.home() / "oma_work/iroh_cluster_hits.jsonl"
             hit_log.parent.mkdir(parents=True, exist_ok=True)
             with hit_log.open("a") as f:
                 f.write(json.dumps(data) + "\n")
-            self._send_json(200, {"ok": True, "recorded": len(STATE["hits"])})
+            self._send_json(200, {"ok": True, "recorded": total})
         else:
             self._send_json(404, {"error": "not_found"})
 
@@ -128,8 +219,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=7420)
     args = ap.parse_args()
+    load_cursors()
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", args.port), HubHandler)
-    print(f"IROH_CLUSTER_HUB_LISTENING | 127.0.0.1:{args.port}", flush=True)
+    print(f"IROH_CLUSTER_HUB_V2_LISTENING | 127.0.0.1:{args.port}", flush=True)
     srv.serve_forever()
 
 

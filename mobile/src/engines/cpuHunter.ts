@@ -41,13 +41,18 @@ export function powMod64(base: bigint, exp: bigint, m: bigint): bigint {
   return r;
 }
 
-const SMALL_PRIMES = [2n, 3n, 5n, 7n, 11n, 13n, 17n, 19n, 23n, 29n, 31n, 37n];
+const SMALL_PRIMES = [
+  2n, 3n, 5n, 7n, 11n, 13n, 17n, 19n, 23n, 29n, 31n, 37n,
+  41n, 43n, 47n, 53n, 59n, 61n, 67n, 71n, 73n, 79n, 83n, 89n, 97n,
+];
 const MR_BASES = [2n, 325n, 9375n, 28178n, 450775n, 9780504n, 1795265022n];
 
-/** Deterministic primality test for all 64-bit unsigned integers (n < 2^64). */
+/** Fast 25-prime wheel + deterministic 64-bit Miller-Rabin (rejects ~88% of composites before powMod64!). */
 export function isPrime64(n: bigint): boolean {
   if (n < 2n) return false;
-  for (const p of SMALL_PRIMES) {
+  if ((n & 1n) === 0n) return n === 2n;
+  for (let i = 1; i < SMALL_PRIMES.length; i++) {
+    const p = SMALL_PRIMES[i];
     if (n === p) return true;
     if (n % p === 0n) return false;
   }

@@ -66,6 +66,31 @@ export async function fetchSwarmHealth(hubUrl: string): Promise<SwarmHealth> {
   };
 }
 
+export async function leaseWorkBlock(
+  hubUrl: string,
+  peerId: string,
+  task: "oeis-a000215" | "oeis-a085053" | "euler-sextic-f",
+  span = 10_000_000
+): Promise<{ leaseId: number; start: bigint; end: bigint } | null> {
+  try {
+    const base = hubUrl.replace(/\/+$/, "");
+    const r = await fetch(`${base}/work/lease`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ peer: peerId, task, span }),
+    });
+    if (!r.ok) return null;
+    const j = await r.json();
+    return {
+      leaseId: Number(j.lease_id || 0),
+      start: BigInt(j.start),
+      end: BigInt(j.end),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function reportHitToSwarm(
   hubUrl: string,
   peerId: string,

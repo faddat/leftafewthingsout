@@ -7,3 +7,4 @@ __pycache__/
 queues/*.jsonl
 !queues/summary.json
 runs/*/proofs/
+.bin/

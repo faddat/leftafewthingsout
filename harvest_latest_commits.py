@@ -9,8 +9,10 @@ rejects `sorryAx` traps, and writes a ranked queue (`queues/live_hot_last_hour.j
 import argparse
 import concurrent.futures
 import json
+import os
 import pathlib
 import re
+import subprocess
 import urllib.error
 import urllib.request
 
@@ -20,14 +22,27 @@ UA = {"User-Agent": "leftafewthingsout/2.8"}
 EXCLUDED = {"Erdos128", "Erdos697"}
 
 
+def github_headers():
+    h = dict(UA)
+    tok = os.environ.get("GITHUB_TOKEN", "").strip()
+    if not tok:
+        try:
+            tok = subprocess.check_output(["gh", "auth", "token"], text=True, stderr=subprocess.DEVNULL, timeout=5).strip()
+        except Exception:
+            tok = ""
+    if tok:
+        h["Authorization"] = f"Bearer {tok}"
+    return h
+
+
 def load_receipts(oma_dir: pathlib.Path):
     rec = set()
-    rp = oma_dir / "receipts.tsv"
-    if rp.exists():
-        for line in rp.read_text(errors="ignore").splitlines():
-            parts = line.split("\t")
-            if len(parts) >= 3:
-                rec.add(parts[2].replace("proofs/", "").replace(".lean", "").strip())
+    for rp in [oma_dir / "receipts.tsv", oma_dir.parent / "lts_receipts" / "receipts.tsv"]:
+        if rp.exists():
+            for line in rp.read_text(errors="ignore").splitlines():
+                parts = line.split("\t")
+                if len(parts) >= 3:
+                    rec.add(parts[2].replace("proofs/", "").replace(".lean", "").strip())
     return rec
 
 
@@ -44,9 +59,10 @@ def main():
     stmts.mkdir(parents=True, exist_ok=True)
     rec = load_receipts(oma_dir)
 
+    gh_h = github_headers()
     req = urllib.request.Request(
         f"https://api.github.com/repos/lefttosolve2/open-math-agents/commits?path=statements&per_page={args.commits}",
-        headers=UA,
+        headers=gh_h,
     )
     commits = json.loads(urllib.request.urlopen(req, timeout=15).read())
 
@@ -60,7 +76,7 @@ def main():
                 urllib.request.urlopen(
                     urllib.request.Request(
                         f"https://api.github.com/repos/lefttosolve2/open-math-agents/commits/{sha}",
-                        headers=UA,
+                        headers=gh_h,
                     ),
                     timeout=15,
                 ).read()

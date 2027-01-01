@@ -29,11 +29,12 @@ UA = {"User-Agent": "lts-points-per-token-harness/2.4"}
 
 def load_receipt_ids():
     ids = set()
-    if RECEIPTS.exists():
-        for line in RECEIPTS.read_text(errors="ignore").splitlines():
-            parts = line.split("\t")
-            if len(parts) >= 3:
-                ids.add(parts[2].replace("proofs/", "").replace(".lean", "").strip())
+    for rp in [RECEIPTS, OMA.parent / "lts_receipts" / "receipts.tsv"]:
+        if rp.exists():
+            for line in rp.read_text(errors="ignore").splitlines():
+                parts = line.split("\t")
+                if len(parts) >= 3:
+                    ids.add(parts[2].replace("proofs/", "").replace(".lean", "").strip())
     return ids
 
 

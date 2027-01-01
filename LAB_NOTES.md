@@ -102,3 +102,29 @@ Exact ownership-verified `audit_agy_arms.py` (`67` unique full roots = **`+2,832
    - **Linux `.214` (i5-12600K 16T, 62 GiB RAM, `0B` swap):** `hunter-ram.service` swept `oeis-a155904` to **`17.18B`** in 45s via 1 GiB O(1) prime bitset, allocated **17.8 GiB RSS** MITM hash table (running at **`23 GiB` baseline / `~48 GiB` peak with 4 concurrent Lean verifiers = `37–77%` RAM, zero OOM**), and upgraded to continuous sliding-window epochs (`MAX_X=40000`). Intel OpenCL `intel-graphics-compiler` download at `60M`.
    - **Apple M2 Max MacBook (12C, 64 GiB RAM, Metal GPU):** Metal GPU past **`5.21B`** (`oeis-a000215`, 40 pts) & **`2.85B`** (`oeis-a085053`, 32 pts); upgraded continuous-epoch `hunter_ram_mitm` (17 GiB RAM, disjoint `start_f=10000`) live with **`0` pageouts** and **`113 GiB` free SSD**.
 5. **Repo Renamed to `faddat/leftafewthingsout` + Drop-In `join.txt` Shipped:** Live at `https://raw.githubusercontent.com/faddat/leftafewthingsout/main/join.txt` (`HTTP 200`).
+
+### Live Checkpoint — 2027-01-01 23:08 (+07:00) — Cycle 5: **`+3,512` Audited (`+3,552+` Live) Liquid Pts (`84` Full Roots) — Full CPU + Dual-GPU + RAM + NVMe Stack Live!**
+Exact ownership-verified `audit_agy_arms.py` (`83` audited unique full roots = **`+3,512` 100%-liquid points** in ~60 minutes; plus `mse-3268475` `seq=210786` `+40` pts landed seconds after → **`3,552+` liquid pts**!):
+
+| Arm | Model | Unique Roots | Liquid Pts | Non-Cache Tokens | **Pts / 1M Non-Cache Tok** | **Pts / 1M Total Tok** | vs `v1` (`18.11`) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **V2-B** | **`Gemini Neon (Medium)`** | **38** | **1,654** | 2,410,134 | **686.27** (**#1!**) | **17.81** (**#1!**) | **`37.9×`** |
+| **V2-A** | `Gemini Hydrogen (Medium)` | 32 (+1) | 1,381 (+40) | 2,532,645 | **545.28** (`+20%` vs C4!) | 12.12 | **`30.1×`** |
+| **V2-C** | `Gemini Carbon (Medium)` | 13 | 477 | 2,238,264 | 213.11 | 7.64 | **`11.8×`** |
+
+#### Key Scientific Findings & Full Non-Gemini Hardware Stack Deployed in Cycle 5
+1. **Solo `V2-B1` (`Gemini Neon Medium`) Record:** Finished `live_hot_mo_c2.jsonl` `42..82` at **`21 / 41` solved (`51.2%` solve rate!) = `954` liquid points solo** (`19` proofs + `2` genuine disproofs)!
+2. **Cascade Rescues Hit `6 / 6` (`100%` Success = `+251` Liquid Pts Saved):**
+   - `mo-402371-c2` (`seq=210612`, `+46` pts, 1-shot by `V2-A3`) + `mse-253518` (`seq=210701`, `+40` pts, 1-shot by `V2-B3`), with Rescues #7–#9 (`mo-357671-c2` +45, `mo-236562-c2` +45, `arxiv-2501.00716-c2` +55) in flight!
+3. **Controlled A/B Disproof of Two Common Traps (Zero-Waste Evidence for `join.txt`):**
+   - **Trap A — Top-by-points `kind=known` roots (`tier_c_known_results_roots` `1..50`):** **`0 / 50`** tractable (`0` pts/1M tok) — sorting known theorems by points pulls Annals-level theorems (Kakeya 3D, Ternary Goldbach, Guth–Maynard, BusyBeaver BB_5).
+   - **Trap B — `R1.H2` 1-leaf-away tree closures (`live_hot_tree_closures` `1..40`):** **`0 / 40`** tractable (`0` pts/1M tok) — `H1` was a trivial split and `H2` is almost always the unsolved core conjecture (Jacobian, Schanuel, Inverse Galois, etc.).
+   - **Winning Pool Confirmed:** Brand-new `<1`-hour-old `statements/` GitHub commits (`harvest_latest_commits.py`) + compact HTTP-HEAD-verified `mse-*` / `mo-*-c2` roots (`V2-A` surged from `454 → 545.28` pts/1M nc_tok in 15 min on `mse-*`!).
+4. **ALL Silicon Dies & Storage Tiers Saturated Safely (`0` OOM, `0` Crashes):**
+   - **Linux `.214` (i5-12600K 16T, Intel UHD 770 GPU, 62 GiB RAM, 3.7 TB NVMe, 32 GiB `/dev/shm`):**
+     - `hunter-gpu-cl.service`: **Intel UHD Graphics 770 OpenCL 1.2 GPU** LIVE at `10B+` (disjoint from Apple M2 Max!).
+     - `nvme-prime-engine.service`: **`16 GiB` NVMe-mmapped prime bitset up to `274.8 BILLION`** built & already past **`67.2 BILLION`** on `oeis-a155904` (`~160M` numbers/sec, filling `38 GiB` Linux page cache with zero OOM risk!).
+     - `zero-token-lean-sweeper-v3.service`: 2 parallel Lean 4.33.1 workers on **`/dev/shm` 32 GiB RAMdisk** sweeping 12 theorems every `6.2–16.7s` (`~4,000–7,000` theorems/hr at `0` LLM tokens!).
+     - `hunter-ram-v2.service` (`17 GiB` MITM continuous epochs) + `hunter-omp-v2.service` active; RAM at **`25 GiB` used + `38 GiB` buff/cache (`62/62 GiB` active, `37 GiB` cleanly reclaimable, `0B` swap)**.
+   - **Apple M2 Max MacBook (12C, Metal GPU, 64 GiB RAM, 7 GB/s NVMe):**
+     - `hunter_metal` (Metal GPU past `5.21B`), `hunter_ram_mitm` (`17 GiB` MITM, `f>=10000`), `mac_nvme_prime_engine` (`16 GiB` NVMe-mmapped prime bitset building at `1.0/16 GiB`), `pari_z3_hunter.py` (`gp -s 2G` past `n=48,000` on Brocard–Ramanujan) — **`0` pageouts**, **`112 GiB` free SSD**.

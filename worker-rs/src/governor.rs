@@ -45,6 +45,7 @@ pub struct Governor {
     window_items: u64,
     window_seconds: f64,
     samples: usize,
+    last_cut_sample: Option<std::time::Instant>,
 }
 impl Governor {
     pub fn new(maximum: usize) -> Self {
@@ -58,6 +59,7 @@ impl Governor {
             window_items: 0,
             window_seconds: 0.0,
             samples: 0,
+            last_cut_sample: None,
         }
     }
     pub fn threads(&self, safe_budget: usize) -> usize {
@@ -78,6 +80,7 @@ impl Governor {
         used: usize,
         safe_budget: usize,
         temperature: Option<u32>,
+        sampled_at: std::time::Instant,
         pressured: bool,
         before: Option<Counters>,
         after: Option<Counters>,
@@ -98,8 +101,12 @@ impl Governor {
         let counter_changed = before.is_some() && after.is_some() && delta.is_none();
         let mut action = "disabled";
         if self.enabled {
-            if pressured || delta.is_some_and(|d| d > 0) || temperature.is_some_and(|t| t >= 78_000)
-            {
+            // Several chunks may finish during a single two-second sensor sample.
+            // Never compound the temperature cut for that same reading.
+            let fresh_hot = temperature.is_some_and(|t| t >= 78_000)
+                && self.last_cut_sample != Some(sampled_at);
+            if pressured || delta.is_some_and(|d| d > 0) || fresh_hot {
+                self.last_cut_sample = Some(sampled_at);
                 self.desired = (used / 2).max(1).min(safe_budget.max(1));
                 self.hold = 6;
                 self.baseline = None;
@@ -167,4 +174,36 @@ pub fn publish(directory: &std::path::Path, event: &Value) -> std::io::Result<()
     file.write_all(&serde_json::to_vec(event)?)?;
     file.sync_all()?;
     fs::rename(temporary, directory.join("governor.json"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_heat_cuts_once_but_new_pressure_is_immediate() {
+        let mut g = Governor::new(24);
+        g.enabled = true;
+        g.desired = 12;
+        let now = std::time::Instant::now();
+        let mut step = |sample, pressure, limit| {
+            g.finish(
+                100,
+                Duration::from_millis(50),
+                g.threads(24),
+                limit,
+                Some(78_000),
+                sample,
+                pressure,
+                None,
+                None,
+            );
+            g.threads(24)
+        };
+        assert_eq!(step(now, false, 8), 6);
+        assert_eq!(step(now, false, 8), 6);
+        assert_eq!(step(now, false, 5), 5);
+        assert_eq!(step(now, true, 5), 2);
+        assert_eq!(step(now + Duration::from_secs(2), false, 5), 1);
+    }
 }

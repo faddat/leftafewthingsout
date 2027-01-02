@@ -41,7 +41,9 @@ completed values over at least three chunks and two seconds before trying
 one more lane. A probe must improve the measured rate by more than 5% to
 stay. Missing temperature data or a reading at or above 70°C prevents
 increases. A reading at or above 78°C, observed pressure or an increase in
-the package throttle counter cuts the lane target in half. The existing
+the package throttle counter cuts the lane target in half. Reusing a cached
+temperature sample cannot halve the target repeatedly. A new pressure event
+or hardware throttle increase still triggers immediate backoff. The existing
 thermal stop and memory checks take precedence. Inspect `governor.json`
 in the state directory for the latest decision and rate. Rates refer to
 bounded screening and do not establish verification or credit.

@@ -171,18 +171,18 @@ fn mac_memory_pressure() -> Option<u32> {
         .and_then(|s| s.trim().parse::<u32>().ok())
 }
 // Sample CPU/package sensors at most once per two seconds across all threads.
-fn linux_thermal() -> (Option<u32>, bool) {
+fn linux_thermal() -> (Option<u32>, bool, std::time::Instant) {
     use std::sync::{Mutex, OnceLock};
     use std::time::Instant;
     type Sample = (Instant, Option<u32>, bool);
     static CACHE: OnceLock<Mutex<Option<Sample>>> = OnceLock::new();
     if !cfg!(target_os = "linux") {
-        return (None, false);
+        return (None, false, Instant::now());
     }
     let mut cache = CACHE.get_or_init(|| Mutex::new(None)).lock().unwrap();
     if let Some((when, temp, hot)) = *cache {
         if when.elapsed() < Duration::from_secs(2) {
-            return (temp, hot);
+            return (temp, hot, when);
         }
     }
     let was_hot = cache.as_ref().is_some_and(|(_, _, hot)| *hot);
@@ -235,8 +235,9 @@ fn linux_thermal() -> (Option<u32>, bool) {
     let hot = temp.is_some_and(|t| t >= if was_hot { 72000 } else { 82000 });
     #[cfg(unix)]
     let hot = thermal_shared::cooldown(temp, was_hot, hot);
-    *cache = Some((Instant::now(), temp, hot));
-    (temp, hot)
+    let when = Instant::now();
+    *cache = Some((when, temp, hot));
+    (temp, hot, when)
 }
 fn thread_budget(configured: usize) -> usize {
     #[cfg(target_os = "macos")]
@@ -481,8 +482,9 @@ fn lease(cfg: &Config) -> Result<()> {
                     .collect::<Vec<_>>()
             });
             if governor.enabled() {
+                let (temperature, _, sampled_at) = linux_thermal();
                 let mut event = governor.finish(end - start, chunk_started.elapsed(), threads,
-                    thread_budget(cfg.threads), linux_thermal().0,
+                    thread_budget(cfg.threads), temperature, sampled_at,
                     pressure_seen.load(std::sync::atomic::Ordering::Relaxed) || pressure(),
                     throttle_before, governor::package_counters());
                 event["sample_unix_seconds"] = json!(std::time::SystemTime::now()

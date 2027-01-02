@@ -1,0 +1,17 @@
+{
+  "aa_creator": "LG AI Research",
+  "aa_id_source": "aa-model-weights",
+  "aa_intelligence_index": 0.0,
+  "aa_is_open_weights": true,
+  "aa_slug": "k-exaone-2-0",
+  "api_key_env": "HF_TOKEN",
+  "base_url": "https://router.huggingface.co/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "LGAI-EXAONE/K-EXAONE-2.0-750B-A37B",
+  "name": "aa_k_exaone_2_0__huggingface",
+  "notes": "Artificial Analysis leaderboard route via Hugging Face Inference Router (huggingface); id source: aa-model-weights",
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

@@ -1,0 +1,25 @@
+{
+  "aa_creator": "Mistral",
+  "aa_id_source": "huggingface",
+  "aa_intelligence_index": null,
+  "aa_is_open_weights": true,
+  "aa_price_source": "artificial-analysis",
+  "aa_slug": "mistral-small-4",
+  "api_key_env": "HF_TOKEN",
+  "base_url": "https://router.huggingface.co/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "mistralai/Mistral-Small-4-119B-2603",
+  "name": "aa_mistral_small_4__huggingface",
+  "notes": "Artificial Analysis leaderboard route via Hugging Face Inference Router; id source: huggingface",
+  "pricing": {
+    "mistralai/Mistral-Small-4-119B-2603": {
+      "cache_read": 0.015,
+      "input": 0.15,
+      "output": 0.6
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

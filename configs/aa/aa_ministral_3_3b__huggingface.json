@@ -1,0 +1,25 @@
+{
+  "aa_creator": "Mistral",
+  "aa_id_source": "aa-model-weights",
+  "aa_intelligence_index": 0.0,
+  "aa_is_open_weights": true,
+  "aa_price_source": "artificial-analysis",
+  "aa_slug": "ministral-3-3b",
+  "api_key_env": "HF_TOKEN",
+  "base_url": "https://router.huggingface.co/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "mistralai/Ministral-3-3B-Instruct-2512",
+  "name": "aa_ministral_3_3b__huggingface",
+  "notes": "Artificial Analysis leaderboard route via Hugging Face Inference Router (huggingface); id source: aa-model-weights",
+  "pricing": {
+    "mistralai/Ministral-3-3B-Instruct-2512": {
+      "cache_read": 0.01,
+      "input": 0.1,
+      "output": 0.1
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

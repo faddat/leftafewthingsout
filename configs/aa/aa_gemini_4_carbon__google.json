@@ -1,0 +1,25 @@
+{
+  "aa_creator": "Google",
+  "aa_id_source": "openrouter-mirror",
+  "aa_intelligence_index": 55.3158529821156,
+  "aa_is_open_weights": false,
+  "aa_price_endpoint": "google-ai-studio",
+  "aa_price_source": "openrouter-endpoint",
+  "aa_slug": "gemini-4-carbon",
+  "api_key_env": "GEMINI_API_KEY",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "gemini-4-carbon",
+  "name": "aa_gemini_4_carbon__google",
+  "notes": "Artificial Analysis leaderboard route via Google Gemini; id source: openrouter-mirror",
+  "pricing": {
+    "gemini-4-carbon": {
+      "cache_read": 0.2,
+      "input": 4,
+      "output": 20
+    }
+  },
+  "provider": "gemini",
+  "token_cap_per_problem": 30000
+}

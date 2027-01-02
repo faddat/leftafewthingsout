@@ -1,0 +1,26 @@
+{
+  "aa_creator": "OpenAI",
+  "aa_id_source": "openrouter-mirror",
+  "aa_intelligence_index": null,
+  "aa_is_open_weights": false,
+  "aa_price_endpoint": "openai",
+  "aa_price_source": "openrouter-endpoint",
+  "aa_slug": "gpt-5-3-codex",
+  "api_key_env": "OPENAI_API_KEY",
+  "base_url": "https://api.openai.com/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "gpt-5.3-codex",
+  "name": "aa_gpt_5_3_codex__openai",
+  "notes": "Artificial Analysis leaderboard route via OpenAI; id source: openrouter-mirror",
+  "pricing": {
+    "gpt-5.3-codex": {
+      "cache_read": 0.175,
+      "input": 1.75,
+      "output": 14
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

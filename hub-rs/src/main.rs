@@ -123,6 +123,16 @@ fn lines(p: &Path) -> Vec<Value> {
 fn round(v: f64) -> f64 {
     (v * 10000.).round_ties_even() / 10000.
 }
+/// Protocol economics: 10% of every verified proof's liquid points is credited to the
+/// coordinator account (`faddat`); the contributor keeps the remaining 90%.
+const DEFAULT_FEE_BPS: i64 = 1000;
+const FEE_RECIPIENT_HANDLE: &str = "@faddat";
+const FEE_RECIPIENT_ACCOUNT: &str = "faddat";
+/// Optional on-chain / Left-to-Solve payout address for the fee share (never required).
+fn fee_recipient() -> Value {
+    let payout = env::var("LAFTO_FEE_RECIPIENT_ADDRESS").unwrap_or_default();
+    json!({"handle":FEE_RECIPIENT_HANDLE,"account":FEE_RECIPIENT_ACCOUNT,"payout_address":payout})
+}
 fn home() -> PathBuf {
     PathBuf::from(env::var("HOME").unwrap_or_else(|_| ".".into()))
 }
@@ -488,6 +498,11 @@ impl Hub {
                 }
             }
         }
+        Self::load_from(dir, secret, fee)
+    }
+    /// Everything after the data directory and the coordinator secret are known. Tests call
+    /// this directly so they touch neither the environment nor the real data directory.
+    fn load_from(dir: PathBuf, secret: String, fee: i64) -> Self {
         let saved: Value = serde_json::from_str(
             &fs::read_to_string(dir.join("iroh_work_leases.json")).unwrap_or_default(),
         )
@@ -530,7 +545,7 @@ impl Hub {
         Self {
             dir,
             secret,
-            economics: json!({"epoch":"genesis-v1","current_fee_bps":fee.clamp(0,2500),"planned_steady_fee_bps":500,"fee_denomination":"liquid_points_credit","settlement_model":"sha256-hash-chained-proof-of-useful-math","coordinator_handle":"@faddat"}),
+            economics: json!({"epoch":"genesis-v1","current_fee_bps":fee.clamp(0,2500),"steady_fee_bps":DEFAULT_FEE_BPS,"planned_steady_fee_bps":DEFAULT_FEE_BPS,"fee_denomination":"liquid_points_credit","fee_recipient":fee_recipient(),"settlement_model":"sha256-hash-chained-proof-of-useful-math","coordinator_handle":FEE_RECIPIENT_HANDLE}),
             cursors,
             issued: n(&saved, "leases_issued", 0),
             nodes,
@@ -569,11 +584,25 @@ impl Hub {
         }
         json!({"valid":true,"length":self.ledger.len(),"head_hash":prev})
     }
+    /// One entry per submission: its latest `proof_settled` event, in ledger order. Sums over
+    /// raw events would credit a submission once per copy — and hubs before the idempotent
+    /// `/public/settle` appended the event again on every replay.
+    fn settled_events(&self) -> Vec<&Value> {
+        let mut latest: BTreeMap<String, usize> = BTreeMap::new();
+        for (i, e) in self.ledger.iter().enumerate() {
+            if e["event"] == "proof_settled" {
+                latest.insert(s(&e["payload"], "submission_id"), i);
+            }
+        }
+        let mut indices: Vec<usize> = latest.into_values().collect();
+        indices.sort_unstable();
+        indices.into_iter().map(|i| &self.ledger[i]).collect()
+    }
     fn leaderboard(&self) -> Vec<Value> {
         let mut rows: BTreeMap<String, Value> = BTreeMap::new();
-        for e in &self.ledger {
+        for e in self.settled_events() {
             let p = &e["payload"];
-            if e["event"] != "proof_settled" || p["status"] != "verified_submitted" {
+            if p["status"] != "verified_submitted" {
                 continue;
             }
             let handle = s(p, "handle");
@@ -601,6 +630,21 @@ impl Hub {
                 .then(s(a, "handle").cmp(&s(b, "handle")))
         });
         out
+    }
+    /// Fee share accrued to the coordinator account from every verified settlement.
+    fn coordinator_totals(&self) -> Value {
+        let (mut proofs, mut fee_pts) = (0i64, 0f64);
+        for e in self.settled_events() {
+            let p = &e["payload"];
+            if p["status"] == "verified_submitted" {
+                proofs += 1;
+                fee_pts += f(p, "protocol_fee_points", 0.);
+            }
+        }
+        let mut v = fee_recipient();
+        v["verified_proofs"] = json!(proofs);
+        v["protocol_fee_points"] = json!(round(fee_pts));
+        v
     }
     fn auth(&mut self, d: &Value, bearer: &str) -> Option<Value> {
         let id = s(d, "node_id").trim().to_owned();
@@ -663,7 +707,7 @@ impl Hub {
                 ),
                 "/public/leaderboard" => (
                     200,
-                    json!({"ok":true,"economics":self.economics,"ledger_length":self.ledger.len(),"ledger_head_sha256":self.head,"leaderboard":self.leaderboard()}),
+                    json!({"ok":true,"economics":self.economics,"coordinator":self.coordinator_totals(),"ledger_length":self.ledger.len(),"ledger_head_sha256":self.head,"leaderboard":self.leaderboard()}),
                 ),
                 "/public/ledger" => {
                     let limit = qs
@@ -950,12 +994,41 @@ impl Hub {
                 );
                 let fee_pts = round(gross * fee as f64 / 10000.);
                 let net = round(gross - fee_pts);
+                // A settlement is final. The same request again (a retry after a lost answer)
+                // is answered from the ledger; anything else for a settled submission is a
+                // conflict. Neither may append a second `proof_settled` event, which would
+                // credit the contributor and the coordinator fee a second time.
+                if !sub["settled_at"].is_null() {
+                    let recorded = json!({"status":sub["status"],"settled_at":sub["settled_at"],"gross_points":sub["gross_points"],"protocol_fee_bps":sub["protocol_fee_bps"],"protocol_fee_points":sub["protocol_fee_points"],"net_contributor_credit":sub["net_contributor_credit"],"lts_receipt_seq":sub["lts_receipt_seq"]});
+                    let same = sub["status"] == json!(status)
+                        && f(sub, "gross_points", 0.) == gross
+                        && n(sub, "protocol_fee_bps", 0) == fee
+                        && f(sub, "protocol_fee_points", 0.) == fee_pts
+                        && f(sub, "net_contributor_credit", 0.) == net
+                        && sub["lts_receipt_seq"] == d["lts_receipt_seq"];
+                    if !same {
+                        return (409, json!({"ok":false,"error":"submission_already_settled","recorded":recorded}));
+                    }
+                    let (index, hash) = self
+                        .ledger
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .find(|(_, e)| e["event"] == "proof_settled" && s(&e["payload"], "submission_id") == id)
+                        .map(|(i, e)| (json!(i), e["entry_hash"].clone()))
+                        .unwrap_or((Value::Null, Value::Null));
+                    return (
+                        200,
+                        json!({"ok":true,"submission_id":id,"status":status,"gross_points":gross,"protocol_fee_bps":fee,"protocol_fee_points":fee_pts,"net_contributor_credit":net,"fee_recipient":fee_recipient(),"ledger_index":index,"entry_hash":hash,"idempotent_replay":true}),
+                    );
+                }
                 sub["status"] = json!(status);
                 sub["settled_at"] = json!(now());
                 sub["gross_points"] = json!(gross);
                 sub["protocol_fee_bps"] = json!(fee);
                 sub["protocol_fee_points"] = json!(fee_pts);
                 sub["net_contributor_credit"] = json!(net);
+                sub["fee_recipient"] = fee_recipient();
                 sub["lts_receipt_seq"] = d["lts_receipt_seq"].clone();
                 sub["feedback"] = json!(cut(&s(&d, "feedback"), 2000));
                 if status == "rejected" {
@@ -976,13 +1049,14 @@ impl Hub {
                     "protocol_fee_bps",
                     "protocol_fee_points",
                     "net_contributor_credit",
+                    "fee_recipient",
                 ] {
                     payload[k] = sub[k].clone();
                 }
                 let e = self.event("proof_settled", payload);
                 (
                     200,
-                    json!({"ok":true,"submission_id":id,"status":status,"gross_points":gross,"protocol_fee_points":fee_pts,"net_contributor_credit":net,"ledger_index":e["index"],"entry_hash":e["entry_hash"]}),
+                    json!({"ok":true,"submission_id":id,"status":status,"gross_points":gross,"protocol_fee_bps":fee,"protocol_fee_points":fee_pts,"net_contributor_credit":net,"fee_recipient":fee_recipient(),"ledger_index":e["index"],"entry_hash":e["entry_hash"]}),
                 )
             }
             "/public/queue/sync" => {
@@ -1084,7 +1158,7 @@ fn serve(mut req: Request, hub: Arc<Mutex<Hub>>) {
 fn main() {
     let mut bind = "127.0.0.1".to_owned();
     let mut port = 7420u16;
-    let mut fee = 0i64;
+    let mut fee = DEFAULT_FEE_BPS;
     let mut args = env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -1104,7 +1178,7 @@ fn main() {
                     .expect("valid fee")
             }
             "-h" | "--help" => {
-                println!("iroh-cluster-hub [--bind 127.0.0.1] [--port 7420] [--fee-bps 0]");
+                println!("iroh-cluster-hub [--bind 127.0.0.1] [--port 7420] [--fee-bps {DEFAULT_FEE_BPS}]  (default: 10% of verified points to {FEE_RECIPIENT_HANDLE})");
                 return;
             }
             _ => panic!("unknown option: {a}"),
@@ -1122,5 +1196,93 @@ fn main() {
     for req in server.incoming_requests() {
         let hub = hub.clone();
         std::thread::spawn(move || serve(req, hub));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A hub with its own empty data directory and a known coordinator secret.
+    fn test_hub(tag: &str) -> Hub {
+        let dir = std::env::temp_dir().join(format!("iroh-cluster-hub-test-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        Hub::load_from(dir, "test-secret".into(), DEFAULT_FEE_BPS)
+    }
+
+    /// Register a node, lease `prob-1` from the coordinator's queue and submit a proof; the id.
+    fn submitted(hub: &mut Hub) -> String {
+        let reg = hub.handle("POST", "/public/register", json!({"handle":"tester"}), "", "");
+        assert_eq!(reg.0, 200, "{reg:?}");
+        let creds = json!({"node_id":s(&reg.1, "node_id"),"node_token":s(&reg.1, "node_token")});
+        let sync = hub.handle("POST", "/public/queue/sync", json!({"problems":[{"id":"prob-1","liquid_points":46}]}), "test-secret", "");
+        assert_eq!(sync.0, 200, "{sync:?}");
+        let lease = hub.handle("POST", "/public/lease", creds.clone(), "", "");
+        assert_eq!(lease.1["problem"]["id"], json!("prob-1"), "{lease:?}");
+        let mut body = creds.clone();
+        for (k, v) in [("problem_id", json!("prob-1")), ("llm_model", json!("m")), ("lean_code", json!("theorem t : True := by trivial"))] {
+            body[k] = v;
+        }
+        let sub = hub.handle("POST", "/public/submit", body, "", "");
+        assert_eq!(sub.0, 200, "{sub:?}");
+        s(&sub.1, "submission_id")
+    }
+
+    fn settle_body(id: &str, points: f64, receipt: i64) -> Value {
+        json!({"submission_id":id,"status":"verified_submitted","liquid_points":points,"lts_receipt_seq":receipt})
+    }
+
+    #[test]
+    fn settling_the_same_submission_twice_credits_it_once() {
+        let mut hub = test_hub("replay");
+        let id = submitted(&mut hub);
+        let first = hub.handle("POST", "/public/settle", settle_body(&id, 46.0, 7), "test-secret", "");
+        assert_eq!(first.0, 200, "{first:?}");
+        assert_eq!(first.1["protocol_fee_points"], json!(4.6));
+        // A retried request after a lost answer is answered from the ledger, not credited again.
+        let replay = hub.handle("POST", "/public/settle", settle_body(&id, 46.0, 7), "test-secret", "");
+        assert_eq!(replay.0, 200, "{replay:?}");
+        assert_eq!(replay.1["idempotent_replay"], json!(true));
+        assert_eq!(replay.1["ledger_index"], first.1["ledger_index"]);
+        assert_eq!(replay.1["entry_hash"], first.1["entry_hash"]);
+        // Anything else for a settled submission is a conflict that changes nothing.
+        for other in [settle_body(&id, 50.0, 7), settle_body(&id, 46.0, 8), json!({"submission_id":id,"status":"rejected"})] {
+            let conflict = hub.handle("POST", "/public/settle", other, "test-secret", "");
+            assert_eq!(conflict.0, 409, "{conflict:?}");
+            assert_eq!(conflict.1["error"], json!("submission_already_settled"));
+            assert_eq!(conflict.1["recorded"]["protocol_fee_points"], json!(4.6));
+        }
+
+        let events: Vec<_> = hub.ledger.iter().filter(|e| e["event"] == "proof_settled").collect();
+        assert_eq!(events.len(), 1, "exactly one ledger event per settlement");
+        let coordinator = hub.coordinator_totals();
+        assert_eq!((coordinator["verified_proofs"].clone(), coordinator["protocol_fee_points"].clone()), (json!(1), json!(4.6)));
+        let rows = hub.leaderboard();
+        assert_eq!((rows[0]["verified_proofs"].clone(), rows[0]["net_contributor_credit"].clone()), (json!(1), json!(41.4)));
+        assert_eq!(hub.integrity()["valid"], json!(true));
+        // Still the coordinator's secret that settles.
+        assert_eq!(hub.handle("POST", "/public/settle", settle_body(&id, 46.0, 7), "", "").0, 403);
+    }
+
+    /// Ledgers written before `/public/settle` was idempotent may hold the same settlement more
+    /// than once. Sums count each submission once (its latest event), so those stop
+    /// double-crediting without rewriting history.
+    #[test]
+    fn aggregates_count_each_submission_once_even_when_the_ledger_repeats_it() {
+        let mut hub = test_hub("legacy");
+        let event = |id: &str| {
+            json!({"submission_id":id,"node_id":"pub_1","handle":"tester","payout_address":"","problem_id":"prob-1","proof_sha256":"x","status":"verified_submitted","lts_receipt_seq":1,"gross_points":46.0,"protocol_fee_bps":1000,"protocol_fee_points":4.6,"net_contributor_credit":41.4,"fee_recipient":fee_recipient()})
+        };
+        hub.event("proof_settled", event("sub_a"));
+        hub.event("proof_settled", event("sub_a"));
+        hub.event("proof_settled", event("sub_b"));
+        hub.event("proof_settled", event("sub_b"));
+        hub.event("proof_settled", event("sub_b"));
+        let coordinator = hub.coordinator_totals();
+        assert_eq!((coordinator["verified_proofs"].clone(), coordinator["protocol_fee_points"].clone()), (json!(2), json!(9.2)));
+        let rows = hub.leaderboard();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0]["verified_proofs"].clone(), rows[0]["net_contributor_credit"].clone()), (json!(2), json!(82.8)));
+        assert_eq!(hub.settled_events().len(), 2);
     }
 }

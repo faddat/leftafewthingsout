@@ -1,0 +1,30 @@
+{
+  "aa_creator": "Anthropic",
+  "aa_id_source": "openrouter-exact",
+  "aa_intelligence_index": 61.8857992847575,
+  "aa_is_open_weights": false,
+  "aa_price_source": "openrouter",
+  "aa_slug": "claude-fable-5-2",
+  "api_key_env": "OPENROUTER_API_KEY",
+  "base_url": "https://openrouter.ai/api/v1/chat/completions",
+  "extra_headers": {
+    "HTTP-Referer": "https://github.com/faddat/leftafewthingsout",
+    "X-Title": "LeftAFewThingsOut"
+  },
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "anthropic/claude-fable-5.2",
+  "name": "aa_claude_fable_5_2__openrouter",
+  "notes": "Artificial Analysis leaderboard route via OpenRouter; id source: openrouter-exact",
+  "pricing": {
+    "anthropic/claude-fable-5.2": {
+      "cache_read": 0.2,
+      "cache_write": 10,
+      "input": 8,
+      "output": 40
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

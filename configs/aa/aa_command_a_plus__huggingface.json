@@ -1,0 +1,17 @@
+{
+  "aa_creator": "Cohere",
+  "aa_id_source": "huggingface",
+  "aa_intelligence_index": 5.90826133642644,
+  "aa_is_open_weights": true,
+  "aa_slug": "command-a-plus",
+  "api_key_env": "HF_TOKEN",
+  "base_url": "https://router.huggingface.co/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "CohereLabs/command-a-plus-05-2026-bf16",
+  "name": "aa_command_a_plus__huggingface",
+  "notes": "Artificial Analysis leaderboard route via Hugging Face Inference Router; id source: huggingface",
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

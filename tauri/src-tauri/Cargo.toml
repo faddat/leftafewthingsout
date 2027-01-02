@@ -1,0 +1,73 @@
+[package]
+name = "leftafewthingsout-app"
+version = "1.2.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+description = "LeftAFewThingsOut — multi-account Lean theorem prover + 0-token CPU/GPU swarm on the Iroh mesh (Tauri: Android, iOS, macOS, Windows, Linux/Flatpak)"
+repository = "https://github.com/faddat/leftafewthingsout"
+authors = ["faddat"]
+default-run = "leftafewthingsout-app"
+
+[lib]
+name = "leftafewthingsout_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "leftafewthingsout-app"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[features]
+default = ["gpu"]
+# Native GPU hunter via wgpu compute. The kernels need 64-bit shader integers (wgpu
+# `SHADER_INT64`: Metal 2.3+, Vulkan, DX12/DXC); other adapters (GLES) run CPU-only. Disable
+# with `--no-default-features` on platforms without a usable GPU stack; the CPU engine remains.
+gpu = ["last-math-core/gpu"]
+
+[dependencies]
+last-math-core = { path = "../crates/last-math-core", default-features = false }
+tauri = { version = "2", features = [] }
+tauri-plugin-http = "2"
+tauri-plugin-shell = "2"
+tauri-plugin-deep-link = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-store = "2"
+tauri-plugin-log = "2"
+tauri-plugin-process = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+iroh-mesh = { path = "../crates/iroh-mesh", default-features = false }
+iroh-tickets = "1.0"
+tracing = { version = "0.1", features = ["log"] }
+log = "0.4"
+thiserror = "2"
+sha2 = "0.10"
+hex = "0.4"
+data-encoding = "2"
+dirs = "5"
+# Rust-side HTTPS for the LLM prover lanes and hub clients; same crate tauri-plugin-http uses.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "gzip", "json", "system-proxy"] }
+rand = "0.10"
+url = "2"
+regex = "1"
+
+# OS keychain / credential stores. Android needs its own Keystore-backed store feature.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+keyring = "4"
+
+[target.'cfg(target_os = "android")'.dependencies]
+keyring = { version = "4", features = ["android-native-keyring-store"] }
+
+[dev-dependencies]
+last-math-core = { path = "../crates/last-math-core", default-features = false, features = ["test-support"] }
+tempfile = "3"
+# Mock runtime for driving the `lts://` protocol handler in tests (no window, no keychain).
+tauri = { version = "2", features = ["test"] }
+
+[lints.rust]
+unsafe_code = "forbid"

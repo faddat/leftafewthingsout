@@ -1,0 +1,25 @@
+{
+  "aa_creator": "Sarvam",
+  "aa_id_source": "aa-model-weights",
+  "aa_intelligence_index": 0.0,
+  "aa_is_open_weights": true,
+  "aa_price_source": "artificial-analysis",
+  "aa_slug": "sarvam-105b",
+  "api_key_env": "HF_TOKEN",
+  "base_url": "https://router.huggingface.co/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "sarvamai/sarvam-105b",
+  "name": "aa_sarvam_105b__huggingface",
+  "notes": "Artificial Analysis leaderboard route via Hugging Face Inference Router (huggingface); id source: aa-model-weights",
+  "pricing": {
+    "sarvamai/sarvam-105b": {
+      "cache_read": 0.026,
+      "input": 0.042,
+      "output": 0.17
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

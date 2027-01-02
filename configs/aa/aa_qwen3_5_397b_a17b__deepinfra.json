@@ -1,0 +1,26 @@
+{
+  "aa_creator": "Alibaba",
+  "aa_id_source": "huggingface",
+  "aa_intelligence_index": null,
+  "aa_is_open_weights": true,
+  "aa_price_endpoint": "deepinfra/fp8",
+  "aa_price_source": "openrouter-endpoint",
+  "aa_slug": "qwen3-5-397b-a17b",
+  "api_key_env": "DEEPINFRA_API_KEY",
+  "base_url": "https://api.deepinfra.com/v1/openai/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "Qwen/Qwen3.5-397B-A17B",
+  "name": "aa_qwen3_5_397b_a17b__deepinfra",
+  "notes": "Artificial Analysis leaderboard route via DeepInfra; id source: huggingface",
+  "pricing": {
+    "Qwen/Qwen3.5-397B-A17B": {
+      "cache_read": 0.22,
+      "input": 0.45,
+      "output": 3
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

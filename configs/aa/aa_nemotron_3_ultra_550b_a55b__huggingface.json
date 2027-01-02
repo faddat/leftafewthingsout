@@ -1,0 +1,25 @@
+{
+  "aa_creator": "NVIDIA",
+  "aa_id_source": "huggingface",
+  "aa_intelligence_index": null,
+  "aa_is_open_weights": true,
+  "aa_price_source": "artificial-analysis",
+  "aa_slug": "nemotron-3-ultra-550b-a55b",
+  "api_key_env": "HF_TOKEN",
+  "base_url": "https://router.huggingface.co/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16",
+  "name": "aa_nemotron_3_ultra_550b_a55b__huggingface",
+  "notes": "Artificial Analysis leaderboard route via Hugging Face Inference Router; id source: huggingface",
+  "pricing": {
+    "nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16": {
+      "cache_read": 0.11,
+      "input": 0.55,
+      "output": 2.3
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

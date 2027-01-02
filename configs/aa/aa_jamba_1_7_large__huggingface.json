@@ -1,0 +1,17 @@
+{
+  "aa_creator": "AI21 Labs",
+  "aa_id_source": "aa-model-weights",
+  "aa_intelligence_index": 0.0,
+  "aa_is_open_weights": true,
+  "aa_slug": "jamba-1-7-large",
+  "api_key_env": "HF_TOKEN",
+  "base_url": "https://router.huggingface.co/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "ai21labs/AI21-Jamba-Large-1.7",
+  "name": "aa_jamba_1_7_large__huggingface",
+  "notes": "Artificial Analysis leaderboard route via Hugging Face Inference Router (huggingface); id source: aa-model-weights",
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

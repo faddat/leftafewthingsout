@@ -1,0 +1,27 @@
+{
+  "aa_creator": "Alibaba",
+  "aa_id_source": "openrouter-mirror",
+  "aa_intelligence_index": 39.4395314368925,
+  "aa_is_open_weights": false,
+  "aa_price_endpoint": "alibaba",
+  "aa_price_source": "openrouter-endpoint",
+  "aa_slug": "qwen4-max",
+  "api_key_env": "DASHSCOPE_API_KEY",
+  "base_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "qwen4-max",
+  "name": "aa_qwen4_max__qwen",
+  "notes": "Artificial Analysis leaderboard route via Alibaba Cloud Model Studio (Qwen); id source: openrouter-mirror",
+  "pricing": {
+    "qwen4-max": {
+      "cache_read": 0.07125,
+      "cache_write": 1.78125,
+      "input": 1.425,
+      "output": 4.275
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

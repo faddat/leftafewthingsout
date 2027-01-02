@@ -1,0 +1,24 @@
+{
+  "aa_creator": "Alibaba",
+  "aa_id_source": "openrouter-suffix",
+  "aa_intelligence_index": null,
+  "aa_is_open_weights": true,
+  "aa_price_source": "artificial-analysis",
+  "aa_slug": "qwen3-5-122b-a10b",
+  "api_key_env": "SILICONFLOW_API_KEY",
+  "base_url": "https://api.siliconflow.com/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "qwen3.5-122b-a10b",
+  "name": "aa_qwen3_5_122b_a10b__siliconflow",
+  "notes": "Artificial Analysis leaderboard route via SiliconFlow; id source: openrouter-suffix",
+  "pricing": {
+    "qwen3.5-122b-a10b": {
+      "input": 0.4,
+      "output": 3.2
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

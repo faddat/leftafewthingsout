@@ -1,0 +1,29 @@
+{
+  "aa_creator": "NVIDIA",
+  "aa_id_source": "openrouter-exact",
+  "aa_intelligence_index": null,
+  "aa_is_open_weights": true,
+  "aa_price_source": "openrouter",
+  "aa_slug": "nemotron-3-ultra-550b-a55b",
+  "api_key_env": "OPENROUTER_API_KEY",
+  "base_url": "https://openrouter.ai/api/v1/chat/completions",
+  "extra_headers": {
+    "HTTP-Referer": "https://github.com/faddat/leftafewthingsout",
+    "X-Title": "LeftAFewThingsOut"
+  },
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "nvidia/nemotron-3-ultra-550b-a55b",
+  "name": "aa_nemotron_3_ultra_550b_a55b__openrouter",
+  "notes": "Artificial Analysis leaderboard route via OpenRouter; id source: openrouter-exact",
+  "pricing": {
+    "nvidia/nemotron-3-ultra-550b-a55b": {
+      "cache_read": 0.06,
+      "input": 0.3,
+      "output": 1.2
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

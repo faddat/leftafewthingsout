@@ -1,0 +1,28 @@
+{
+  "aa_creator": "Anthropic",
+  "aa_id_source": "openrouter-mirror",
+  "aa_intelligence_index": 65.2297308162856,
+  "aa_is_open_weights": false,
+  "aa_price_endpoint": "anthropic",
+  "aa_price_source": "openrouter-endpoint",
+  "aa_slug": "claude-opus-5-6",
+  "api_key_env": "ANTHROPIC_API_KEY",
+  "base_url": "https://api.anthropic.com/v1/messages",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "claude-opus-5.6",
+  "name": "aa_claude_opus_5_6__anthropic",
+  "notes": "Artificial Analysis leaderboard route via Claude (Anthropic); id source: openrouter-mirror",
+  "pricing": {
+    "claude-opus-5.6": {
+      "cache_read": 0.2,
+      "cache_write": 5,
+      "input": 4,
+      "output": 20
+    }
+  },
+  "prompt_caching": true,
+  "provider": "anthropic",
+  "token_cap_per_problem": 30000
+}

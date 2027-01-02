@@ -1,0 +1,26 @@
+{
+  "aa_creator": "Liquid AI",
+  "aa_id_source": "openrouter-suffix",
+  "aa_intelligence_index": null,
+  "aa_is_open_weights": true,
+  "aa_price_endpoint": "liquid",
+  "aa_price_source": "openrouter-endpoint",
+  "aa_slug": "lfm3-1-7b",
+  "api_key_env": "LIQUID_API_KEY",
+  "base_url": "https://api.liquid.ai/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "lfm-3-1.7b",
+  "name": "aa_lfm3_1_7b__liquid",
+  "notes": "Artificial Analysis leaderboard route via Liquid AI; id source: openrouter-suffix",
+  "pricing": {
+    "lfm-3-1.7b": {
+      "cache_read": 0.02,
+      "input": 0.08,
+      "output": 0.2
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

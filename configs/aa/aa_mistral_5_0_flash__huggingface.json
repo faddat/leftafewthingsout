@@ -1,0 +1,25 @@
+{
+  "aa_creator": "Mistral",
+  "aa_id_source": "huggingface",
+  "aa_intelligence_index": 36.7367742815907,
+  "aa_is_open_weights": true,
+  "aa_price_source": "artificial-analysis",
+  "aa_slug": "mistral-5-0-flash",
+  "api_key_env": "HF_TOKEN",
+  "base_url": "https://router.huggingface.co/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "mistralai/NemoChonk-Flash-422B-A24B-Preview",
+  "name": "aa_mistral_5_0_flash__huggingface",
+  "notes": "Artificial Analysis leaderboard route via Hugging Face Inference Router; id source: huggingface",
+  "pricing": {
+    "mistralai/NemoChonk-Flash-422B-A24B-Preview": {
+      "cache_read": 0.025,
+      "input": 0.21,
+      "output": 0.6
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

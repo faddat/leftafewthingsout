@@ -1,0 +1,29 @@
+{
+  "aa_creator": "Meta",
+  "aa_id_source": "openrouter-exact",
+  "aa_intelligence_index": null,
+  "aa_is_open_weights": true,
+  "aa_price_source": "openrouter",
+  "aa_slug": "muse-spark-open",
+  "api_key_env": "OPENROUTER_API_KEY",
+  "base_url": "https://openrouter.ai/api/v1/chat/completions",
+  "extra_headers": {
+    "HTTP-Referer": "https://github.com/faddat/leftafewthingsout",
+    "X-Title": "LeftAFewThingsOut"
+  },
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "meta/muse-spark-open",
+  "name": "aa_muse_spark_open__openrouter",
+  "notes": "Artificial Analysis leaderboard route via OpenRouter; id source: openrouter-exact",
+  "pricing": {
+    "meta/muse-spark-open": {
+      "cache_read": 0.15,
+      "input": 1.25,
+      "output": 4.25
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

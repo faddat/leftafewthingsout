@@ -1,0 +1,25 @@
+{
+  "aa_creator": "NVIDIA",
+  "aa_id_source": "aa-model-weights",
+  "aa_intelligence_index": 0.0,
+  "aa_is_open_weights": true,
+  "aa_price_source": "artificial-analysis",
+  "aa_slug": "nvidia-nemotron-3-nano-30b-a3b",
+  "api_key_env": "HF_TOKEN",
+  "base_url": "https://router.huggingface.co/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16",
+  "name": "aa_nvidia_nemotron_3_nano_30b_a3b__huggingface",
+  "notes": "Artificial Analysis leaderboard route via Hugging Face Inference Router (huggingface); id source: aa-model-weights",
+  "pricing": {
+    "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16": {
+      "cache_read": 0.03,
+      "input": 0.05,
+      "output": 0.2
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

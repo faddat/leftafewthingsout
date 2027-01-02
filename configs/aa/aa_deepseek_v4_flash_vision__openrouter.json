@@ -1,0 +1,29 @@
+{
+  "aa_creator": "DeepSeek",
+  "aa_id_source": "openrouter-loose",
+  "aa_intelligence_index": null,
+  "aa_is_open_weights": false,
+  "aa_price_source": "openrouter",
+  "aa_slug": "deepseek-v4-flash-vision",
+  "api_key_env": "OPENROUTER_API_KEY",
+  "base_url": "https://openrouter.ai/api/v1/chat/completions",
+  "extra_headers": {
+    "HTTP-Referer": "https://github.com/faddat/leftafewthingsout",
+    "X-Title": "LeftAFewThingsOut"
+  },
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "deepseek/deepseek-v4-flash-vision-exp",
+  "name": "aa_deepseek_v4_flash_vision__openrouter",
+  "notes": "Artificial Analysis leaderboard route via OpenRouter; id source: openrouter-loose",
+  "pricing": {
+    "deepseek/deepseek-v4-flash-vision-exp": {
+      "cache_read": 0.0069,
+      "input": 0.2156,
+      "output": 0.6468
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

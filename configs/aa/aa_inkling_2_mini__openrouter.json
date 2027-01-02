@@ -1,0 +1,29 @@
+{
+  "aa_creator": "Thinking Machines",
+  "aa_id_source": "openrouter-exact",
+  "aa_intelligence_index": 19.0080106895478,
+  "aa_is_open_weights": true,
+  "aa_price_source": "openrouter",
+  "aa_slug": "inkling-2-mini",
+  "api_key_env": "OPENROUTER_API_KEY",
+  "base_url": "https://openrouter.ai/api/v1/chat/completions",
+  "extra_headers": {
+    "HTTP-Referer": "https://github.com/faddat/leftafewthingsout",
+    "X-Title": "LeftAFewThingsOut"
+  },
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "thinkingmachines/inkling-2-mini",
+  "name": "aa_inkling_2_mini__openrouter",
+  "notes": "Artificial Analysis leaderboard route via OpenRouter; id source: openrouter-exact",
+  "pricing": {
+    "thinkingmachines/inkling-2-mini": {
+      "cache_read": 0.01176,
+      "input": 0.02475,
+      "output": 0.099
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

@@ -1,0 +1,28 @@
+{
+  "aa_creator": "Amazon",
+  "aa_id_source": "openrouter-loose",
+  "aa_intelligence_index": null,
+  "aa_is_open_weights": false,
+  "aa_price_source": "openrouter",
+  "aa_slug": "nova-micro",
+  "api_key_env": "OPENROUTER_API_KEY",
+  "base_url": "https://openrouter.ai/api/v1/chat/completions",
+  "extra_headers": {
+    "HTTP-Referer": "https://github.com/faddat/leftafewthingsout",
+    "X-Title": "LeftAFewThingsOut"
+  },
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "amazon/nova-micro-v1",
+  "name": "aa_nova_micro__openrouter",
+  "notes": "Artificial Analysis leaderboard route via OpenRouter; id source: openrouter-loose",
+  "pricing": {
+    "amazon/nova-micro-v1": {
+      "input": 0.035,
+      "output": 0.14
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

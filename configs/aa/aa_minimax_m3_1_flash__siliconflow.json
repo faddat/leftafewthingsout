@@ -1,0 +1,25 @@
+{
+  "aa_creator": "MiniMax",
+  "aa_id_source": "openrouter-suffix",
+  "aa_intelligence_index": null,
+  "aa_is_open_weights": true,
+  "aa_price_source": "artificial-analysis",
+  "aa_slug": "minimax-m3-1-flash",
+  "api_key_env": "SILICONFLOW_API_KEY",
+  "base_url": "https://api.siliconflow.com/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "minimax-m3.1-flash",
+  "name": "aa_minimax_m3_1_flash__siliconflow",
+  "notes": "Artificial Analysis leaderboard route via SiliconFlow; id source: openrouter-suffix",
+  "pricing": {
+    "minimax-m3.1-flash": {
+      "cache_read": 0.015,
+      "input": 0.15,
+      "output": 0.6
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

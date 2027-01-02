@@ -1,0 +1,27 @@
+{
+  "aa_creator": "OpenAI",
+  "aa_id_source": "openrouter-mirror",
+  "aa_intelligence_index": 61.4582919833131,
+  "aa_is_open_weights": false,
+  "aa_price_endpoint": "openai",
+  "aa_price_source": "openrouter-endpoint",
+  "aa_slug": "gpt-6-3-astra",
+  "api_key_env": "OPENAI_API_KEY",
+  "base_url": "https://api.openai.com/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "gpt-6.3-astra",
+  "name": "aa_gpt_6_3_astra__openai",
+  "notes": "Artificial Analysis leaderboard route via OpenAI; id source: openrouter-mirror",
+  "pricing": {
+    "gpt-6.3-astra": {
+      "cache_read": 0.4,
+      "cache_write": 10,
+      "input": 8,
+      "output": 40
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

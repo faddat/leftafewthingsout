@@ -1,0 +1,25 @@
+{
+  "aa_creator": "Tencent",
+  "aa_id_source": "huggingface",
+  "aa_intelligence_index": 22.2505986690725,
+  "aa_is_open_weights": true,
+  "aa_price_source": "artificial-analysis",
+  "aa_slug": "tencent-hy4-flash",
+  "api_key_env": "HF_TOKEN",
+  "base_url": "https://router.huggingface.co/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "tencent/Hy4-flash",
+  "name": "aa_tencent_hy4_flash__huggingface",
+  "notes": "Artificial Analysis leaderboard route via Hugging Face Inference Router; id source: huggingface",
+  "pricing": {
+    "tencent/Hy4-flash": {
+      "cache_read": 0.003,
+      "input": 0.07,
+      "output": 0.281
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

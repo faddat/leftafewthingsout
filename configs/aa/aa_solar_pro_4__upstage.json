@@ -1,0 +1,26 @@
+{
+  "aa_creator": "Upstage",
+  "aa_id_source": "openrouter-suffix",
+  "aa_intelligence_index": null,
+  "aa_is_open_weights": false,
+  "aa_price_endpoint": "upstage/zdr",
+  "aa_price_source": "openrouter-endpoint",
+  "aa_slug": "solar-pro-4",
+  "api_key_env": "UPSTAGE_API_KEY",
+  "base_url": "https://api.upstage.ai/v1/solar/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "solar-pro4",
+  "name": "aa_solar_pro_4__upstage",
+  "notes": "Artificial Analysis leaderboard route via Upstage (Solar); id source: openrouter-suffix",
+  "pricing": {
+    "solar-pro4": {
+      "cache_read": 0.03,
+      "input": 0.15,
+      "output": 0.6
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

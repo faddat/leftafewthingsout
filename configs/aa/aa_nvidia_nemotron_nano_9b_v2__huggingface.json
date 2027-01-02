@@ -1,0 +1,24 @@
+{
+  "aa_creator": "NVIDIA",
+  "aa_id_source": "aa-model-weights",
+  "aa_intelligence_index": 0.0,
+  "aa_is_open_weights": true,
+  "aa_price_source": "artificial-analysis",
+  "aa_slug": "nvidia-nemotron-nano-9b-v2",
+  "api_key_env": "HF_TOKEN",
+  "base_url": "https://router.huggingface.co/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "nvidia/NVIDIA-Nemotron-Nano-9B-v2",
+  "name": "aa_nvidia_nemotron_nano_9b_v2__huggingface",
+  "notes": "Artificial Analysis leaderboard route via Hugging Face Inference Router (huggingface); id source: aa-model-weights",
+  "pricing": {
+    "nvidia/NVIDIA-Nemotron-Nano-9B-v2": {
+      "input": 0.06,
+      "output": 0.23
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

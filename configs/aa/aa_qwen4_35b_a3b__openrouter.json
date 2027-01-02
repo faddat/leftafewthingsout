@@ -1,0 +1,28 @@
+{
+  "aa_creator": "Alibaba",
+  "aa_id_source": "openrouter-exact",
+  "aa_intelligence_index": 23.9683373004586,
+  "aa_is_open_weights": true,
+  "aa_price_source": "openrouter",
+  "aa_slug": "qwen4-35b-a3b",
+  "api_key_env": "OPENROUTER_API_KEY",
+  "base_url": "https://openrouter.ai/api/v1/chat/completions",
+  "extra_headers": {
+    "HTTP-Referer": "https://github.com/faddat/leftafewthingsout",
+    "X-Title": "LeftAFewThingsOut"
+  },
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "qwen/qwen4-35b-a3b",
+  "name": "aa_qwen4_35b_a3b__openrouter",
+  "notes": "Artificial Analysis leaderboard route via OpenRouter; id source: openrouter-exact",
+  "pricing": {
+    "qwen/qwen4-35b-a3b": {
+      "input": 0.02,
+      "output": 0.15
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

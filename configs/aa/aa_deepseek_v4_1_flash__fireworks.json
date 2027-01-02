@@ -1,0 +1,26 @@
+{
+  "aa_creator": "DeepSeek",
+  "aa_id_source": "huggingface",
+  "aa_intelligence_index": 39.5650351114304,
+  "aa_is_open_weights": true,
+  "aa_price_endpoint": "fireworks",
+  "aa_price_source": "openrouter-endpoint",
+  "aa_slug": "deepseek-v4-1-flash",
+  "api_key_env": "FIREWORKS_API_KEY",
+  "base_url": "https://api.fireworks.ai/inference/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "deepseek-ai/DeepSeek-V4.1-Flash",
+  "name": "aa_deepseek_v4_1_flash__fireworks",
+  "notes": "Artificial Analysis leaderboard route via Fireworks AI; id source: huggingface",
+  "pricing": {
+    "deepseek-ai/DeepSeek-V4.1-Flash": {
+      "cache_read": 0.006,
+      "input": 0.3,
+      "output": 1.2
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

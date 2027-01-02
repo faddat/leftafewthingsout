@@ -1,0 +1,26 @@
+{
+  "aa_creator": "StepFun",
+  "aa_id_source": "openrouter-mirror",
+  "aa_intelligence_index": 36.5511156943619,
+  "aa_is_open_weights": false,
+  "aa_price_endpoint": "stepfun/fp8",
+  "aa_price_source": "openrouter-endpoint",
+  "aa_slug": "step-5",
+  "api_key_env": "STEPFUN_API_KEY",
+  "base_url": "https://api.stepfun.com/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "step-5",
+  "name": "aa_step_5__stepfun",
+  "notes": "Artificial Analysis leaderboard route via StepFun; id source: openrouter-mirror",
+  "pricing": {
+    "step-5": {
+      "cache_read": 0.1,
+      "input": 1,
+      "output": 2.7
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

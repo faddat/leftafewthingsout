@@ -1,0 +1,26 @@
+{
+  "aa_creator": "Mistral",
+  "aa_id_source": "openrouter-mirror",
+  "aa_intelligence_index": null,
+  "aa_is_open_weights": true,
+  "aa_price_endpoint": "mistral/zdr",
+  "aa_price_source": "openrouter-endpoint",
+  "aa_slug": "mistral-medium-3-5",
+  "api_key_env": "MISTRAL_API_KEY",
+  "base_url": "https://api.mistral.ai/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "mistral-medium-3-5",
+  "name": "aa_mistral_medium_3_5__mistral",
+  "notes": "Artificial Analysis leaderboard route via Mistral AI; id source: openrouter-mirror",
+  "pricing": {
+    "mistral-medium-3-5": {
+      "cache_read": 0.15,
+      "input": 1.5,
+      "output": 7.5
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

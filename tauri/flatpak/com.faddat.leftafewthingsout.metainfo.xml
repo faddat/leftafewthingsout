@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.faddat.leftafewthingsout</id>
+  <name>LeftAFewThingsOut</name>
+  <summary>Multi-account Lean theorem prover and 0-token CPU/GPU swarm on the Iroh mesh</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      LeftAFewThingsOut contributes CPU, GPU and bring-your-own-LLM compute to Left to Solve
+      over an encrypted Iroh QUIC mesh. API keys stay on-device; proofs are verified by the hub
+      and credited in the SHA-256 Proof-of-Useful-Math ledger with a 10% protocol fee to the
+      coordinator account.
+    </p>
+  </description>
+  <launchable type="desktop-id">com.faddat.leftafewthingsout.desktop</launchable>
+  <url type="homepage">https://github.com/faddat/leftafewthingsout</url>
+  <url type="bugtracker">https://github.com/faddat/leftafewthingsout/issues</url>
+  <developer_name>faddat</developer_name>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.2.0" date="2027-01-02">
+      <description><p>Tauri build for Android, iOS, macOS, Windows and Linux (Flatpak).</p></description>
+    </release>
+  </releases>
+</component>

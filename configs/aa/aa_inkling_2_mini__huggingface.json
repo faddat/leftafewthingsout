@@ -1,0 +1,25 @@
+{
+  "aa_creator": "Thinking Machines",
+  "aa_id_source": "huggingface",
+  "aa_intelligence_index": 19.0080106895478,
+  "aa_is_open_weights": true,
+  "aa_price_source": "artificial-analysis",
+  "aa_slug": "inkling-2-mini",
+  "api_key_env": "HF_TOKEN",
+  "base_url": "https://router.huggingface.co/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "thinkingmachines/Inkling-2-Mini",
+  "name": "aa_inkling_2_mini__huggingface",
+  "notes": "Artificial Analysis leaderboard route via Hugging Face Inference Router; id source: huggingface",
+  "pricing": {
+    "thinkingmachines/Inkling-2-Mini": {
+      "cache_read": 0.015,
+      "input": 0.15,
+      "output": 0.5
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

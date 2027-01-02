@@ -1,0 +1,26 @@
+{
+  "aa_creator": "Z.ai",
+  "aa_id_source": "huggingface",
+  "aa_intelligence_index": 37.1729820912623,
+  "aa_is_open_weights": true,
+  "aa_price_endpoint": "friendli",
+  "aa_price_source": "openrouter-endpoint",
+  "aa_slug": "glm-5-4",
+  "api_key_env": "FRIENDLI_TOKEN",
+  "base_url": "https://api.friendli.ai/serverless/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "zai-org/GLM-5.4",
+  "name": "aa_glm_5_4__friendliai",
+  "notes": "Artificial Analysis leaderboard route via FriendliAI Serverless; id source: huggingface",
+  "pricing": {
+    "zai-org/GLM-5.4": {
+      "cache_read": 0.221,
+      "input": 1.19,
+      "output": 3.74
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

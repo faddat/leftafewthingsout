@@ -592,6 +592,13 @@ impl Hub {
             }
             sub["settled_at"] = payload.get("settled_at").unwrap_or(&event["ts"]).clone();
         }
+        let hits = lines(&dir.join("iroh_cluster_hits.jsonl"));
+        let ts_now = now();
+        let mut leases: BTreeMap<String, Value> = serde_json::from_str(
+            &fs::read_to_string(dir.join("public_leases.json")).unwrap_or_default(),
+        )
+        .unwrap_or_default();
+        leases.retain(|_, v| n(v, "expires_at", 0) > ts_now);
         Self {
             dir,
             secret,
@@ -604,8 +611,8 @@ impl Hub {
             head,
             subs,
             peers: BTreeMap::new(),
-            hits: vec![],
-            leases: BTreeMap::new(),
+            hits,
+            leases,
         }
     }
     fn save_nodes(&self) {
@@ -613,6 +620,12 @@ impl Hub {
             &self.dir.join("public_nodes.json"),
             &serde_json::to_string(&self.nodes).unwrap(),
         );
+    }
+    fn save_leases(&self) -> std::io::Result<()> {
+        persist(
+            &self.dir.join("public_leases.json"),
+            &serde_json::to_string(&self.leases).unwrap(),
+        )
     }
     fn event(&mut self, event: &str, payload: Value) -> Value {
         let mut v = json!({"index":self.ledger.len(),"ts":now(),"event":event,"prev_hash":self.head,"payload":payload});
@@ -887,12 +900,16 @@ impl Hub {
                     start |= 1;
                 }
                 let end = start + span * if task == "oeis-a000215" { 2 } else { 1 };
+                let prev_cursor = self.cursors[task].clone();
+                let prev_issued = self.issued;
                 self.cursors[task] = json!(end);
                 self.issued += 1;
                 if let Err(error) = persist(
                     &self.dir.join("iroh_work_leases.json"),
                     &json!({"cursors":self.cursors,"leases_issued":self.issued}).to_string(),
                 ) {
+                    self.cursors[task] = prev_cursor;
+                    self.issued = prev_issued;
                     eprintln!("Lease persistence failure: {error}");
                     return err(503, "lease_storage_unavailable");
                 }
@@ -965,7 +982,13 @@ impl Hub {
                         json!({"ok":false,"error":"no_unleased_problems_available","hint":"Coordinator refills the 404-verified fresh root queue every 15 minutes; retry shortly or request /work/lease for 0-token numerical compute."}),
                     );
                 };
-                self.leases.insert(s(&item,"id"),json!({"node_id":node["node_id"],"handle":node["handle"],"leased_at":ts,"expires_at":ts+ttl}));
+                let item_id = s(&item, "id");
+                self.leases.insert(item_id.clone(),json!({"node_id":node["node_id"],"handle":node["handle"],"leased_at":ts,"expires_at":ts+ttl}));
+                if let Err(error) = self.save_leases() {
+                    self.leases.remove(&item_id);
+                    eprintln!("Public lease persistence failure: {error}");
+                    return err(503, "lease_storage_unavailable");
+                }
                 let rec = self.nodes.get_mut(&s(&node, "node_id")).unwrap();
                 rec["leases_count"] = json!(n(rec, "leases_count", 0) + 1);
                 self.save_nodes();
@@ -1533,6 +1556,48 @@ mod tests {
         let counters = gpu_fixture("xe", both, "10:100");
         assert_eq!(counters.len(), 1);
         assert!(counters.values().next().unwrap().total.is_none());
+    }
+
+    #[test]
+    fn restart_preserves_public_leases_prunes_expired_and_reloads_hits() {
+        let mut hub = test_hub("restart-safe");
+        let items = vec![json!({"id":"mo-999001"}), json!({"id":"mo-999002"})];
+        hub.persist_records("public_problem_queue.jsonl", &items).unwrap();
+        hub.pool = items;
+        let (_, reg) = hub.handle("POST", "/public/register", json!({"handle":"alice"}), "", "");
+        let nid = s(&reg, "node_id");
+        let tok = s(&reg, "node_token");
+        let (code, leased) = hub.handle("POST", "/public/lease", json!({"node_id":&nid,"node_token":&tok,"ttl_sec":600}), "", "");
+        assert_eq!(code, 200);
+        assert_eq!(leased["problem"]["id"], "mo-999001");
+        assert_eq!(hub.handle("POST", "/hit", json!({"task":"oeis-a085053","n":42}), "", "").0, 200);
+        // Inject an already-expired lease to verify pruning on restart.
+        hub.leases.insert("mo-expired".into(), json!({"node_id":"x","expires_at":1}));
+        hub.save_leases().unwrap();
+
+        let mut loaded = restart(&hub);
+        assert!(loaded.leases.contains_key("mo-999001"));
+        assert!(!loaded.leases.contains_key("mo-expired"));
+        assert_eq!(loaded.hits.len(), 1);
+        assert_eq!(loaded.hits[0]["n"], 42);
+        // Next lease after restart must not duplicate mo-999001.
+        let (code2, leased2) = loaded.handle("POST", "/public/lease", json!({"node_id":&nid,"node_token":&tok,"ttl_sec":600}), "", "");
+        assert_eq!(code2, 200);
+        assert_eq!(leased2["problem"]["id"], "mo-999002");
+    }
+
+    #[test]
+    fn work_lease_rolls_back_in_memory_cursor_on_persist_failure() {
+        let mut hub = test_hub("work-lease-rollback");
+        let orig_cursor = hub.cursors["oeis-a085053"].clone();
+        let orig_issued = hub.issued;
+        let blocked = hub.dir.join(format!("iroh_work_leases.tmp.{}", std::process::id()));
+        fs::create_dir(&blocked).unwrap();
+        let (code, _) = hub.handle("POST", "/work/lease", json!({"task":"oeis-a085053","span":1000}), "", "");
+        assert_eq!(code, 503);
+        assert_eq!(hub.cursors["oeis-a085053"], orig_cursor);
+        assert_eq!(hub.issued, orig_issued);
+        fs::remove_dir(&blocked).unwrap();
     }
 
 }

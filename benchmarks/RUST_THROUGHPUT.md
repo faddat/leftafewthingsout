@@ -30,3 +30,19 @@ For Lean, use an already built project with a fixed toolchain. Compare five
 separate `lake env lean` invocations with one `lake env env -0` capture and
 five direct Lean invocations using that environment. Keep environment values
 private. Compare exit codes and both output streams for every file.
+
+## Shared A085053 apples-to-apples benchmark (2027-01-02)
+
+Exact same workload: `n ∈ [60,000,000,000, 60,000,100,000)` (`100,000` integers), `K = 512`, deterministic 7-base Miller–Rabin, Apple M2 Max (12 CPU threads):
+
+| Implementation | Command | Wall time | Throughput | Verification |
+| --- | --- | ---: | ---: | --- |
+| CPU 1 thread (`lts-worker bench`) | `lts-worker bench 60000000000 100000 512` | 1.281 s | 78,040 int/s | Exact `u128` Miller–Rabin (`0` candidates) |
+| CPU 12 threads (`lts-worker bench`) | `lts-worker bench 60000000000 100000 512` | 0.174 s | 575,721 int/s | Matches 1-thread output identically |
+| Metal GPU (`lts-gpu self-test`, batch=4096) | `LTS_GPU_BATCH=4096 lts-gpu self-test 60000000000 100000` | 4.342 s | 23,031 int/s | `mismatches: 0` vs exact CPU |
+| Metal GPU (`lts-gpu self-test`, batch=16384) | `LTS_GPU_BATCH=16384 lts-gpu self-test 60000000000 100000` | — | failed | `Metal command failed` (macOS GPU watchdog timeout) |
+
+Takeaways:
+- `lts-gpu` on Metal is **bit-exact** (`0` mismatches at `batch=4096`), but currently **3.6× slower than 1 CPU core** and **25× slower than 12 CPU threads** on Apple Silicon because `arithmetic.shader` uses a 64-step bit-loop `mulmod` instead of 64×64→128-bit `mulhi` hardware multiply.
+- Do not set `LTS_GPU_BATCH=16384` on macOS Metal (hits GPU command timeout); keep `LTS_GPU_BATCH <= 4096`.
+- A000215 (Fermat numbers) remains deliberately absent from `gpu-rs` because `u64` screening does not apply to arbitrary-precision Fermat moduli.

@@ -113,9 +113,107 @@ fn number(name: &str, default: u64) -> Result<u64> {
         Err(_) => Ok(default),
     }
 }
+fn cpu_prime(n: u64) -> bool {
+    if n < 2 { return false; }
+    for p in [2u64, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37] {
+        if n == p { return true; }
+        if n % p == 0 { return false; }
+    }
+    let s = (n - 1).trailing_zeros();
+    let d = (n - 1) >> s;
+    let powmod = |mut a: u64, mut e: u64, m: u64| -> u64 {
+        let mut r = 1u64;
+        a %= m;
+        while e > 0 {
+            if e & 1 == 1 { r = ((r as u128 * a as u128) % m as u128) as u64; }
+            a = ((a as u128 * a as u128) % m as u128) as u64;
+            e >>= 1;
+        }
+        r
+    };
+    for a in [2u64, 325, 9375, 28178, 450775, 9780504, 1795265022] {
+        if a % n == 0 { continue; }
+        let mut x = powmod(a, d, n);
+        if x == 1 || x == n - 1 { continue; }
+        let mut pass = false;
+        for _ in 1..s {
+            x = ((x as u128 * x as u128) % n as u128) as u64;
+            if x == n - 1 { pass = true; break; }
+        }
+        if !pass { return false; }
+    }
+    true
+}
+
+fn cpu_screen(n: u64, cap: u64) -> u32 {
+    let lim = n.min(cap);
+    let step = if n & 1 == 1 { 2 } else { 1 };
+    let mut k = step;
+    while k <= lim {
+        if cpu_prime(n * k + 1) { return 0; }
+        k += step;
+    }
+    1
+}
+
+fn self_test(args: &[String]) -> Result<()> {
+    let start: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(60_000_000_000);
+    let count: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(100_000);
+    if start < 2 || count == 0 || start + (count as u64) - 1 > (u64::MAX - 1) / CAP {
+        return Err("invalid self-test range".into());
+    }
+    let batch = number("LTS_GPU_BATCH", 4096)?.clamp(1, 16384) as usize;
+    let gpu = backend::Gpu::new()?;
+    let t_gpu = std::time::Instant::now();
+    let mut gpu_flags = Vec::with_capacity(count);
+    let mut done = 0usize;
+    while done < count {
+        let n_chunk = (count - done).min(batch);
+        let chunk = gpu.screen(start + done as u64, n_chunk, CAP)?;
+        gpu_flags.extend(chunk);
+        done += n_chunk;
+    }
+    let gpu_secs = t_gpu.elapsed().as_secs_f64();
+
+    let t_cpu = std::time::Instant::now();
+    let mut mismatches = 0usize;
+    let mut candidates = Vec::new();
+    for (i, &g) in gpu_flags.iter().enumerate() {
+        let n = start + i as u64;
+        let c = cpu_screen(n, CAP);
+        if g != c { mismatches += 1; }
+        if g == 1 { candidates.push(n); }
+    }
+    let cpu_secs = t_cpu.elapsed().as_secs_f64();
+    let out = json!({
+        "event": "gpu_self_test",
+        "backend": if cfg!(target_os = "macos") { "metal" } else { "opencl" },
+        "start": start,
+        "count": count,
+        "k_limit": CAP,
+        "batch": batch,
+        "mismatches": mismatches,
+        "candidates": candidates,
+        "gpu_seconds": gpu_secs,
+        "gpu_rate_per_sec": count as f64 / gpu_secs.max(1e-9),
+        "cpu_1t_seconds": cpu_secs,
+        "cpu_1t_rate_per_sec": count as f64 / cpu_secs.max(1e-9),
+        "speedup_vs_1t_cpu": cpu_secs / gpu_secs.max(1e-9),
+    });
+    println!("{}", serde_json::to_string_pretty(&out)?);
+    if mismatches > 0 {
+        return Err(format!("GPU/CPU mismatch on {mismatches} inputs").into());
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
-    if env::args().nth(1).as_deref() != Some("run") {
-        println!("lts-gpu run\nLTS_HUB=http://127.0.0.1:7420 (existing Iroh tunnel)\nLTS_STATE=gpu-state LTS_PEER=rust-gpu LTS_SPAN=100000 LTS_GPU_BATCH=1024\nScreens A085053 only through k<=min(n,512); writes unverified candidates locally. No submissions.");
+    let args: Vec<String> = env::args().collect();
+    if args.get(1).map(String::as_str) == Some("self-test") {
+        return self_test(&args);
+    }
+    if args.get(1).map(String::as_str) != Some("run") {
+        println!("lts-gpu run | lts-gpu self-test [START COUNT]\nLTS_HUB=http://127.0.0.1:7420 (existing Iroh tunnel)\nLTS_STATE=gpu-state LTS_PEER=rust-gpu LTS_SPAN=100000 LTS_GPU_BATCH=1024\nScreens A085053 only through k<=min(n,512); writes unverified candidates locally. No submissions.");
         return Ok(());
     }
     let hub = env::var("LTS_HUB").unwrap_or_else(|_| "http://127.0.0.1:7420".into());

@@ -175,6 +175,46 @@ fn mac_memory_pressure() -> Option<u32> {
     command("sysctl", &["-n", "kern.memorystatus_vm_pressure_level"])
         .and_then(|s| s.trim().parse::<u32>().ok())
 }
+fn hard_temp_cap_mc() -> u32 {
+    env::var("LTS_HARD_TEMP_C")
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(85)
+        .clamp(65, 95)
+        * 1000
+}
+
+fn evaluate_thermal_cap(temp: Option<u32>, was_hot: bool, hard_cap_mc: u32) -> (bool, bool) {
+    let soft_hot_mc = 82_000u32.min(hard_cap_mc);
+    let resume_mc = soft_hot_mc.saturating_sub(10_000);
+    let hard_breach = temp.is_some_and(|t| t >= hard_cap_mc);
+    let hot = hard_breach || temp.is_some_and(|t| t >= if was_hot { resume_mc } else { soft_hot_mc });
+    (hot, hard_breach)
+}
+
+fn emit_thermal_alert(temp_mc: u32, hard_cap_mc: u32) {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Instant;
+    static LAST_ALERT: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+    let mut last = LAST_ALERT.get_or_init(|| Mutex::new(None)).lock().unwrap();
+    if last.is_some_and(|w| w.elapsed() < Duration::from_secs(30)) {
+        return;
+    }
+    *last = Some(Instant::now());
+    let alert = json!({
+        "event": "thermal_alert",
+        "package_celsius": temp_mc as f64 / 1000.0,
+        "hard_cap_celsius": hard_cap_mc as f64 / 1000.0,
+        "resume_celsius": hard_cap_mc.saturating_sub(10_000) as f64 / 1000.0,
+        "action": "hard_pause_until_cool",
+    });
+    eprintln!("{alert}");
+    if let Some(dir) = env::var_os("LTS_STATE") {
+        let p = PathBuf::from(dir).join("thermal_alert.json");
+        let _ = fs::write(&p, serde_json::to_vec_pretty(&alert).unwrap_or_default());
+    }
+}
+
 // Sample CPU/package sensors at most once per two seconds across all threads.
 fn linux_thermal() -> (Option<u32>, bool, std::time::Instant) {
     use std::sync::{Mutex, OnceLock};
@@ -237,9 +277,17 @@ fn linux_thermal() -> (Option<u32>, bool, std::time::Instant) {
         }
     }
     let temp = temps.into_iter().max();
-    let hot = temp.is_some_and(|t| t >= if was_hot { 72000 } else { 82000 });
+    let hard_cap = hard_temp_cap_mc();
+    let (hot_local, hard_breach) = evaluate_thermal_cap(temp, was_hot, hard_cap);
+    if hard_breach {
+        if let Some(t) = temp {
+            emit_thermal_alert(t, hard_cap);
+        }
+    }
     #[cfg(unix)]
-    let hot = thermal_shared::cooldown(temp, was_hot, hot);
+    let hot = hard_breach || thermal_shared::cooldown(temp, was_hot, hot_local);
+    #[cfg(not(unix))]
+    let hot = hot_local;
     let when = Instant::now();
     *cache = Some((when, temp, hot));
     (temp, hot, when)
@@ -395,8 +443,8 @@ fn prime(n: u64) -> bool {
     }
     true
 }
-fn screen(n: u64) -> bool {
-    let cap = n.min(4096);
+fn screen_k(n: u64, k_limit: u64) -> bool {
+    let cap = n.min(k_limit);
     let step = if n & 1 == 1 { 2 } else { 1 };
     let mut k = step;
     while k <= cap {
@@ -406,6 +454,57 @@ fn screen(n: u64) -> bool {
         k += step;
     }
     true
+}
+fn screen(n: u64) -> bool {
+    screen_k(n, 4096)
+}
+fn bench_screen(args: &[String]) -> Result<()> {
+    let start: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(60_000_000_000);
+    let count: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(100_000);
+    let k_limit: u64 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(512);
+    let threads = number("LTS_THREADS", thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as u64).clamp(1, 256) as usize;
+    let t1 = std::time::Instant::now();
+    let mut cands_1t = Vec::new();
+    for n in start..start + count {
+        if screen_k(n, k_limit) { cands_1t.push(n); }
+    }
+    let s1 = t1.elapsed().as_secs_f64();
+    let tmt = std::time::Instant::now();
+    let chunk = (count as usize + threads - 1) / threads;
+    let mut cands_mt = Vec::new();
+    thread::scope(|sc| {
+        let mut hs = Vec::new();
+        for tid in 0..threads {
+            let lo = start + (tid * chunk) as u64;
+            let hi = (lo + chunk as u64).min(start + count);
+            if lo >= hi { continue; }
+            hs.push(sc.spawn(move || {
+                let mut local = Vec::new();
+                for n in lo..hi {
+                    if screen_k(n, k_limit) { local.push(n); }
+                }
+                local
+            }));
+        }
+        for h in hs { cands_mt.extend(h.join().unwrap()); }
+    });
+    cands_mt.sort_unstable();
+    let smt = tmt.elapsed().as_secs_f64();
+    assert_eq!(cands_1t, cands_mt, "1t and mt screening candidates must match");
+    let out = json!({
+        "event": "cpu_screen_bench",
+        "start": start,
+        "count": count,
+        "k_limit": k_limit,
+        "threads": threads,
+        "candidates": cands_1t,
+        "single_thread_seconds": s1,
+        "single_thread_rate_per_sec": count as f64 / s1.max(1e-9),
+        "multi_thread_seconds": smt,
+        "multi_thread_rate_per_sec": count as f64 / smt.max(1e-9),
+    });
+    println!("{}", serde_json::to_string_pretty(&out)?);
+    Ok(())
 }
 fn lease(cfg: &Config) -> Result<()> {
     let mut governor = governor::Governor::new(cfg.threads);
@@ -1189,9 +1288,13 @@ fn main() -> Result<()> {
     if env::args().nth(1).as_deref() == Some("gpu-sample") {
         return sample_gpu_file(env::var_os("LTS_GPU_SAMPLE").ok_or("LTS_GPU_SAMPLE required")?.into());
     }
-    let mode = env::args().nth(1).unwrap_or_else(|| "help".into());
+    let args: Vec<String> = env::args().collect();
+    let mode = args.get(1).cloned().unwrap_or_else(|| "help".into());
+    if mode == "bench" {
+        return bench_screen(&args);
+    }
     if mode == "help" || mode == "--help" {
-        println!("lts-worker lease|sextic\nEnvironment: LTS_HUB=http://127.0.0.1:7420 LTS_STATE=./worker-state LTS_PEER=rust-worker LTS_THREADS=all CPUs LTS_SPAN=100000000 LTS_RAM_MIB=512 LTS_WINDOW=256 LTS_MAX_F=40000 LTS_EPOCH_START=0 LTS_EPOCH_END=39999 LTS_MIXED_OFFSET=0\nUses an existing local Iroh tunnel. Candidates and exact equalities are persisted locally; no site submissions.");
+        println!("lts-worker lease|sextic|bench\nEnvironment: LTS_HUB=http://127.0.0.1:7420 LTS_STATE=./worker-state LTS_PEER=rust-worker LTS_THREADS=all CPUs LTS_HARD_TEMP_C=85 LTS_SPAN=100000000 LTS_RAM_MIB=512 LTS_WINDOW=256 LTS_MAX_F=40000 LTS_EPOCH_START=0 LTS_EPOCH_END=39999 LTS_MIXED_OFFSET=0\nUses an existing local Iroh tunnel. Candidates and exact equalities are persisted locally; no site submissions.");
         return Ok(());
     }
     let hub = env::var("LTS_HUB").unwrap_or_else(|_| "http://127.0.0.1:7420".into());
@@ -1241,6 +1344,30 @@ fn main() -> Result<()> {
     match mode.as_str() {
         "lease" => lease(&cfg),
         "sextic" => sextic(&cfg),
-        _ => Err("expected lease or sextic".into()),
+        _ => Err("expected lease, sextic, or bench".into()),
+    }
+}
+
+#[cfg(test)]
+mod thermal_and_screen_tests {
+    use super::*;
+
+    #[test]
+    fn hard_temp_cap_enforces_pause_and_hysteresis() {
+        // Below soft cap (82C) and hard cap (85C): cool.
+        assert_eq!(evaluate_thermal_cap(Some(75_000), false, 85_000), (false, false));
+        // Hit hard cap (85C): hot + hard_breach.
+        assert_eq!(evaluate_thermal_cap(Some(85_000), false, 85_000), (true, true));
+        // Custom lower hard cap (75C): pauses at 75C and resumes below 65C.
+        assert_eq!(evaluate_thermal_cap(Some(75_000), false, 75_000), (true, true));
+        assert_eq!(evaluate_thermal_cap(Some(70_000), true, 75_000), (true, false));
+        assert_eq!(evaluate_thermal_cap(Some(64_000), true, 75_000), (false, false));
+    }
+
+    #[test]
+    fn screen_k_agrees_with_screen_at_4096() {
+        for n in 2..200u64 {
+            assert_eq!(screen_k(n, 4096), screen(n));
+        }
     }
 }

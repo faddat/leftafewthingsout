@@ -1,0 +1,25 @@
+{
+  "aa_creator": "LongCat",
+  "aa_id_source": "aa-model-weights",
+  "aa_intelligence_index": 0.0,
+  "aa_is_open_weights": true,
+  "aa_price_source": "artificial-analysis",
+  "aa_slug": "longcat-2-0",
+  "api_key_env": "HF_TOKEN",
+  "base_url": "https://router.huggingface.co/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "meituan-longcat/LongCat-2.0",
+  "name": "aa_longcat_2_0__huggingface",
+  "notes": "Artificial Analysis leaderboard route via Hugging Face Inference Router (huggingface); id source: aa-model-weights",
+  "pricing": {
+    "meituan-longcat/LongCat-2.0": {
+      "cache_read": 0.015,
+      "input": 0.75,
+      "output": 2.95
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

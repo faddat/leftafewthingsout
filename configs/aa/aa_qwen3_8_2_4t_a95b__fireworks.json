@@ -1,0 +1,26 @@
+{
+  "aa_creator": "Alibaba",
+  "aa_id_source": "huggingface",
+  "aa_intelligence_index": null,
+  "aa_is_open_weights": true,
+  "aa_price_endpoint": "fireworks",
+  "aa_price_source": "openrouter-endpoint",
+  "aa_slug": "qwen3-8-2-4t-a95b",
+  "api_key_env": "FIREWORKS_API_KEY",
+  "base_url": "https://api.fireworks.ai/inference/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "Qwen/Qwen3.8-2.4T-A95B",
+  "name": "aa_qwen3_8_2_4t_a95b__fireworks",
+  "notes": "Artificial Analysis leaderboard route via Fireworks AI; id source: huggingface",
+  "pricing": {
+    "Qwen/Qwen3.8-2.4T-A95B": {
+      "cache_read": 0.25,
+      "input": 2,
+      "output": 6
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

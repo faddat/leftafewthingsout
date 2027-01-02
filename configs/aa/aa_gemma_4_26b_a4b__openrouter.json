@@ -1,0 +1,29 @@
+{
+  "aa_creator": "Google",
+  "aa_id_source": "openrouter-loose",
+  "aa_intelligence_index": null,
+  "aa_is_open_weights": true,
+  "aa_price_source": "openrouter",
+  "aa_slug": "gemma-4-26b-a4b",
+  "api_key_env": "OPENROUTER_API_KEY",
+  "base_url": "https://openrouter.ai/api/v1/chat/completions",
+  "extra_headers": {
+    "HTTP-Referer": "https://github.com/faddat/leftafewthingsout",
+    "X-Title": "LeftAFewThingsOut"
+  },
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "google/gemma-4-26b-a4b-it",
+  "name": "aa_gemma_4_26b_a4b__openrouter",
+  "notes": "Artificial Analysis leaderboard route via OpenRouter; id source: openrouter-loose",
+  "pricing": {
+    "google/gemma-4-26b-a4b-it": {
+      "cache_read": 0.02275,
+      "input": 0.0455,
+      "output": 0.221
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

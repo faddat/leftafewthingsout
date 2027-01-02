@@ -1,0 +1,17 @@
+{
+  "name": "aa_motif_3__huggingface",
+  "provider": "openai_compat",
+  "model": "Motif-Technologies/Motif-3",
+  "api_key_env": "HF_TOKEN",
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "token_cap_per_problem": 30000,
+  "lean_timeout_sec": 240,
+  "aa_intelligence_index": null,
+  "aa_slug": "motif-3",
+  "aa_creator": "Motif Technologies",
+  "aa_is_open_weights": true,
+  "aa_id_source": "huggingface",
+  "notes": "Artificial Analysis leaderboard route via Hugging Face Inference Router; id source: huggingface",
+  "base_url": "https://router.huggingface.co/v1/chat/completions"
+}

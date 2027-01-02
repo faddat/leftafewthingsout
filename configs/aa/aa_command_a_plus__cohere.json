@@ -1,0 +1,26 @@
+{
+  "aa_creator": "Cohere",
+  "aa_id_source": "openrouter-mirror",
+  "aa_intelligence_index": 5.90826133642644,
+  "aa_is_open_weights": true,
+  "aa_price_endpoint": "cohere/fp8",
+  "aa_price_source": "openrouter-endpoint",
+  "aa_slug": "command-a-plus",
+  "api_key_env": "COHERE_API_KEY",
+  "base_url": "https://api.cohere.ai/compatibility/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "command-a-plus",
+  "name": "aa_command_a_plus__cohere",
+  "notes": "Artificial Analysis leaderboard route via Cohere; id source: openrouter-mirror",
+  "pricing": {
+    "command-a-plus": {
+      "cache_read": 0.15,
+      "input": 0.3,
+      "output": 1.5
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

@@ -1,0 +1,17 @@
+# Cargo workspace for the Tauri app: the app crate plus the native Iroh mesh crate it embeds.
+# `iroh-mesh` also works on its own: `cargo run -p iroh-mesh --bin lafto-iroh -- ticket`
+[workspace]
+resolver = "2"
+members = ["src-tauri", "crates/iroh-mesh", "crates/last-math-core", "crates/last-math-tui"]
+
+# Profiles must live at the workspace root (cargo ignores them in member packages).
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
+
+[profile.dev]
+# The hunters and Montgomery math are benchmarked in dev too; keep math optimised.
+opt-level = 1

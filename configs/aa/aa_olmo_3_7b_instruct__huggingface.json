@@ -1,0 +1,17 @@
+{
+  "aa_creator": "Allen Institute for AI",
+  "aa_id_source": "aa-model-weights",
+  "aa_intelligence_index": 0.0,
+  "aa_is_open_weights": true,
+  "aa_slug": "olmo-3-7b-instruct",
+  "api_key_env": "HF_TOKEN",
+  "base_url": "https://router.huggingface.co/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "allenai/Olmo-3-7B-Instruct",
+  "name": "aa_olmo_3_7b_instruct__huggingface",
+  "notes": "Artificial Analysis leaderboard route via Hugging Face Inference Router (huggingface); id source: aa-model-weights",
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

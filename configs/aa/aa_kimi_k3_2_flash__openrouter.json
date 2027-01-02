@@ -1,0 +1,29 @@
+{
+  "aa_creator": "Kimi",
+  "aa_id_source": "openrouter-exact",
+  "aa_intelligence_index": 43.6525028354744,
+  "aa_is_open_weights": false,
+  "aa_price_source": "openrouter",
+  "aa_slug": "kimi-k3-2-flash",
+  "api_key_env": "OPENROUTER_API_KEY",
+  "base_url": "https://openrouter.ai/api/v1/chat/completions",
+  "extra_headers": {
+    "HTTP-Referer": "https://github.com/faddat/leftafewthingsout",
+    "X-Title": "LeftAFewThingsOut"
+  },
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "moonshotai/kimi-k3.2-flash",
+  "name": "aa_kimi_k3_2_flash__openrouter",
+  "notes": "Artificial Analysis leaderboard route via OpenRouter; id source: openrouter-exact",
+  "pricing": {
+    "moonshotai/kimi-k3.2-flash": {
+      "cache_read": 0.006,
+      "input": 0.3,
+      "output": 1.2
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

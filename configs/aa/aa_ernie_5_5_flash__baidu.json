@@ -1,0 +1,26 @@
+{
+  "aa_creator": "Baidu",
+  "aa_id_source": "openrouter-suffix",
+  "aa_intelligence_index": 28.9112183936716,
+  "aa_is_open_weights": true,
+  "aa_price_endpoint": "baidu",
+  "aa_price_source": "openrouter-endpoint",
+  "aa_slug": "ernie-5-5-flash",
+  "api_key_env": "QIANFAN_API_KEY",
+  "base_url": "https://qianfan.baidubce.com/v2/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "ernie-5.5-flash-preview",
+  "name": "aa_ernie_5_5_flash__baidu",
+  "notes": "Artificial Analysis leaderboard route via Baidu Qianfan (ERNIE); id source: openrouter-suffix",
+  "pricing": {
+    "ernie-5.5-flash-preview": {
+      "cache_read": 0.028,
+      "input": 0.28,
+      "output": 1.13
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

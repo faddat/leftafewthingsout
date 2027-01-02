@@ -1,0 +1,26 @@
+{
+  "aa_creator": "Kimi",
+  "aa_id_source": "openrouter-mirror",
+  "aa_intelligence_index": 43.6525028354744,
+  "aa_is_open_weights": false,
+  "aa_price_endpoint": "moonshotai",
+  "aa_price_source": "openrouter-endpoint",
+  "aa_slug": "kimi-k3-2-flash",
+  "api_key_env": "MOONSHOT_API_KEY",
+  "base_url": "https://api.moonshot.ai/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "kimi-k3.2-flash",
+  "name": "aa_kimi_k3_2_flash__kimi",
+  "notes": "Artificial Analysis leaderboard route via Kimi (Moonshot); id source: openrouter-mirror",
+  "pricing": {
+    "kimi-k3.2-flash": {
+      "cache_read": 0.006,
+      "input": 0.3,
+      "output": 1.2
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

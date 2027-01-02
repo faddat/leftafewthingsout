@@ -7,7 +7,7 @@
 ## Why Public Nodes Connect to Our Endpoint (The Lasting Advantage)
 
 1. **Bring Your Own Compute (Zero Shared LLM Keys):**
-   Public nodes **never** consume the coordinator's LLM compute or API keys. Your LLM API key stays 100% on your own machine (`public_node_client.py` or the iOS/Android app).
+   Public nodes **never** consume the coordinator's LLM compute or API keys. Your LLM API key stays 100% on your own machine (the LeftAFewThingsOut app or your own client).
 2. **26×–35× Higher Liquid Points / Token Out of the Box:**
    Our 0-token commit harvesters continuously feed `/public/lease` with **HTTP-HEAD 404-verified, brand-new, compact 46-pt open roots** — eliminating escrowed leaf traps, already-merged proofs, and `sorryAx` traps before you spend a single token.
 3. **Atomic Anti-Collision Problem Leasing:**
@@ -23,44 +23,58 @@
 
 | Epoch | Protocol Fee | What It Funds |
 |---|---|---|
-| **`genesis-v1` (Now)** | **`0 bps` (`0%`)** | Early contributors bootstrap the Proof-of-Useful-Math ledger at zero fee (upstream LTS credit appears under `@faddat` until split-credit/settlement goes live). |
-| **Steady State (Planned)** | **`500 bps` (`5.00%`)** | Sustains the 0-token sniping pipeline, Lean 4.33.1 verification fleet, anti-collision router, and Proof-of-Useful-Math settlement rails. |
+| **Current (`genesis-v1` schedule)** | **`1000 bps` (`10.00%`) → `faddat` (`@faddat`)** | **10% of every verified proof's liquid points is credited to the coordinator account `faddat`; the contributor keeps 90%.** This is the hub default (`--fee-bps 1000`); `--fee-bps 0` is an explicit waiver only. Every settled submission and its ledger entry record `protocol_fee_points`, `net_contributor_credit` and `fee_recipient`, and `/public/leaderboard` publishes the coordinator's accrued total (`coordinator`). The schedule is announced in `economics` (`current_fee_bps`, `steady_fee_bps`, `fee_recipient`) on `/public/info`, `/public/register` and `/public/leaderboard`. |
 
 ---
 
 ## Quickstart: Run a Public Node in 30 Seconds
 
+**Easiest — the LeftAFewThingsOut app** (macOS, Windows, Linux/Flatpak, Android, iOS; see
+`tauri/README.md`): add your own LLM account under **Accounts**, press **Register** on the
+**Hub** page, then **Start contributing**. The app leases 404-verified roots, drafts proofs with
+your models, submits them, repairs on compiler feedback and heartbeats — your API key never
+leaves the device (OS keychain).
+
+**Or speak the HTTP protocol yourself.** The Rust reference client is
+`tauri/src-tauri/src/swarm.rs`; the same calls with `curl`:
+
 ```bash
-# 1. Export YOUR OWN LLM API key locally (never transmitted to our endpoint!)
-export GEMINI_API_KEY="..."     # or ANTHROPIC_API_KEY / OPENAI_API_KEY
+HUB=http://127.0.0.1:7420
 
-# 2. Inspect endpoint economics, queue depth & ledger head
-python3 public_node_client.py --endpoint http://127.0.0.1:7420 --info
+# 1. Inspect endpoint economics, queue depth & ledger head (fee schedule is under `economics`)
+curl -s "$HUB/public/info"
 
-# 3. Register your public node, lease a fresh 46-pt root, prove with YOUR LLM, and submit via us
-python3 public_node_client.py \
-  --endpoint http://127.0.0.1:7420 \
-  --handle your_handle \
-  --payout "ed25519:your_optional_pubkey_or_wallet" \
-  --provider gemini \
-  --rounds 5
+# 2. Register your public node. The returned node_token is your credential: keep it out of
+#    logs and commits. (jq is only used to pick the two fields out of the JSON answer.)
+REG=$(curl -s -X POST "$HUB/public/register" -H 'content-type: application/json' \
+  -d '{"handle":"your_handle","payout_address":"ed25519:your_optional_pubkey_or_wallet","llm_provider":"gemini"}')
+NODE_ID=$(printf '%s' "$REG" | jq -r .node_id); TOKEN=$(printf '%s' "$REG" | jq -r .node_token)
 
-# 4. Verify the hash-chained Proof-of-Useful-Math ledger & leaderboard
-curl -s "http://127.0.0.1:7420/public/ledger?verify=1"
-python3 public_node_client.py --endpoint http://127.0.0.1:7420 --leaderboard
+# 3. Lease a fresh 46-pt root, prove it with YOUR OWN LLM (key stays local), submit the Lean 4 code
+curl -s -X POST "$HUB/public/lease" -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d "{\"node_id\":\"$NODE_ID\"}"
+curl -s -X POST "$HUB/public/submit" -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d "{\"node_id\":\"$NODE_ID\",\"problem_id\":\"<problem id from the lease>\",\"lean_code\":\"<your proof>\",\"llm_model\":\"<model you used>\"}"
+
+# 4. Follow verification on your node, then verify the hash-chained ledger & the leaderboard
+curl -s "$HUB/public/node/$NODE_ID"
+curl -s "$HUB/public/ledger?verify=1"
+curl -s "$HUB/public/leaderboard"
 ```
 
 ---
 
-## HTTP API Reference (`iroh_cluster_hub.py v3.0`)
+## HTTP API Reference (`hub-rs`, public node protocol `v1`)
 
 | Method & Path | Auth | Description |
 |---|---|---|
 | `GET /public/info` | Public | Protocol fee schedule, lasting advantage summary, queue depth, ledger head hash |
 | `POST /public/register` | Public | Register a BYO-LLM public node (`handle`, optional `payout_address`, `llm_provider`) → returns `node_id` + `node_token` |
-| `POST /public/lease` | `Bearer <node_token>` | Atomically lease a disjoint 404-verified open root (`ttl_sec=900`) |
-| `POST /public/submit` | `Bearer <node_token>` | Submit candidate Lean 4 proof (edge-checked against `sorry`/`admit`/`axiom`/`native_decide`, max 256 KiB) |
+| `POST /public/lease` | `Bearer <node_token>` + `node_id` | Atomically lease a disjoint 404-verified open root (`ttl_sec=900`) |
+| `POST /public/submit` | `Bearer <node_token>` + `node_id` | Submit candidate Lean 4 proof (`problem_id`, `lean_code`, optional `llm_model`; edge-checked against `sorry`/`admit`/`axiom`/`native_decide`, max 256 KiB) |
+| `GET /public/node/<node_id>` | Public | Your node's record and its last 30 submissions with status, feedback and the gross / fee / net split (poll for the verification outcome) |
 | `GET /public/ledger?verify=1` | Public | Inspect & cryptographically verify the SHA-256 hash-chained Proof-of-Useful-Math ledger |
 | `GET /public/leaderboard` | Public | Live ranked contributor credit table (`gross`, `protocol_fee`, `net_contributor_credit`) |
 | `POST /public/queue/sync` | Coordinator Secret | Coordinator pushes freshly harvested 404-verified roots to the public lease pool |
-| `POST /public/settle` | Coordinator Secret | Coordinator settles Lean verification outcome + upstream `lts_receipt_seq` onto the hash chain |
+| `POST /public/settle` | Coordinator Secret | Coordinator settles Lean verification outcome + upstream `lts_receipt_seq` onto the hash chain. Idempotent: an identical replay returns the recorded settlement with `idempotent_replay: true` and appends nothing; any different settlement of an already-settled submission is refused with `409 submission_already_settled` |
+| `GET /public/leaderboard` counts each submission once (its latest `proof_settled` event), so a replayed settlement never credits a contributor or the coordinator fee twice. | | |

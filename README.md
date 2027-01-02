@@ -121,13 +121,29 @@ For an existing SSH service, run `lts-fleet offer-ssh NEW_PRIVATE_PATH` on the w
 ## Components
 
 - [Hub](hub-rs/README.md) manages ranges, public contributions and the ledger.
+- [Tauri app](tauri/README.md) is the native Android/iOS/macOS/Windows/Linux app with the embedded Iroh mesh and the multi-account LLM prover.
 - [CPU and RAM](worker-rs/README.md) and [GPU](gpu-rs/README.md) workers save progress locally. Each needs its own state directory. A screening candidate still needs verification.
 - [Searches](sweep-rs/README.md) cover NVMe, bounded integer searches and Lean.
 - [Artifact audits](artifact-rs/README.md) compare exported files and produce local TSV and Markdown reports without contacting external services.
 - [Intake](intake-rs/README.md), [provers](prover-rs/README.md) and [receipts](receipts-rs/README.md) handle discovery, proof attempts and coordinator submission. Only the coordinator should have signing keys.
 - [Lab notes](LAB_NOTES.md) record historical campaigns. Commands there may reference retired tools.
 
-The previous mobile and Windows launchers are retired. Native app packaging is still in progress. External programs including Lean, SSH, curl and dumbpipe are needed by the corresponding features.
+The previous mobile and Windows launchers are retired; the native app is the Tauri build below. External programs including Lean, SSH, curl and dumbpipe are needed by the corresponding features.
+
+## Tauri app (Android, iOS, macOS, Windows, Linux/Flatpak)
+
+`tauri/` is the native app: a script-free UI rendered in Rust over the private `lts://` protocol, the exact CPU/GPU counterexample hunters, an OS-keychain multi-account LLM prover covering the Artificial Analysis leaderboard (186 of 218 models callable out of the box through 348 API routes), the hub clients and the embedded Iroh QUIC mesh (`tauri/crates/iroh-mesh`). No npm, no JavaScript.
+
+```sh
+cargo test --workspace --manifest-path tauri/Cargo.toml   # hunters, mesh, fee split, routes, invite parsing
+cd tauri && cargo tauri build --bundles app,dmg           # the Tauri CLI has no --manifest-path flag
+```
+
+See [tauri/README.md](tauri/README.md) for the Flatpak build, deep links and the release CI (`.github/workflows/tauri-ci-release.yml`).
+
+## Protocol fee
+
+Every verified proof's liquid points are split at settlement: **10% (1000 bps) goes to the coordinator account `faddat` (`@faddat`)**, the contributor keeps 90%. The default lives in `hub-rs/src/main.rs` (`DEFAULT_FEE_BPS`) and is mirrored in `tauri/src-tauri/src/fees.rs`; see [PUBLIC_NODES.md](PUBLIC_NODES.md).
 
 ## Verification dependencies
 

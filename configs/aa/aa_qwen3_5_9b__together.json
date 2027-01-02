@@ -1,0 +1,25 @@
+{
+  "aa_creator": "Alibaba",
+  "aa_id_source": "huggingface",
+  "aa_intelligence_index": null,
+  "aa_is_open_weights": true,
+  "aa_price_endpoint": "together",
+  "aa_price_source": "openrouter-endpoint",
+  "aa_slug": "qwen3-5-9b",
+  "api_key_env": "TOGETHER_API_KEY",
+  "base_url": "https://api.together.xyz/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "Qwen/Qwen3.5-9B",
+  "name": "aa_qwen3_5_9b__together",
+  "notes": "Artificial Analysis leaderboard route via Together AI; id source: huggingface",
+  "pricing": {
+    "Qwen/Qwen3.5-9B": {
+      "input": 0.17,
+      "output": 0.25
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

@@ -1,0 +1,28 @@
+{
+  "aa_creator": "Mistral",
+  "aa_id_source": "openrouter-exact",
+  "aa_intelligence_index": null,
+  "aa_is_open_weights": true,
+  "aa_price_source": "openrouter",
+  "aa_slug": "mistral-medium-3-5",
+  "api_key_env": "OPENROUTER_API_KEY",
+  "base_url": "https://openrouter.ai/api/v1/chat/completions",
+  "extra_headers": {
+    "HTTP-Referer": "https://github.com/faddat/leftafewthingsout",
+    "X-Title": "LeftAFewThingsOut"
+  },
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "mistralai/mistral-medium-3-5",
+  "name": "aa_mistral_medium_3_5__openrouter",
+  "notes": "Artificial Analysis leaderboard route via OpenRouter; id source: openrouter-exact",
+  "pricing": {
+    "mistralai/mistral-medium-3-5": {
+      "input": 1.5,
+      "output": 7.5
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

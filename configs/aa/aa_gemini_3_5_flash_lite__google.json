@@ -1,0 +1,26 @@
+{
+  "aa_creator": "Google",
+  "aa_id_source": "openrouter-mirror",
+  "aa_intelligence_index": null,
+  "aa_is_open_weights": false,
+  "aa_price_endpoint": "google-ai-studio",
+  "aa_price_source": "openrouter-endpoint",
+  "aa_slug": "gemini-3-5-flash-lite",
+  "api_key_env": "GEMINI_API_KEY",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "gemini-3.5-flash-lite",
+  "name": "aa_gemini_3_5_flash_lite__google",
+  "notes": "Artificial Analysis leaderboard route via Google Gemini; id source: openrouter-mirror",
+  "pricing": {
+    "gemini-3.5-flash-lite": {
+      "cache_read": 0.03,
+      "cache_write": 0.083333,
+      "input": 0.3,
+      "output": 2.5
+    }
+  },
+  "provider": "gemini",
+  "token_cap_per_problem": 30000
+}

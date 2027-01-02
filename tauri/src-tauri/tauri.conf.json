@@ -1,0 +1,71 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "LeftAFewThingsOut",
+  "version": "1.2.0",
+  "identifier": "com.faddat.leftafewthingsout",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "url": "lts://localhost/status",
+        "title": "LeftAFewThingsOut",
+        "width": 1100,
+        "height": 840,
+        "minWidth": 360,
+        "minHeight": 560,
+        "resizable": true,
+        "center": true,
+        "backgroundColor": "#0b0f17",
+        "backgroundThrottling": "disabled"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost data: https://artificialanalysis.ai; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; form-action 'none'",
+      "freezePrototype": false
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "rpm", "appimage", "nsis", "msi", "app", "dmg"],
+    "category": "Education",
+    "shortDescription": "Multi-account Lean theorem prover & 0-token CPU/GPU swarm on the Iroh mesh",
+    "longDescription": "LeftAFewThingsOut contributes CPU, GPU and bring-your-own LLM compute to Left to Solve over an encrypted Iroh QUIC mesh. API keys stay on-device; proofs are verified by the hub and credited in the SHA-256 Proof-of-Useful-Math ledger with a 10% protocol fee to the coordinator account.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "linux": {
+      "deb": {
+        "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0"]
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "11.0",
+      "frameworks": [],
+      "exceptionDomain": ""
+    },
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper" },
+      "nsis": { "installMode": "currentUser" }
+    },
+    "iOS": {
+      "minimumSystemVersion": "15.0"
+    },
+    "android": {
+      "minSdkVersion": 24
+    }
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": { "schemes": ["leftafewthingsout"] },
+      "mobile": [{ "scheme": ["leftafewthingsout"] }]
+    }
+  }
+}

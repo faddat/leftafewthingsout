@@ -1,0 +1,24 @@
+{
+  "aa_creator": "Meta",
+  "aa_id_source": "huggingface",
+  "aa_intelligence_index": null,
+  "aa_is_open_weights": true,
+  "aa_price_source": "artificial-analysis",
+  "aa_slug": "llama-4-scout",
+  "api_key_env": "HF_TOKEN",
+  "base_url": "https://router.huggingface.co/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "meta-llama/Llama-4-Scout-17B-16E-Instruct",
+  "name": "aa_llama_4_scout__huggingface",
+  "notes": "Artificial Analysis leaderboard route via Hugging Face Inference Router; id source: huggingface",
+  "pricing": {
+    "meta-llama/Llama-4-Scout-17B-16E-Instruct": {
+      "input": 0.185,
+      "output": 0.6799999999999999
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

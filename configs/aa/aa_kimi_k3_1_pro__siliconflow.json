@@ -1,0 +1,25 @@
+{
+  "aa_creator": "Kimi",
+  "aa_id_source": "openrouter-suffix",
+  "aa_intelligence_index": 43.1575362954712,
+  "aa_is_open_weights": true,
+  "aa_price_source": "artificial-analysis",
+  "aa_slug": "kimi-k3-1-pro",
+  "api_key_env": "SILICONFLOW_API_KEY",
+  "base_url": "https://api.siliconflow.com/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "kimi-k3.1-pro",
+  "name": "aa_kimi_k3_1_pro__siliconflow",
+  "notes": "Artificial Analysis leaderboard route via SiliconFlow; id source: openrouter-suffix",
+  "pricing": {
+    "kimi-k3.1-pro": {
+      "cache_read": 0.2,
+      "input": 2,
+      "output": 10
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

@@ -1,0 +1,29 @@
+{
+  "aa_creator": "Google",
+  "aa_id_source": "openrouter-exact",
+  "aa_intelligence_index": 55.3116012239496,
+  "aa_is_open_weights": false,
+  "aa_price_source": "openrouter",
+  "aa_slug": "gemini-helium",
+  "api_key_env": "OPENROUTER_API_KEY",
+  "base_url": "https://openrouter.ai/api/v1/chat/completions",
+  "extra_headers": {
+    "HTTP-Referer": "https://github.com/faddat/leftafewthingsout",
+    "X-Title": "LeftAFewThingsOut"
+  },
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "google/gemini-helium",
+  "name": "aa_gemini_helium__openrouter",
+  "notes": "Artificial Analysis leaderboard route via OpenRouter; id source: openrouter-exact",
+  "pricing": {
+    "google/gemini-helium": {
+      "cache_read": 0.075,
+      "input": 1.5,
+      "output": 7.5
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

@@ -1,0 +1,26 @@
+{
+  "aa_creator": "MiniMax",
+  "aa_id_source": "openrouter-suffix",
+  "aa_intelligence_index": 43.3937687997794,
+  "aa_is_open_weights": false,
+  "aa_price_endpoint": "minimax",
+  "aa_price_source": "openrouter-endpoint",
+  "aa_slug": "minimax-m4",
+  "api_key_env": "MINIMAX_API_KEY",
+  "base_url": "https://api.minimax.io/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "minimax-m4",
+  "name": "aa_minimax_m4__minimax",
+  "notes": "Artificial Analysis leaderboard route via MiniMax; id source: openrouter-suffix",
+  "pricing": {
+    "minimax-m4": {
+      "cache_read": 0.05,
+      "input": 0.8,
+      "output": 3.1
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

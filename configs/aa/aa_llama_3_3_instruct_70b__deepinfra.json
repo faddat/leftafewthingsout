@@ -1,0 +1,25 @@
+{
+  "aa_creator": "Meta",
+  "aa_id_source": "huggingface",
+  "aa_intelligence_index": null,
+  "aa_is_open_weights": true,
+  "aa_price_endpoint": "deepinfra/turbo",
+  "aa_price_source": "openrouter-endpoint",
+  "aa_slug": "llama-3-3-instruct-70b",
+  "api_key_env": "DEEPINFRA_API_KEY",
+  "base_url": "https://api.deepinfra.com/v1/openai/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "meta-llama/Llama-3.3-70B-Instruct",
+  "name": "aa_llama_3_3_instruct_70b__deepinfra",
+  "notes": "Artificial Analysis leaderboard route via DeepInfra; id source: huggingface",
+  "pricing": {
+    "meta-llama/Llama-3.3-70B-Instruct": {
+      "input": 0.1,
+      "output": 0.32
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

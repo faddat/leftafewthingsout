@@ -1,0 +1,25 @@
+{
+  "aa_creator": "Amazon",
+  "aa_id_source": "huggingface",
+  "aa_intelligence_index": 35.0742516666963,
+  "aa_is_open_weights": true,
+  "aa_price_source": "artificial-analysis",
+  "aa_slug": "amazon-ergo",
+  "api_key_env": "HF_TOKEN",
+  "base_url": "https://router.huggingface.co/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "Amazon-FMR/Ergo",
+  "name": "aa_amazon_ergo__huggingface",
+  "notes": "Artificial Analysis leaderboard route via Hugging Face Inference Router; id source: huggingface",
+  "pricing": {
+    "Amazon-FMR/Ergo": {
+      "cache_read": 0.03,
+      "input": 1,
+      "output": 3
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

@@ -1,0 +1,57 @@
+# Flatpak manifest for LeftAFewThingsOut (Linux).
+#
+# Tauri has no Flatpak bundler target, so the app is built with plain cargo inside the
+# Freedesktop SDK + rust-stable extension and installed with its .desktop / AppStream files.
+#
+#   cd lts_harness/tauri
+#   flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+#   flatpak install --user -y flathub org.freedesktop.Sdk//24.08 org.freedesktop.Sdk.Extension.rust-stable//24.08 org.freedesktop.Platform//24.08
+#   flatpak-builder --user --install --force-clean flatpak/build-dir flatpak/com.faddat.leftafewthingsout.yml
+#   flatpak run com.faddat.leftafewthingsout
+#
+# Permissions: network (LLM providers, hub, Iroh relays over HTTPS/WSS), GPU (the wgpu hunter
+# via Vulkan/DRI) and the freedesktop Secret Service for the OS keychain. Without a secret
+# service the app falls back to a 0600 file in its own data dir.
+
+app-id: com.faddat.leftafewthingsout
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  # flatpak-builder sandbox builds have no network unless asked; cargo must fetch crates.
+  build-args:
+    - --share=network
+  env:
+    RUST_BACKTRACE: '1'
+    CARGO_HOME: /run/build/leftafewthingsout/cargo
+    CARGO_NET_RETRY: '5'
+
+finish-args:
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --talk-name=org.freedesktop.secrets
+
+modules:
+  - name: leftafewthingsout
+    buildsystem: simple
+    sources:
+      # The manifest lives in tauri/flatpak; the source root is tauri/ (cargo workspace root).
+      - type: dir
+        path: ..
+        skip:
+          - target
+          - flatpak/build-dir
+          - flatpak/.flatpak-builder
+          - flatpak/repo
+    build-commands:
+      - cargo --color never build --release --frozen -p leftafewthingsout-app
+      - install -Dm755 target/release/leftafewthingsout-app -t /app/bin
+      - install -Dm644 flatpak/com.faddat.leftafewthingsout.desktop -t /app/share/applications
+      - install -Dm644 app-icon.png /app/share/icons/hicolor/256x256/apps/com.faddat.leftafewthingsout.png
+      - install -Dm644 flatpak/com.faddat.leftafewthingsout.metainfo.xml -t /app/share/metainfo

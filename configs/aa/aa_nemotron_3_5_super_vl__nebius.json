@@ -1,0 +1,25 @@
+{
+  "aa_creator": "NVIDIA",
+  "aa_id_source": "huggingface",
+  "aa_intelligence_index": 12.5096467208245,
+  "aa_is_open_weights": true,
+  "aa_price_source": "artificial-analysis",
+  "aa_slug": "nemotron-3-5-super-vl",
+  "api_key_env": "NEBIUS_API_KEY",
+  "base_url": "https://api.studio.nebius.com/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16",
+  "name": "aa_nemotron_3_5_super_vl__nebius",
+  "notes": "Artificial Analysis leaderboard route via Nebius AI Studio; id source: huggingface",
+  "pricing": {
+    "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16": {
+      "cache_read": 0.04,
+      "input": 0.15,
+      "output": 0.5
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

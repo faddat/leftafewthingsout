@@ -1,0 +1,25 @@
+{
+  "aa_creator": "DeepSeek",
+  "aa_id_source": "openrouter-mirror",
+  "aa_intelligence_index": null,
+  "aa_is_open_weights": true,
+  "aa_price_source": "artificial-analysis",
+  "aa_slug": "deepseek-v4-pro",
+  "api_key_env": "DEEPSEEK_API_KEY",
+  "base_url": "https://api.deepseek.com/v1/chat/completions",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "deepseek-v4-pro",
+  "name": "aa_deepseek_v4_pro__deepseek",
+  "notes": "Artificial Analysis leaderboard route via DeepSeek; id source: openrouter-mirror",
+  "pricing": {
+    "deepseek-v4-pro": {
+      "cache_read": 0.044,
+      "input": 1.32,
+      "output": 3.96
+    }
+  },
+  "provider": "openai_compat",
+  "token_cap_per_problem": 30000
+}

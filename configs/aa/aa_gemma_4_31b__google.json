@@ -1,0 +1,16 @@
+{
+  "aa_creator": "Google",
+  "aa_id_source": "openrouter-mirror",
+  "aa_intelligence_index": null,
+  "aa_is_open_weights": true,
+  "aa_slug": "gemma-4-31b",
+  "api_key_env": "GEMINI_API_KEY",
+  "lean_timeout_sec": 240,
+  "max_iters": 3,
+  "max_output_tokens": 4096,
+  "model": "gemma-4-31b-it",
+  "name": "aa_gemma_4_31b__google",
+  "notes": "Artificial Analysis leaderboard route via Google Gemini; id source: openrouter-mirror",
+  "provider": "gemini",
+  "token_cap_per_problem": 30000
+}

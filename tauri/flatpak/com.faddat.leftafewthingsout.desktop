@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=LeftAFewThingsOut
+Comment=Multi-account Lean theorem prover and 0-token CPU/GPU swarm on the Iroh mesh
+Exec=leftafewthingsout-app
+Icon=com.faddat.leftafewthingsout
+Terminal=false
+Categories=Science;Education;Network;
+Keywords=Lean;theorem prover;Iroh;swarm;math;
+StartupWMClass=leftafewthingsout
+X-Flatpak-RenamedFrom=leftafewthingsout.desktop

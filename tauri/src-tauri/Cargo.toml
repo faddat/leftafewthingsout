@@ -46,10 +46,10 @@ iroh-tickets = "1.0"
 tracing = { version = "0.1", features = ["log"] }
 log = "0.4"
 thiserror = "2"
-sha2 = "0.10"
+sha2 = "0.11"
 hex = "0.4"
 data-encoding = "2"
-dirs = "5"
+dirs = "7"
 # Rust-side HTTPS for the LLM prover lanes and hub clients; same crate tauri-plugin-http uses.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "gzip", "json", "system-proxy"] }
 rand = "0.10"

@@ -50,7 +50,7 @@ jobs:
       - name: Check formatting (lafto-protocol)
         run: cargo fmt -p lafto-protocol -- --check
       - name: Clippy across all workspace crates
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Run full root workspace tests
         run: cargo test --workspace --locked
       - name: Fetch Tauri workspace dependencies for offline catalog validation
@@ -70,6 +70,7 @@ jobs:
         continue-on-error: false
         with:
           command: check advisories licenses sources
+          rust-version: "1.85.0"
 
   secret-scan:
     name: Secret Scan

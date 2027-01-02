@@ -80,10 +80,13 @@ impl MockHub {
             while !stop_bg.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
-                        let _ = stream.set_nonblocking(false);
-                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-                        handle_mock_hub_conn(&mut stream, &recorded_bg);
+                        let rec = recorded_bg.clone();
+                        thread::spawn(move || {
+                            let _ = stream.set_nonblocking(false);
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                            handle_mock_hub_conn(&mut stream, &rec);
+                        });
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5));
@@ -212,10 +215,20 @@ async fn send_over_proxy(
     (status, headers, body.to_owned())
 }
 
-fn loopback_tcp_permitted(port: u16) -> bool {
+fn loopback_tcp_permitted() -> bool {
+    let probe = match TcpListener::bind(("127.0.0.1", 0)) {
+        Ok(l) => l,
+        Err(err) if err.kind() == ErrorKind::PermissionDenied && std::env::var("CI").is_err() => {
+            eprintln!("skipping live loopback TCP check in restricted sandbox: {err}");
+            return false;
+        }
+        Err(err) => panic!("loopback TCP bind failed unexpectedly: {err}"),
+    };
+    let port = probe.local_addr().expect("probe addr").port();
     match TcpStream::connect(("127.0.0.1", port)) {
         Ok(stream) => {
             drop(stream);
+            drop(probe);
             true
         }
         Err(err) if err.kind() == ErrorKind::PermissionDenied && std::env::var("CI").is_err() => {
@@ -348,10 +361,10 @@ async fn loopback_http_proxy_propagates_request_id_and_refuses_private_paths() {
 
 #[tokio::test]
 async fn loopback_tcp_http_proxy_end_to_end() {
-    let hub = MockHub::start();
-    if !loopback_tcp_permitted(hub.port) {
+    if !loopback_tcp_permitted() {
         return;
     }
+    let hub = MockHub::start();
 
     let gateway = Arc::new(PublicGateway::new(hub.port).expect("create gateway"));
     let (status, headers, body) = send_over_proxy(

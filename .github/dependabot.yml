@@ -21,6 +21,10 @@ updates:
     groups:
       public-iroh-deps:
         patterns: ["*"]
+    ignore:
+      # reqwest 0.13 panics at runtime when iroh activates rustls without a global CryptoProvider.
+      - dependency-name: "reqwest"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

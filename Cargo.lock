@@ -875,7 +875,6 @@ dependencies = [
  "regex",
  "serde_json",
  "sha2",
- "subtle",
  "tiny_http",
  "url",
 ]
@@ -961,7 +960,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "csv",
- "lafto-protocol",
  "regex",
  "serde_json",
  "sha1",
@@ -972,9 +970,6 @@ dependencies = [
 [[package]]
 name = "lts-control-client"
 version = "0.1.0"
-dependencies = [
- "lafto-protocol",
-]
 
 [[package]]
 name = "lts-fleet"
@@ -1005,7 +1000,6 @@ dependencies = [
  "clap",
  "flate2",
  "fs2",
- "lafto-protocol",
  "rand 0.8.8",
  "rayon",
  "regex",
@@ -1041,7 +1035,6 @@ dependencies = [
  "anyhow",
  "chrono",
  "fs2",
- "lafto-protocol",
  "libc",
  "rand 0.8.8",
  "regex",
@@ -1760,7 +1753,6 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 name = "swarm-visualizer"
 version = "0.1.0"
 dependencies = [
- "lafto-protocol",
  "libc",
  "regex",
  "reqwest",

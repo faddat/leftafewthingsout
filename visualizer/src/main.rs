@@ -348,7 +348,6 @@ fn modified(path: &Path) -> f64 {
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.)
 }
-#[cfg(target_os = "macos")]
 fn command(cmd: &str, args: &[&str]) -> String {
     let Ok(mut child) = Command::new(cmd)
         .args(args)

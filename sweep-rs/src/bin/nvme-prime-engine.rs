@@ -135,6 +135,20 @@ fn is_a077028_representable(bits: &[u8], n: u64) -> bool {
     false
 }
 
+fn claim_chunk(next: &AtomicU64, max: u64) -> Option<u64> {
+    let mut cur = next.load(Ordering::Relaxed);
+    loop {
+        if cur > max {
+            return None;
+        }
+        let updated = cur.saturating_add(CHUNK);
+        match next.compare_exchange_weak(cur, updated, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return Some(cur),
+            Err(actual) => cur = actual,
+        }
+    }
+}
+
 fn sweep(bits: &[u8], threads: usize, start: u64, max: u64, a155904: bool) {
     let start_odd = start | 1;
     if threads == 0 || start_odd > max {
@@ -145,13 +159,7 @@ fn sweep(bits: &[u8], threads: usize, start: u64, max: u64, a155904: bool) {
         for _ in 0..threads {
             let next = &next;
             scope.spawn(move || {
-                while let Ok(lo) = next.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
-                    if cur > max {
-                        None
-                    } else {
-                        Some(cur.saturating_add(CHUNK))
-                    }
-                }) {
+                while let Some(lo) = claim_chunk(next, max) {
                     let hi = lo.saturating_add(CHUNK - 1).min(max);
                     let mut n = lo;
                     loop {

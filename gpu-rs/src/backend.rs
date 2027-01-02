@@ -9,11 +9,13 @@ pub(crate) const TARGET_FRAME_MS: u64 = 80;
 
 /// Adaptive dispatch chunk controller for Metal (keeps chunks <= `DEFAULT_SAFE_CHUNK`,
 /// halves on GPU failure or frame-budget overrun, and recovers gently when fast).
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 pub(crate) struct AdaptiveBatch {
     current: AtomicUsize,
     max_chunk: usize,
 }
 
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 impl AdaptiveBatch {
     pub(crate) fn new(max_chunk: usize) -> Self {
         let clamped = max_chunk.clamp(1, DEFAULT_SAFE_CHUNK);

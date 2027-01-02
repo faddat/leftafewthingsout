@@ -6,7 +6,6 @@ edition = "2021"
 [dependencies]
 anyhow = { workspace = true }
 csv = { workspace = true }
-lafto-protocol = { workspace = true }
 regex = { workspace = true }
 serde_json = { workspace = true }
 sha1 = { workspace = true }

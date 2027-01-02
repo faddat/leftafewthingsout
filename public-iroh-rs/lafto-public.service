@@ -1,0 +1,15 @@
+[Unit]
+Description=LeftAFewThingsOut public proof gateway
+After=network-online.target lts-rust-hub.service
+
+[Service]
+ExecStart=%h/.local/bin/lafto-public receiver %h/.local/share/lafto-public 7420
+Environment=LAFTO_MDNS=1
+UMask=0077
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+LimitNOFILE=4096
+
+[Install]
+WantedBy=default.target

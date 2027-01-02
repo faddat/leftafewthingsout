@@ -188,14 +188,30 @@ jobs:
       - name: Install the SDK platform required by the generated project
         shell: bash
         run: |
-          # Tauri CLI 2.13.1 generates compileSdk 37, not the former hardcoded 36.
-          # Read the generated value so compatible CLI updates stay in sync.
-          compile_sdk=$(sed -nE 's/^[[:space:]]*compileSdk[[:space:]]*=[[:space:]]*([0-9]+)[[:space:]]*$/\1/p' src-tauri/gen/android/app/build.gradle.kts)
+          # Tauri CLI 2.13.1 generates compileSdk 37, which may not yet be published as a GA
+          # `platforms;android-37` package in sdkmanager. Install it if available; otherwise
+          # fall back to the highest published numeric SDK platform (e.g. 36) and align
+          # compileSdk/targetSdk in the generated Gradle script.
+          gradle="src-tauri/gen/android/app/build.gradle.kts"
+          compile_sdk=$(sed -nE 's/^[[:space:]]*compileSdk[[:space:]]*=[[:space:]]*([0-9]+)[[:space:]]*$/\1/p' "$gradle")
           if [[ ! "$compile_sdk" =~ ^[0-9]+$ ]]; then
             echo "Could not determine the generated Android compileSdk."
             exit 1
           fi
-          sdkmanager --sdk_root="$ANDROID_HOME" "platforms;android-$compile_sdk"
+          if ! sdkmanager --sdk_root="$ANDROID_HOME" "platforms;android-$compile_sdk"; then
+            fallback_sdk=$(sdkmanager --sdk_root="$ANDROID_HOME" --list 2>/dev/null \
+              | sed -nE 's/^[[:space:]]*platforms;android-([0-9]+)[[:space:]]*\|.*/\1/p' \
+              | sort -n | tail -n 1)
+            if [[ ! "$fallback_sdk" =~ ^[0-9]+$ ]]; then
+              echo "Could not find any numeric platforms;android-* package in sdkmanager."
+              exit 1
+            fi
+            echo "platforms;android-$compile_sdk unavailable; using platforms;android-$fallback_sdk"
+            sdkmanager --sdk_root="$ANDROID_HOME" "platforms;android-$fallback_sdk"
+            sed -i -E "s/^([[:space:]]*compileSdk[[:space:]]*=[[:space:]]*)[0-9]+/\1$fallback_sdk/" "$gradle"
+            sed -i -E "s/^([[:space:]]*targetSdk[[:space:]]*=[[:space:]]*)[0-9]+/\1$fallback_sdk/" "$gradle"
+            grep -nE 'compileSdk|targetSdk|minSdk' "$gradle"
+          fi
         working-directory: tauri
       - name: Build APK and AAB (unsigned)
         run: |
@@ -232,6 +248,34 @@ jobs:
           xcrun --sdk iphonesimulator --show-sdk-path
       - name: Initialize iOS project
         run: cargo tauri ios init --ci --skip-targets-install
+        working-directory: tauri
+      - name: Link Apple SystemConfiguration and libresolv for iOS
+        shell: bash
+        run: |
+          # n0-dns-resolver uses SCDynamicStore* (SystemConfiguration.framework) and netdev
+          # uses res_9_* (libresolv.tbd) on iOS. Ensure both SDK dependencies are in project.yml
+          # and regenerate the Xcode project before archiving.
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          p = Path("src-tauri/gen/apple/project.yml")
+          text = p.read_text(encoding="utf-8")
+          for sdk in ("SystemConfiguration.framework", "libresolv.tbd"):
+              if sdk not in text:
+                  text, n = re.subn(
+                      r"(^[ \t]*dependencies:\s*\n)([ \t]*-)",
+                      lambda m: f"{m.group(1)}{m.group(2)} sdk: {sdk}\n{m.group(2)}",
+                      text,
+                      count=1,
+                      flags=re.M,
+                  )
+                  assert n == 1, f"could not insert {sdk} into {p}"
+          p.write_text(text, encoding="utf-8")
+          for line in text.splitlines():
+              if "SystemConfiguration" in line or "libresolv" in line or "dependencies:" in line:
+                  print(line)
+          PY
+          (cd src-tauri/gen/apple && xcodegen generate)
         working-directory: tauri
       - name: Build for the iOS simulator (no signing required)
         run: cargo tauri ios build --ci --target aarch64-sim --no-sign

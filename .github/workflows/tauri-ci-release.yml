@@ -153,7 +153,7 @@ jobs:
       - uses: android-actions/setup-android@v3
       - name: Install Android SDK and NDK
         run: |
-          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865"
+          sdkmanager "platform-tools" "build-tools;36.0.0" "ndk;29.0.14206865"
           echo "NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -165,6 +165,18 @@ jobs:
         run: cargo install tauri-cli --version "^2.13" --locked --force
       - name: Initialize Android project
         run: cargo tauri android init --ci --skip-targets-install
+        working-directory: tauri
+      - name: Install the SDK platform required by the generated project
+        shell: bash
+        run: |
+          # Tauri CLI 2.13.1 generates compileSdk 37, not the former hardcoded 36.
+          # Read the generated value so compatible CLI updates stay in sync.
+          compile_sdk=$(sed -nE 's/^[[:space:]]*compileSdk[[:space:]]*=[[:space:]]*([0-9]+)[[:space:]]*$/\1/p' src-tauri/gen/android/app/build.gradle.kts)
+          if [[ ! "$compile_sdk" =~ ^[0-9]+$ ]]; then
+            echo "Could not determine the generated Android compileSdk."
+            exit 1
+          fi
+          sdkmanager "platforms;android-$compile_sdk"
         working-directory: tauri
       - name: Build APK and AAB (unsigned)
         run: |

@@ -1,7 +1,7 @@
 pub(crate) use lafto_protocol::security::TokenRing;
 
 use lafto_protocol::security::ct_eq;
-use rand::RngCore;
+use rand::Rng;
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::{
@@ -22,12 +22,15 @@ pub(crate) fn eq(a: &str, b: &str) -> bool {
 }
 
 pub(crate) fn sha(v: &str) -> String {
-    format!("{:x}", Sha256::digest(v.as_bytes()))
+    Sha256::digest(v.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 pub(crate) fn token(len: usize) -> String {
     let mut b = vec![0; len];
-    rand::rngs::OsRng.fill_bytes(&mut b);
+    rand::rng().fill_bytes(&mut b);
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 

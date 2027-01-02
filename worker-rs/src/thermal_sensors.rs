@@ -62,6 +62,7 @@ pub fn evaluate_thermal_cap(temp: Option<u32>, was_hot: bool, hard_cap_mc: u32) 
 /// - `1` (Moderate / Fair)  -> 74°C (linearly throttles thread budget; holds cooldown hysteresis)
 /// - `2` (Heavy / Serious)  -> 82°C (triggers soft thermal pause; hard breach if cap <= 82°C)
 /// - `3+` (Trapping / Crit) -> 95°C (always breaches any clamped `LTS_HARD_TEMP_C` and alerts)
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 pub fn macos_pressure_to_mc(level: u32) -> u32 {
     match level {
         0 => 50_000,

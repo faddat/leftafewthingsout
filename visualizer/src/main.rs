@@ -321,6 +321,7 @@ fn round(x: f64, places: i32) -> f64 {
 fn re(pattern: &str) -> Option<Regex> {
     Regex::new(pattern).ok()
 }
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn number(pattern: &str, text: &str) -> u64 {
     re(pattern)
         .and_then(|rx| rx.captures(text))
@@ -399,6 +400,7 @@ struct State {
     cached: Option<(f64, Value)>,
     history: Vec<Value>,
     heartbeat: f64,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     ticks: Option<([u32; 4], Instant)>,
 }
 impl State {

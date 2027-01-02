@@ -43,7 +43,10 @@ fn cached_regex(
 
 /// Compute lowercase hex SHA-256 digest for in-memory bytes.
 pub fn sha256_hex(data: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(data))
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Compute lowercase hex SHA-256 digest for a local file.
@@ -84,7 +87,10 @@ pub fn git_blob_oid(data: &[u8]) -> String {
     let mut hash = sha1::Sha1::new();
     hash.update(format!("blob {}\0", data.len()));
     hash.update(data);
-    format!("{:x}", hash.finalize())
+    hash.finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Compute an offline IPFS CIDv1 raw-leaf SHA-256 identifier (files > 262,144 bytes delegate to offline `ipfs`).

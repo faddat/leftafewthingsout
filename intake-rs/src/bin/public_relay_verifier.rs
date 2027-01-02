@@ -77,7 +77,10 @@ fn verify(
         let code = sub["lean_code"]
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("Missing proof code"))?;
-        let hash = format!("{:x}", Sha256::digest(code.as_bytes()));
+        let hash: String = Sha256::digest(code.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         let journal = state.join(format!("{sid}.json"));
         if journal.exists() {
             let mut prior: Value = serde_json::from_slice(&fs::read(&journal)?)?;

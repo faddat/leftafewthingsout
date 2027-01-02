@@ -112,15 +112,17 @@ fn send(a: &Args, c: &reqwest::blocking::Client, ids: &[String]) -> Result<Value
         );
     }
     let mut nonce = [0u8; 16];
-    use rand::RngCore;
-    rand::thread_rng().fill_bytes(&mut nonce);
+    use rand::Rng;
+    rand::rng().fill_bytes(&mut nonce);
     let nonce = nonce.iter().map(|b| format!("{b:02x}")).collect::<String>();
     let mut manifest=format!("lefttosolve submission v1\nhandle {}\nagent {}\nmodel {}\ntime {}\nnonce {nonce}\nconsent I publish these files under the Apache License 2.0, as when opening a pull request to lefttosolve2/open-math-agents (consent v1)\n",a.handle,a.agent,a.model,chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ"));
     for (p, d) in &files {
         let mut blob = sha1::Sha1::new();
         blob.update(format!("blob {}\0", d.len()));
         blob.update(d);
-        manifest += &format!("file {p} {:x} {:x}\n", blob.finalize(), Sha256::digest(d));
+        let blob_hex: String = blob.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        let sha_hex: String = Sha256::digest(d).iter().map(|b| format!("{b:02x}")).collect();
+        manifest += &format!("file {p} {blob_hex} {sha_hex}\n");
     }
     let dir = tempfile::tempdir()?;
     let p = dir.path().join("manifest");

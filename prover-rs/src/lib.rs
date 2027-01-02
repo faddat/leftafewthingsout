@@ -25,7 +25,10 @@ pub fn confirmed_receipt(target: &str, file: &Path) -> Option<(Option<u64>, Stri
     let dir = std::env::var_os("LTS_RECEIPTS_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join("lts_receipts"));
-    let hash = format!("{:x}", Sha256::digest(fs::read(file).ok()?));
+    let hash: String = Sha256::digest(fs::read(file).ok()?)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     let text = fs::read_to_string(dir.join("receipts.tsv")).ok()?;
     text.lines().rev().find_map(|line| {
         let c: Vec<_> = line.split('\t').collect();

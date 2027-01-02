@@ -13,7 +13,7 @@ use std::{
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 fn help() {
-    println!("lts-tui [--data-dir PATH] [--snapshot]\n\nCommands:\n  status                  Local status; never refreshes the network\n  accounts                Redacted account metadata; no credential reads\n  smoke ACCOUNT --allow-spend\n                          One provider call; 128 output tokens, charges may apply.\n  models [FILTER]         Embedded model catalog (no live prices)\n  fees [POINTS]           Local accounting schedule; not a payout promise\n  logs [COUNT]            Recent event classifications; raw text withheld\n  start cpu|gpu|llm|all [eco|turbo|big_way] [--allow-spend]\n                          Explicitly starts selected work. LLM/all requires\n                          --allow-spend and may incur provider charges.\n  join-public             Connect to the public proof gateway without registering\n  connect FILE [MODE]     Read a private invite file; explicit connection\n                          MODE is lafto (default) or dumbpipe\n  register HANDLE         Register on connected hub (public handle and provider names)\n  refresh                 Explicitly refresh configured hub data\n  stop                    Stop this process's contribution\n  help                    Show this help\n  quit                    Stop this process's contribution and exit\n\nNo work, network connection, model invocation, or GPU probe starts automatically.\nDo not enter credentials here. Configure accounts with the account-management UI.\nThis terminal controls its own process, not another running GUI instance.");
+    println!("lts-tui [--data-dir PATH] [--snapshot]\n\nCommands:\n  status                  Local status; never refreshes the network\n  accounts                Redacted account metadata; no credential reads\n  smoke ACCOUNT --free-only|--allow-spend\n                          One provider call; 128 output tokens, charges may apply.\n  models [FILTER]         Embedded model catalog (no live prices)\n  fees [POINTS]           Local accounting schedule; not a payout promise\n  logs [COUNT]            Recent event classifications; raw text withheld\n  start cpu|gpu|llm|all [eco|turbo|big_way] [--free-only|--allow-spend]\n                          LLM/all requires one flag. --free-only sends proof prompts\n                          to free OpenRouter models. --allow-spend permits charges.\n  join-public             Connect to the public proof gateway without registering\n  connect FILE [MODE]     Read a private invite file; explicit connection\n                          MODE is lafto (default) or dumbpipe\n  register HANDLE         Register on connected hub (public handle and provider names)\n  refresh                 Explicitly refresh configured hub data\n  stop                    Stop this process's contribution\n  help                    Show this help\n  quit                    Stop this process's contribution and exit\n\nNo work, network connection, model invocation, or GPU probe starts automatically.\nDo not enter credentials here. Configure accounts with the account-management UI.\nThis terminal controls its own process, not another running GUI instance.");
 }
 fn terminal(text: &str) -> String {
     text.chars()
@@ -31,17 +31,21 @@ fn account_rows(accounts: &[last_math_core::accounts::Account]) -> Vec<Value> {
     let models = catalog::models();
     accounts.iter().enumerate().map(|(i,a)|{
  let model=models.iter().find(|m|m["routes"].as_array().is_some_and(|rs|rs.iter().any(|r|r["providerId"].as_str()==Some(&a.provider_id)&&r["apiModelId"].as_str()==Some(&a.model)))).and_then(|m|m["name"].as_str()).unwrap_or("[custom model hidden]");
- json!({"account":i+1,"identity":"[redacted]","provider":catalog::provider_name(&a.provider_id).map(|s|terminal(&s)).unwrap_or_else(||"[custom provider hidden]".into()),"model":terminal(model),"enabled":a.enabled,"cooldown_until_ms":a.cooldown_until_ms,"tokens_used":a.tokens_used,"drafted":a.drafted_count,"verified":a.verified_count})}).collect()
+ json!({"account":i+1,"free_eligible":llm::free_eligible(a),"identity":"[redacted]","provider":catalog::provider_name(&a.provider_id).map(|s|terminal(&s)).unwrap_or_else(||"[custom provider hidden]".into()),"model":terminal(model),"enabled":a.enabled,"cooldown_until_ms":a.cooldown_until_ms,"tokens_used":a.tokens_used,"drafted":a.drafted_count,"verified":a.verified_count})}).collect()
 }
 fn snapshot(state: &Arc<AppState>) -> Value {
     let shared = actions::status_snapshot(state);
     let stats = shared.stats.as_ref().cloned().unwrap_or_default();
     let mesh = &shared.mesh;
-    json!({"scope":"local process; no live network refresh","running":shared.running,"llm_lanes":stats.llm_lanes,"drafted":stats.llm_drafted,"verified":stats.llm_verified,"llm_tokens":stats.llm_tokens,"cpu_tested":stats.cpu_tested,"gpu_tested":stats.gpu_tested,"cpu_status":stats.cpu_status,"gpu_status":stats.gpu_status,"hits":stats.hits,"hits_reported":stats.hits_reported,"has_error":stats.last_error.is_some(),"mesh_online":mesh.online,"mesh_connected":mesh.connected,"accounts":account_rows(&shared.accounts),"catalog_models":catalog::model_count(),"fee_bps":fees::FEE_BPS,"hub_configured":state.hub_url().is_some()})
+    json!({"scope":"local process; no live network refresh","free_only":stats.config.as_ref().is_some_and(|cfg|cfg.free_only),"running":shared.running,"llm_lanes":stats.llm_lanes,"drafted":stats.llm_drafted,"verified":stats.llm_verified,"llm_tokens":stats.llm_tokens,"cpu_tested":stats.cpu_tested,"gpu_tested":stats.gpu_tested,"cpu_status":stats.cpu_status,"gpu_status":stats.gpu_status,"hits":stats.hits,"hits_reported":stats.hits_reported,"has_error":stats.last_error.is_some(),"mesh_online":mesh.online,"mesh_connected":mesh.connected,"accounts":account_rows(&shared.accounts),"catalog_models":catalog::model_count(),"fee_bps":fees::FEE_BPS,"hub_configured":state.hub_url().is_some()})
 }
 fn status(state: &Arc<AppState>) {
     let s = snapshot(state);
     if s["running"] == true {
+        if s["free_only"] == true {
+            if s["llm_lanes"] == 0 { println!("$0 drafting stopped. Check account or quota and restart."); }
+            else { println!("$0 online inference via OpenRouter"); }
+        }
         println!("CPU {} | GPU {}", s["cpu_status"], s["gpu_status"]);
     }
     println!("\nLOCAL STATUS  running={}  hub configured={}  mesh connected={}\nWork: CPU={} GPU={} | LLM lanes={} tokens={} drafts={} verified={}\nHits: {} (reported {}) | account count={} | error present={}\n",s["running"],s["hub_configured"],s["mesh_connected"],s["cpu_tested"],s["gpu_tested"],s["llm_lanes"],s["llm_tokens"],s["drafted"],s["verified"],s["hits"],s["hits_reported"],s["accounts"].as_array().map_or(0,Vec::len),s["has_error"]);
@@ -181,7 +185,7 @@ async fn dispatch(state: &Arc<AppState>, line: &str) -> bool {
                 }
             }
         }
-        ["smoke", index, "--allow-spend"] => {
+        ["smoke", index, flag @ ("--allow-spend" | "--free-only")] => {
             if state.contribution().is_some_and(|c| c.stats().running) {
                 println!("Stop contribution before a smoke call.");
                 return true;
@@ -195,24 +199,34 @@ async fn dispatch(state: &Arc<AppState>, line: &str) -> bool {
                 println!("Account is disabled or cooling down.");
                 return true;
             }
-            // This branch is reachable only after the explicit spending flag.
+            let free = *flag == "--free-only";
+            if free && !llm::free_eligible(account) {
+                println!("Choose a free-eligible OpenRouter account.");
+                return true;
+            }
             let Ok(credential) = state.accounts.credential(&account.id) else {
                 println!("Account credential unavailable; use account-management UI.");
                 return true;
             };
-            let Ok(route) = llm::resolve_route(&account.provider_id, &account.model, account.base_url.as_deref(), &credential, account.auth_method) else {
-                println!("Account route unavailable; check account configuration.");
-                return true;
-            };
             let provider = catalog::provider_name(&account.provider_id).map(|s| terminal(&s)).unwrap_or_else(|| "[custom provider]".into());
-            println!("Smoke: {provider}; one call, {} output-token limit; charges may apply.", llm::SMOKE_OUTPUT_TOKENS);
-            match llm::run_llm_smoke(&route, true).await {
+            let result = if free {
+                println!("Testing a free OpenRouter route.");
+                llm::run_free_smoke(account, &credential).await
+            } else {
+                let Ok(route) = llm::resolve_route(&account.provider_id, &account.model, account.base_url.as_deref(), &credential, account.auth_method) else {
+                    println!("Account route unavailable; check account configuration.");
+                    return true;
+                };
+                println!("Smoke: {provider}; one call, {} output-token limit; charges may apply.", llm::SMOKE_OUTPUT_TOKENS);
+                llm::run_llm_smoke(&route, true).await
+            };
+            match result {
                 Ok(result) => println!("Smoke: provider={provider} status={} tokens={} elapsed_ms={}", if result.answered_ok { "ok" } else { "unexpected-or-truncated-answer" }, result.tokens_used, result.elapsed_ms),
                 Err(error) => println!("Smoke failed: {}", terminal(&error)),
             }
         }
         ["smoke", ..] => {
-            println!("Usage: smoke ACCOUNT --allow-spend (one call; provider charges may apply).");
+            println!("Usage: smoke ACCOUNT --free-only|--allow-spend (one call; provider charges may apply).");
         }
         ["accounts"] => {
             for row in account_rows(&actions::status_snapshot(state).accounts) {
@@ -257,7 +271,7 @@ async fn dispatch(state: &Arc<AppState>, line: &str) -> bool {
                 return true;
             }
             let Some(mode) = words.get(1) else {
-                println!("Usage: start cpu|gpu|llm|all [eco|turbo|big_way] [--allow-spend]");
+                println!("Usage: start cpu|gpu|llm|all [eco|turbo|big_way] [--free-only|--allow-spend]");
                 return true;
             };
             let (mut run_cpu, mut run_gpu, mut run_llm) = (false, false, false);
@@ -278,9 +292,11 @@ async fn dispatch(state: &Arc<AppState>, line: &str) -> bool {
             let mut scale = ScaleId::Eco;
             let mut scale_seen = false;
             let mut spending = false;
+            let mut free_only = false;
             for arg in &words[2..] {
                 match *arg {
                     "--allow-spend" => spending = true,
+                    "--free-only" => free_only = true,
                     "eco" | "turbo" | "big_way" if !scale_seen => {
                         scale = match *arg {
                             "eco" => ScaleId::Eco,
@@ -295,8 +311,12 @@ async fn dispatch(state: &Arc<AppState>, line: &str) -> bool {
                     }
                 }
             }
-            if run_llm && !spending {
-                println!("LLM work can incur charges. Use --allow-spend to authorize this start.");
+            if free_only && (spending || !run_llm) {
+                println!("Use --free-only with llm or all, without --allow-spend.");
+                return true;
+            }
+            if run_llm && !spending && !free_only {
+                println!("Choose --free-only for free online inference via OpenRouter or --allow-spend to authorize charges.");
                 return true;
             }
             if run_gpu {
@@ -306,7 +326,7 @@ async fn dispatch(state: &Arc<AppState>, line: &str) -> bool {
                     return true;
                 }
             }
-            match actions::start_contribution(state,ContributionConfig{scale,run_llm,run_cpu,run_gpu}){Ok(())=>println!("Start requested. Use status or logs to inspect progress."),Err(_)=>println!("Start rejected by shared core. Check configured accounts, hub and selected mode; raw error withheld.")}
+            match actions::start_contribution(state,ContributionConfig{scale,free_only,run_llm,run_cpu,run_gpu}){Ok(())=>println!("Start requested. Use status or logs to inspect progress."),Err(_) if free_only=>println!("Free start rejected. Check cooldown or enable an OpenRouter API key with openrouter/free or a :free model and no URL override."),Err(_)=>println!("Start rejected by shared core. Check configured accounts, hub and selected mode; raw error withheld.")}
         }
         _ => println!("Unknown command. Type help; credentials are not accepted here."),
     };

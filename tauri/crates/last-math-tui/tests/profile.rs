@@ -25,3 +25,30 @@ fn snapshot_respects_the_runtime_lock_and_starts_idle() {
     assert_eq!(status["accounts"], serde_json::json!([]));
     fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn free_mode_rejects_conflicting_flags_and_empty_accounts() {
+    use std::{io::Write, process::Stdio};
+    let path = std::env::temp_dir().join(format!("lts-free-test-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lts-tui"))
+        .arg("--data-dir")
+        .arg(&path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"start llm --allow-spend --free-only\nstart llm --free-only\nquit\n")
+        .unwrap();
+    let result = child.wait_with_output().unwrap();
+    fs::remove_dir_all(path).unwrap();
+    assert!(result.status.success());
+    let out = String::from_utf8(result.stdout).unwrap();
+    assert!(out.contains("without --allow-spend"));
+    assert!(out.contains("Free start rejected"));
+    assert!(!out.contains("Start requested"));
+}

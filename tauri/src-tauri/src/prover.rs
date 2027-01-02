@@ -69,6 +69,8 @@ pub struct ContributionConfig {
     pub run_llm: bool,
     pub run_cpu: bool,
     pub run_gpu: bool,
+    #[serde(default)]
+    pub free_only: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -170,18 +172,33 @@ pub fn start(state: &Arc<AppState>, cfg: ContributionConfig) -> Arc<Contribution
     let configured_hub = state.hub_url();
     let run_gpu = cfg.run_gpu;
     let public_only = public_only_health(state.hub_snapshot().health.as_ref());
+    // Do not even schedule free-only lanes unless metadata already admits a
+    // ready account. Adding accounts later requires an explicit restart.
+    let llm_enabled = cfg.run_llm && (!cfg.free_only || has_schedulable_account(
+        &state.accounts, crate::accounts::now_ms(), true, &ProblemIntake::default(),
+    ));
     let contribution = Arc::new(Contribution { stop: CancellationToken::new(), log: LogRing::default(), stats: Mutex::new(Stats::default()) });
     contribution.update(|s| {
         s.running = true;
         s.started_at_ms = crate::hunter::now_ms();
         s.scale = Some(sc.label.to_string());
         s.config = Some(cfg.clone());
-        s.llm_lanes = if cfg.run_llm { sc.parallel_llm_lanes } else { 0 };
+        s.llm_lanes = if llm_enabled { sc.parallel_llm_lanes } else { 0 };
         s.cpu_status = if !cfg.run_cpu { "disabled" } else if configured_hub.is_some() { "waiting for bounded numerical lease" } else { "device lane active" }.into();
         s.gpu_status = if !cfg.run_gpu { "disabled" } else if public_only { "unavailable: public gateway has no numerical work" } else { "device lane enabled" }.into();
         s.hub_status = if configured_hub.is_some() { "connecting".into() } else { "direct mode (no hub)".into() };
     });
     contribution.logf(format!("Contribution started at {} — {}", sc.label, sc.description));
+    if cfg.run_llm && !llm_enabled {
+        contribution.update(|s| {
+            s.last_error = Some("No free route ready. Check the account or quota before restarting.".into());
+            if !cfg.run_cpu && !cfg.run_gpu {
+                s.running = false;
+                contribution.stop.cancel();
+            }
+        });
+        contribution.logf("Free-only proving not scheduled: no eligible free account is ready. Add or update an account and restart explicitly.");
+    }
     if cfg.run_gpu && public_only {
         contribution.logf("GPU numerical work paused: the public gateway does not offer numerical work. Public proof lanes remain available.");
     }
@@ -294,8 +311,9 @@ pub fn start(state: &Arc<AppState>, cfg: ContributionConfig) -> Arc<Contribution
     }
 
     // LLM lanes.
-    if cfg.run_llm {
+    if llm_enabled {
         let intake = Arc::new(ProblemIntake::default());
+        let free_only = cfg.free_only;
         for lane in 0..sc.parallel_llm_lanes {
             let st = state.clone();
             let c = contribution.clone();
@@ -303,7 +321,7 @@ pub fn start(state: &Arc<AppState>, cfg: ContributionConfig) -> Arc<Contribution
             tokio::spawn(async move {
                 // Covers statement acquisition, provider requests, repair waits
                 // and verification polling, including the shared queue lock.
-                let _ = until_stopped(&c.stop, llm_lane(st, c.clone(), intake, sc, lane)).await;
+                let _ = until_stopped(&c.stop, llm_lane(st, c.clone(), intake, sc, lane, free_only)).await;
             });
         }
     }
@@ -373,7 +391,7 @@ async fn heartbeat(state: &AppState, c: &Contribution) {
         "connected_accounts": accounts,
         "cpu_enabled": s.config.as_ref().is_some_and(|c| c.run_cpu),
         "gpu_enabled": s.config.as_ref().is_some_and(|c| c.run_gpu),
-        "llm_enabled": s.config.as_ref().is_some_and(|c| c.run_llm),
+        "llm_enabled": s.llm_lanes > 0,
         "cpu_tested": s.cpu_tested,
         "gpu_tested": s.gpu_tested,
         "llm_drafted": s.llm_drafted,
@@ -486,9 +504,21 @@ struct ProblemIntake {
     // No network awaits while holding this lock: hub candidates remain usable
     // even when another lane is waiting on the direct statement service.
     claimed: Mutex<ClaimedProblems>,
+    // Quota/auth/route failures exclude an account for this contribution only.
+    // A cooldown expiring must never restart free-mode retries automatically.
+    exhausted_free_accounts: Mutex<HashSet<String>>,
 }
 
 impl ProblemIntake {
+    fn account_allowed(&self, account: &crate::accounts::Account, free_only: bool) -> bool {
+        !free_only || (llm::free_eligible(account)
+            && !self.exhausted_free_accounts.lock().unwrap_or_else(|e| e.into_inner()).contains(&account.id))
+    }
+
+    fn exhaust_free_account(&self, account: &crate::accounts::Account) {
+        self.exhausted_free_accounts.lock().unwrap_or_else(|e| e.into_inner()).insert(account.id.clone());
+    }
+
     fn claim(&self, candidate: ProblemCandidate) -> Option<ProblemCandidate> {
         let mut claimed = self.claimed.lock().unwrap_or_else(|e| e.into_inner());
         let candidate = reserve_candidate(&mut claimed.ids, candidate)?;
@@ -567,6 +597,28 @@ fn has_ready_account(accounts: &crate::accounts::AccountStore, now_ms: u64) -> b
     accounts.snapshot().iter().any(|a| a.enabled && a.cooldown_until_ms <= now_ms)
 }
 
+fn has_schedulable_account(accounts: &crate::accounts::AccountStore, now: u64, free_only: bool, intake: &ProblemIntake) -> bool {
+    if !free_only { return has_ready_account(accounts, now); }
+    accounts.snapshot().iter().any(|a| a.enabled && a.cooldown_until_ms <= now && intake.account_allowed(a, true))
+}
+
+fn acquire_account(accounts: &crate::accounts::AccountStore, now: u64, free_only: bool, intake: &ProblemIntake) -> Option<crate::accounts::Account> {
+    accounts.acquire_next_matching(now, |a| intake.account_allowed(a, free_only))
+}
+
+fn retire_free_lane(c: &Contribution, lane: usize) {
+    c.update(|s| {
+        s.llm_lanes = s.llm_lanes.saturating_sub(1);
+        if s.llm_lanes == 0 {
+            s.last_error = Some("No free route ready. Check the account or quota before restarting.".into());
+            if s.config.as_ref().is_some_and(|cfg| !cfg.run_cpu && !cfg.run_gpu) {
+                c.stop.cancel();
+            }
+        }
+    });
+    c.logf(format!("[Lane {}] Free-only proving stopped: no eligible free account remains ready. Restart explicitly after quota or account changes.", lane + 1));
+}
+
 fn fmt_pts(v: f64) -> String {
     if (v - v.round()).abs() < 1e-9 { format!("{}", v.round() as i64) } else { format!("{v:.1}") }
 }
@@ -588,12 +640,13 @@ async fn poll_outcome(hub: &str, node_id: &str, submission_id: &str) -> (String,
 }
 
 #[allow(clippy::too_many_lines)]
-async fn llm_lane(state: Arc<AppState>, c: Arc<Contribution>, intake: Arc<ProblemIntake>, sc: &'static Scale, lane: usize) {
+async fn llm_lane(state: Arc<AppState>, c: Arc<Contribution>, intake: Arc<ProblemIntake>, sc: &'static Scale, lane: usize, free_only: bool) {
     loop {
         if c.stop.is_cancelled() {
             return;
         }
-        if !has_ready_account(&state.accounts, crate::accounts::now_ms()) {
+        if !has_schedulable_account(&state.accounts, crate::accounts::now_ms(), free_only, &intake) {
+            if free_only { retire_free_lane(&c, lane); return; }
             tokio::select! {
                 _ = c.stop.cancelled() => return,
                 _ = tokio::time::sleep(std::time::Duration::from_millis(2500)) => continue,
@@ -619,24 +672,33 @@ async fn llm_lane(state: Arc<AppState>, c: Arc<Contribution>, intake: Arc<Proble
                 return;
             }
             let (account, credential) = {
-                let snapshot = state.accounts.edit(|p| p.acquire_next(crate::accounts::now_ms()).map(|i| p.list()[i].clone()));
+                let snapshot = acquire_account(&state.accounts, crate::accounts::now_ms(), free_only, &intake);
                 match snapshot {
                     Some(a) => match state.accounts.credential(&a.id) {
                         Ok(cred) => (a, cred),
                         Err(_) => {
+                            if free_only { intake.exhaust_free_account(&a); }
                             c.update(|s| s.last_error = Some(format!("no credential for {}", a.label)));
                             break;
                         }
                     },
                     None => {
+                        if free_only { retire_free_lane(&c, lane); return; }
                         tokio::time::sleep(std::time::Duration::from_secs(4)).await;
                         break;
                     }
                 }
             };
-            let route = match llm::resolve_route(&account.provider_id, &account.model, account.base_url.as_deref(), &credential, account.auth_method) {
+            let resolved_route = if free_only {
+                // Revalidate the free route on every initial and repair attempt.
+                llm::free_route(&account, &credential)
+            } else {
+                llm::resolve_route(&account.provider_id, &account.model, account.base_url.as_deref(), &credential, account.auth_method)
+            };
+            let route = match resolved_route {
                 Ok(r) => r,
                 Err(e) => {
+                    if free_only { intake.exhaust_free_account(&account); }
                     c.update(|s| s.last_error = Some(e.clone()));
                     c.logf(format!("[Lane {}] {e}", lane + 1));
                     break;
@@ -649,6 +711,9 @@ async fn llm_lane(state: Arc<AppState>, c: Arc<Contribution>, intake: Arc<Proble
                 compiler_feedback: compiler_feedback.clone(),
             });
             let res = llm::run_llm_attempt(&route, &candidate, repair.as_ref()).await;
+            if free_only && matches!(res.status, AttemptStatus::RateLimited | AttemptStatus::Error) {
+                intake.exhaust_free_account(&account);
+            }
             if res.status == AttemptStatus::RateLimited {
                 state.accounts.edit(|p| p.mark_rate_limited(&account.id, 45_000, crate::accounts::now_ms()));
                 c.logf(res.summary);
@@ -787,6 +852,45 @@ mod tests {
     }
 
     #[test]
+    fn free_only_defaults_false_for_existing_configs() {
+        let legacy = json!({"scale":"eco", "run_llm":true, "run_cpu":false, "run_gpu":false});
+        let config: ContributionConfig = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(!config.free_only);
+        let mut explicit = legacy;
+        explicit["free_only"] = json!(true);
+        assert!(serde_json::from_value::<ContributionConfig>(explicit).unwrap().free_only);
+    }
+
+    #[test]
+    fn free_scheduler_excludes_paid_overridden_and_exhausted_accounts() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::accounts::AccountStore::in_memory(dir.path().join("accounts.json"));
+        let paid = account_fixture("paid", true, 0);
+        let mut free = account_fixture("free", true, 0);
+        free.provider_id = "openrouter".into();
+        free.model = "openrouter/free".into();
+        let mut overridden = free.clone();
+        overridden.id = "override".into();
+        overridden.base_url = Some("https://example.invalid/v1".into());
+        store.edit(|pool| { pool.upsert(paid); pool.upsert(overridden); });
+        let intake = ProblemIntake::default();
+        assert!(!has_schedulable_account(&store, 0, true, &intake));
+        assert!(acquire_account(&store, 0, true, &intake).is_none());
+        store.edit(|pool| pool.upsert(free.clone()));
+        assert!(has_schedulable_account(&store, 0, true, &intake));
+        for _ in 0..4 {
+            assert_eq!(acquire_account(&store, 0, true, &intake).unwrap().id, "free");
+        }
+        intake.exhaust_free_account(&free);
+        // Quota exhaustion survives cooldown expiry for all lanes in this run.
+        assert!(!has_schedulable_account(&store, u64::MAX, true, &intake));
+        assert!(acquire_account(&store, u64::MAX, true, &intake).is_none());
+        assert!(has_schedulable_account(&store, 0, false, &intake));
+        // Explicitly starting a new contribution creates a fresh session.
+        assert!(has_schedulable_account(&store, 0, true, &ProblemIntake::default()));
+    }
+
+    #[test]
     fn idle_account_check_matches_pool_without_recreating_account_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("accounts.json");
@@ -867,6 +971,23 @@ mod tests {
         assert!(Arc::ptr_eq(slot.as_ref().unwrap(), &replacement));
         assert!(Arc::ptr_eq(&take_if_owned(&mut slot, &replacement).unwrap(), &replacement));
         assert!(slot.is_none());
+    }
+
+    #[tokio::test]
+    async fn free_exhaustion_stops_only_llm_only_sessions() {
+        for run_cpu in [false, true] {
+            let cfg = ContributionConfig { scale: ScaleId::Eco, run_llm: true, free_only: true, run_cpu, run_gpu: false };
+            let c = Contribution {
+                stop: CancellationToken::new(),
+                log: LogRing::default(),
+                stats: Mutex::new(Stats { config: Some(cfg), llm_lanes: 2, ..Default::default() }),
+            };
+            retire_free_lane(&c, 0);
+            assert!(!c.stop.is_cancelled());
+            retire_free_lane(&c, 1);
+            assert_eq!(c.stop.is_cancelled(), !run_cpu);
+            assert_eq!(c.stats().llm_lanes, 0);
+        }
     }
 
     #[tokio::test]

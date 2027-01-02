@@ -76,6 +76,15 @@ enter `register your_handle` with your own handle. Keep the terminal open
 while connected. Enter `quit` to disconnect. Configure provider credentials
 in the app, never at the terminal prompt.
 
+For free-route LLM work, first add an **OpenRouter API key** in the app's
+**Accounts** page, leave the base URL override empty, and select `openrouter/free`
+or an available `vendor/model:free` ID. Then close the app and enter
+`start llm --free-only` (or `start all --free-only`) in the terminal.
+`--free-only` and `--allow-spend` cannot be combined. Free routes have provider
+quotas and availability limits; prompts/code still go to OpenRouter and its
+serving provider. Review their privacy settings before sending private work.
+See [free-route setup and expense safeguards](tauri/README.md#start-with-openrouter-free-routes).
+
 Public access covers proof work only. The [gateway](public-iroh-rs/README.md)
 keeps numerical worker leases, machine control and private telemetry separate.
 The dashboard and private worker instructions below are for fleet operators.

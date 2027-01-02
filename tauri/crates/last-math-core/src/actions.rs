@@ -24,6 +24,14 @@ pub fn start_contribution(
     if !config.run_llm && !config.run_cpu && !config.run_gpu {
         return Err("Enable at least one engine.".to_string());
     }
+    if config.free_only && !config.run_llm {
+        return Err("Free online mode requires LLM work.".into());
+    }
+    if config.free_only && !config.run_cpu && !config.run_gpu
+        && !state.accounts.snapshot().iter().any(|a| a.enabled && a.cooldown_until_ms <= crate::accounts::now_ms() && crate::llm::free_eligible(a))
+    {
+        return Err("Check cooldown or enable an OpenRouter API key with openrouter/free or a :free model and no URL override.".into());
+    }
     let contribution = crate::prover::start(state, config);
     state.set_contribution(Some(contribution));
     Ok(())

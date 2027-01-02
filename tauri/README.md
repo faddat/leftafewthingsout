@@ -8,12 +8,14 @@ No npm, no JavaScript, no TypeScript.
 
 From this directory run `cargo run -p lts-tui` and type `help` for interactive
 commands. Use `cargo run -p lts-tui -- --snapshot` for local JSON status.
-The terminal starts idle. It skips the keychain probe and requires explicit
-`--allow-spend` for LLM work. Manage provider credentials in the desktop app.
+The terminal starts idle. It skips the keychain probe. LLM work requires an
+explicit `--free-only` or `--allow-spend` choice; those options cannot be combined.
+Manage provider credentials in the desktop app.
 
-To test one configured account, run `accounts` then `smoke 1 --allow-spend`
-for the first account. The request asks for OK, caps output at 128 tokens
-and can incur provider charges. It never leases or submits a proof.
+Run `accounts` to find an account marked `"free_eligible":true`. For account 1,
+use `smoke 1 --free-only` to ask for OK with a 128-token output cap. This
+uses free quota and never leases or submits a proof. The separate command
+`smoke 1 --allow-spend` permits provider charges.
 
 Both interfaces call `crates/last-math-core` for contribution control, status,
 hub and Iroh operations. The core also compiles the backend modules still
@@ -79,9 +81,10 @@ backend; a file fallback is not an OS keychain.
 
 Connecting, refreshing hub data and registering do not invoke a paid model.
 Provider charges can begin when LLM work is explicitly started. The desktop
-Start form initially checks CPU, GPU and LLM: uncheck **LLM** for compute-only
-work. In the terminal, `start llm` and `start all` additionally require
-`--allow-spend`; that flag authorizes starting work, not a dollar budget.
+Start form initially checks only CPU and GPU. Online drafting is opt-in. In the terminal, `start llm` and `start all` require either
+`--free-only` (restricted OpenRouter routes below) or `--allow-spend`.
+They are mutually exclusive. `--allow-spend` authorizes starting paid-capable
+work, not a dollar budget.
 
 Eco, Turbo and BIG WAY control concurrency and repair attempts, not a total
 spending cap. Set a hard provider-side budget or scoped prepaid key before
@@ -91,6 +94,37 @@ The app's token counters and hub fee accounting are not your provider bill.
 Use **Stop everything** (terminal: `stop`) to cancel this process's work;
 requests already accepted by a provider may still be billed. No fee split,
 ledger credit or candidate search result guarantees reimbursement or payout.
+
+### Start with OpenRouter free routes
+
+In the desktop **Accounts** page, add an **OpenRouter API key** account using
+the standard OpenRouter endpoint. Leave the base URL override empty. Choose
+`openrouter/free` or an explicit OpenRouter model ID ending in `:free`, such
+as `vendor/model:free` (replace the placeholder with an available model).
+Free-only mode requires API-key authentication; OAuth accounts, other providers,
+custom base URLs and paid model IDs are not eligible. Keep the key in the
+account-management UI, never in a terminal command.
+
+Close the desktop app before opening the terminal with the same profile.
+After connecting and registering, start explicitly:
+
+```text
+start llm --free-only
+```
+
+Or use `start all --free-only` to include local CPU/GPU work. Do not combine
+`--free-only` with `--allow-spend`. The free-only option restricts eligible LLM
+accounts/routes; it does not enable private numerical worker APIs on the
+public gateway. Use `accounts` to review account metadata and `stop` to stop
+this terminal's work.
+
+OpenRouter free routes still require an account/key and remain subject to
+provider quotas, rate limits, availability and model changes. `openrouter/free`
+can select among available free models. Free-only is a route restriction, not
+a promise of unlimited service. Prompts and Lean source are sent to OpenRouter
+and the serving model provider; review their data-use/privacy settings and do
+not include private material without appropriate permission. Free token
+pricing does not remove electricity, network or hub protocol-fee costs.
 
 ## Artificial Analysis leaderboard coverage
 

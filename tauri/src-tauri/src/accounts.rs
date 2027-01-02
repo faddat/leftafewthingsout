@@ -84,10 +84,15 @@ impl AccountPool {
 
     /// Index of the next healthy account in round-robin order, skipping cooling-down accounts.
     pub fn acquire_next(&mut self, now_ms: u64) -> Option<usize> {
+        self.acquire_next_matching(now_ms, |_| true)
+    }
+
+    /// Filter before selecting an account, without accessing any credential.
+    pub fn acquire_next_matching(&mut self, now_ms: u64, mut eligible: impl FnMut(&Account) -> bool) -> Option<usize> {
         let n = self.accounts.len();
         for i in 0..n {
             let idx = (self.rr_cursor + i) % n;
-            if is_ready(&self.accounts[idx], now_ms) {
+            if is_ready(&self.accounts[idx], now_ms) && eligible(&self.accounts[idx]) {
                 self.rr_cursor = (idx + 1) % n;
                 return Some(idx);
             }
@@ -228,6 +233,13 @@ impl AccountStore {
         out
     }
 
+    /// Round-robin selection changes only the in-memory cursor, so it needs no
+    /// account-file rewrite. The predicate runs before credentials can be read.
+    pub fn acquire_next_matching(&self, now_ms: u64, eligible: impl FnMut(&Account) -> bool) -> Option<Account> {
+        let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+        pool.acquire_next_matching(now_ms, eligible).map(|i| pool.list()[i].clone())
+    }
+
     pub fn snapshot(&self) -> Vec<Account> {
         self.pool.lock().unwrap_or_else(|e| e.into_inner()).list().to_vec()
     }
@@ -334,6 +346,32 @@ mod tests {
             tokens_used: 0,
             created_at_ms: 0,
         }
+    }
+
+    #[test]
+    fn filtered_selection_preserves_round_robin_and_readiness() {
+        let mut pool = AccountPool { accounts: vec![acct("paid"), acct("free-a"), acct("free-b")], rr_cursor: 0 };
+        for expected in ["free-a", "free-b", "free-a"] {
+            let i = pool.acquire_next_matching(10, |a| a.id.starts_with("free-")).unwrap();
+            assert_eq!(pool.list()[i].id, expected);
+        }
+        pool.set_enabled("free-a", false);
+        pool.mark_rate_limited("free-b", 20, 10);
+        assert!(pool.acquire_next_matching(10, |a| a.id.starts_with("free-")).is_none());
+        assert_eq!(pool.acquire_next_matching(30, |a| a.id.starts_with("free-")).map(|i| pool.list()[i].id.as_str()), Some("free-b"));
+        assert_eq!(pool.acquire_next(10).map(|i| pool.list()[i].id.as_str()), Some("paid"));
+    }
+
+    #[test]
+    fn filtered_store_selection_does_not_write_or_need_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("accounts.json");
+        let store = AccountStore::in_memory(&path);
+        store.edit(|pool| pool.upsert(acct("eligible")));
+        std::fs::remove_file(&path).unwrap();
+        assert!(store.acquire_next_matching(0, |_| false).is_none());
+        assert_eq!(store.acquire_next_matching(0, |_| true).unwrap().id, "eligible");
+        assert!(!path.exists());
     }
 
     #[test]

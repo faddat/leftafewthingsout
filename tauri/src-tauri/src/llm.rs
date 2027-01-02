@@ -451,6 +451,100 @@ pub fn resolve_route(
     Ok(LlmRoute { provider_id: provider_id.to_string(), provider_name, wire, model, endpoint, headers })
 }
 
+const FREE_OPENROUTER_ENDPOINT: &str = "https://openrouter.ai/api/v1/chat/completions";
+
+fn free_model_id(model: &str) -> bool {
+    if model == "openrouter/free" {
+        return true;
+    }
+    if model.len() > 200 {
+        return false;
+    }
+    let Some(base) = model.strip_suffix(":free") else {
+        return false;
+    };
+    let Some((owner, name)) = base.split_once('/') else {
+        return false;
+    };
+    let slug = |part: &str| {
+        part.as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+            && part
+                .as_bytes()
+                .last()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    slug(owner) && slug(name)
+}
+
+/// Route eligibility only; callers separately enforce enabled/cooldown state.
+/// Explicit base URL overrides (even empty or canonical ones) are rejected.
+pub fn free_eligible(account: &crate::accounts::Account) -> bool {
+    account.provider_id == "openrouter"
+        && account.auth_method == AuthMethod::ApiKey
+        && account.base_url.is_none()
+        && free_model_id(&account.model)
+}
+
+/// Construct the official free-only route without catalog/override influence.
+pub fn free_route(
+    account: &crate::accounts::Account,
+    credential: &str,
+) -> Result<LlmRoute, String> {
+    if !free_eligible(account) {
+        return Err("Free mode requires an OpenRouter API-key account, an exact free model ID, and no base URL override".into());
+    }
+    if credential.is_empty() || !credential.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("OpenRouter API key must be a nonempty single header token".into());
+    }
+    Ok(LlmRoute {
+        provider_id: "openrouter".into(),
+        provider_name: "OpenRouter".into(),
+        wire: Wire::OpenAiCompat,
+        model: account.model.clone(),
+        endpoint: FREE_OPENROUTER_ENDPOINT.into(),
+        headers: vec![
+            ("content-type".into(), "application/json".into()),
+            ("authorization".into(), format!("Bearer {credential}")),
+            (
+                "HTTP-Referer".into(),
+                "https://github.com/faddat/leftafewthingsout".into(),
+            ),
+            ("X-Title".into(), "LeftAFewThingsOut Tauri Prover".into()),
+        ],
+    })
+}
+
+fn is_free_route(route: &LlmRoute) -> bool {
+    route.provider_id == "openrouter"
+        && route.wire == Wire::OpenAiCompat
+        && route.endpoint == FREE_OPENROUTER_ENDPOINT
+        && free_model_id(&route.model)
+}
+
+fn enforce_free_request(route: &LlmRoute, body: &mut serde_json::Value) {
+    if is_free_route(route) {
+        body["model"] = route.model.clone().into();
+        body["provider"] = serde_json::json!({
+            "allow_fallbacks": false,
+            "max_price": {"prompt": 0, "completion": 0, "request": 0},
+        });
+        if let Some(object) = body.as_object_mut() {
+            object.remove("models");
+            object.remove("route");
+            object.remove("plugins");
+        }
+    }
+}
+
+fn provider_rate_limited(route: &LlmRoute, status: u16) -> bool {
+    status == 429 || (matches!(status, 402 | 403) && is_free_route(route))
+}
+
 fn extra_headers_of(p: Option<&serde_json::Value>) -> Vec<(String, String)> {
     let mut out = Vec::new();
     if let Some(map) = p.and_then(|p| p["extraHeaders"].as_object()) {
@@ -647,7 +741,7 @@ pub struct SmokeResult {
 
 fn smoke_request_body(route: &LlmRoute) -> serde_json::Value {
     const PROMPT: &str = "Reply with exactly OK.";
-    match route.wire {
+    let mut body = match route.wire {
         Wire::Anthropic => serde_json::json!({
             "model": route.model, "max_tokens": SMOKE_OUTPUT_TOKENS,
             "messages": [{"role": "user", "content": PROMPT}],
@@ -672,7 +766,18 @@ fn smoke_request_body(route: &LlmRoute) -> serde_json::Value {
             body[key] = SMOKE_OUTPUT_TOKENS.into();
             body
         }
-    }
+    };
+    enforce_free_request(route, &mut body);
+    body
+}
+
+/// One bounded call through the strict free-only route; no paid fallback.
+pub async fn run_free_smoke(
+    account: &crate::accounts::Account,
+    credential: &str,
+) -> Result<SmokeResult, String> {
+    let route = free_route(account, credential)?;
+    smoke_with_client(&route, true, provider_http_client()).await
 }
 
 pub async fn run_llm_smoke(route: &LlmRoute, allow_spend: bool) -> Result<SmokeResult, String> {
@@ -720,7 +825,7 @@ pub async fn run_llm_attempt(
     let user_prompt = build_prover_user_prompt(problem, repair);
     let label = format!("{}/{}", route.provider_id, route.model);
     let result = async {
-        let body = match route.wire {
+        let mut body = match route.wire {
             Wire::Anthropic =>
                 serde_json::json!({
                     "model": route.model,
@@ -743,6 +848,7 @@ pub async fn run_llm_attempt(
                     ],
                 }),
         };
+        enforce_free_request(route, &mut body);
         let mut req = provider_http_client().post(&route.endpoint).json(&body);
         for (k, v) in &route.headers {
             if !k.eq_ignore_ascii_case("content-type") {
@@ -751,7 +857,7 @@ pub async fn run_llm_attempt(
         }
         let resp = req.send().await.map_err(provider_transport_error)?;
         let status = resp.status();
-        if status.as_u16() == 429 {
+        if provider_rate_limited(route, status.as_u16()) {
             return Ok((String::new(), 0u64, AttemptStatus::RateLimited));
         }
         if !status.is_success() {
@@ -771,7 +877,7 @@ pub async fn run_llm_attempt(
             status: AttemptStatus::RateLimited,
             lean_proof: None,
             tokens_used: 0,
-            summary: format!("Rate limited (429) on {label} — rotating to next account"),
+            summary: format!("Provider quota/rate limit on {label} — rotating to next account"),
             provider_id: route.provider_id.clone(),
             model: route.model.clone(),
         },
@@ -1089,6 +1195,129 @@ mod tests {
         let (url, server) = loopback_response(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nshort".to_vec());
         assert!(matches!(bounded_body(client.get(url).send().await.unwrap(), 8).await, Err(BodyReadError::Transport(_))));
         server.join().unwrap();
+    }
+
+    fn free_account_fixture() -> crate::accounts::Account {
+        serde_json::from_value(serde_json::json!({
+            "id":"fixture", "provider_id":"openrouter", "provider_name":"untrusted display label",
+            "label":"fixture", "auth_method":"api_key", "model":"openrouter/free",
+            "model_label":null, "base_url":null, "enabled":true, "cooldown_until_ms":0,
+            "drafted_count":0, "verified_count":0, "tokens_used":0, "created_at_ms":0,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn free_route_rejects_overrides_paid_models_and_injection() {
+        let mut account = free_account_fixture();
+        for model in [
+            "openrouter/free",
+            "qwen/qwen3-4b:free",
+            "deepseek/deepseek-r1-0528:free",
+        ] {
+            account.model = model.into();
+            assert!(free_eligible(&account));
+            let route = free_route(&account, "synthetic-fixture-key").unwrap();
+            assert_eq!(route.endpoint, FREE_OPENROUTER_ENDPOINT);
+            assert_eq!(route.model, model);
+            assert_eq!(route.provider_name, "OpenRouter");
+            assert_eq!(route.wire, Wire::OpenAiCompat);
+        }
+        for model in [
+            "",
+            "openrouter/auto",
+            "openrouter/free ",
+            " openrouter/free",
+            "OPENROUTER/FREE",
+            "qwen/qwen3",
+            "qwen/qwen3:free:paid",
+            "qwen/qwen3:free\n",
+            "qwen/qwen3:free?model=paid",
+            "qwen/qwen3:free#paid",
+            "qwen/qwen3:FREE",
+            "qwen//qwen3:free",
+            "/qwen3:free",
+            "qwen/:free",
+            "../qwen3:free",
+            "qwen/..:free",
+            "qwen/qwen3%3Afree",
+            "qwen/模型:free",
+            "qwen/qwen3\",\"models\":[\"paid:free",
+        ] {
+            account.model = model.into();
+            assert!(!free_eligible(&account), "model accepted: {model:?}");
+            assert!(free_route(&account, "fixture").is_err());
+        }
+        account = free_account_fixture();
+        for base in [
+            "",
+            "https://openrouter.ai/api/v1",
+            FREE_OPENROUTER_ENDPOINT,
+            "https://openrouter.ai.evil.invalid/api/v1",
+        ] {
+            account.base_url = Some(base.into());
+            assert!(!free_eligible(&account));
+        }
+        account = free_account_fixture();
+        for auth in [AuthMethod::OAuthPkce, AuthMethod::CompanionSession] {
+            account.auth_method = auth;
+            assert!(!free_eligible(&account));
+        }
+        account = free_account_fixture();
+        account.provider_id = "OpenRouter".into();
+        assert!(!free_eligible(&account));
+        account = free_account_fixture();
+        for credential in [
+            "",
+            " padded",
+            "padded ",
+            "two tokens",
+            "bad\r\nX-Injection: yes",
+            "bad\0key",
+            "非ASCII",
+        ] {
+            assert!(free_route(&account, credential).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn free_smoke_rejects_ineligible_accounts_before_transport() {
+        let mut account = free_account_fixture();
+        account.model = "paid/model".into();
+        assert!(run_free_smoke(&account, "fixture").await.is_err());
+        account = free_account_fixture();
+        assert!(run_free_smoke(&account, "bad\r\nheader").await.is_err());
+    }
+
+    #[test]
+    fn free_requests_never_include_paid_fallbacks() {
+        let account = free_account_fixture();
+        let route = free_route(&account, "synthetic-fixture-key").unwrap();
+        let mut body = serde_json::json!({"model":"paid/model","models":["paid/fallback"],"route":"fallback","plugins":[{"id":"web"}],"provider":{"allow_fallbacks":true,"max_price":{"prompt":100,"completion":100}}});
+        enforce_free_request(&route, &mut body);
+        assert_eq!(body["model"], "openrouter/free");
+        assert_eq!(body["provider"]["allow_fallbacks"], false);
+        assert_eq!(
+            body["provider"]["max_price"],
+            serde_json::json!({"prompt":0,"completion":0,"request":0})
+        );
+        for field in ["models", "route", "plugins"] {
+            assert!(body.get(field).is_none());
+        }
+        let smoke = smoke_request_body(&route);
+        assert_eq!(smoke["provider"], body["provider"]);
+        assert_eq!(smoke["max_tokens"], SMOKE_OUTPUT_TOKENS);
+        assert!(provider_rate_limited(&route, 402));
+        assert!(provider_rate_limited(&route, 429));
+        assert!(provider_rate_limited(&route, 403));
+        let mut paid = route.clone();
+        paid.model = "paid/model".into();
+        assert!(!provider_rate_limited(&paid, 402));
+        assert!(!provider_rate_limited(&paid, 403));
+        let original = serde_json::json!({"model":"paid/model"});
+        let mut unchanged = original.clone();
+        enforce_free_request(&paid, &mut unchanged);
+        assert_eq!(unchanged, original);
     }
 
     #[tokio::test]

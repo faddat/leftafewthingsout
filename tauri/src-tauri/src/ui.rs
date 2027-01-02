@@ -136,7 +136,7 @@ fn layout(title: &str, body: &str, active: &str, refresh: Option<u32>) -> String
 <h1>LeftAFewThingsOut</h1><p class=\"muted small\">Native Rust app · version {} · {} {} · {} Artificial Analysis models</p>\
 <nav class=\"top\">{}</nav>\
 {body}\
-<footer><b>Security &amp; Ranking Note:</b> your OAuth tokens and API keys stay 100% on-device (OS keychain) and are never sent to the LeftAFewThingsOut hub. Points-per-token Lean proofs, 0-token CPU/GPU counterexamples and hub leases are credited to your handle in the SHA-256 Proof-of-Useful-Math ledger. <b>Protocol fee: 10% of every verified proof's liquid points goes to the coordinator account <code>faddat</code> (@faddat); you keep 90%.</b> Transport: Iroh QUIC mesh (end-to-end encrypted) or LAN/https hub.</footer>\
+<footer><b>Security &amp; Ranking Note:</b> your provider credentials authenticate requests to model providers and are never sent to the LeftAFewThingsOut hub. Points-per-token Lean proofs, 0-token CPU/GPU counterexamples and hub leases are credited to your handle in the SHA-256 Proof-of-Useful-Math ledger. <b>Protocol fee: 10% of every verified proof's liquid points goes to the coordinator account <code>faddat</code> (@faddat); you keep 90%.</b> Transport: Iroh QUIC mesh (end-to-end encrypted) or LAN/https hub.</footer>\
 </main></body></html>",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
@@ -321,6 +321,11 @@ fn status_page(state: &Arc<AppState>, f: &Fields) -> Page {
     body.push_str("</div><section><h2>Contribute</h2>");
     if let Some(s) = &stats {
         if s.running {
+            if s.config.as_ref().is_some_and(|c| c.free_only) && s.llm_lanes == 0 {
+                body.push_str("<p>$0 drafting stopped. Check your free account or quota and restart.</p>");
+            } else if s.config.as_ref().is_some_and(|c| c.free_only) {
+                body.push_str("<p class=\"ok\"><b>$0 online mode active</b> · Only eligible free routes are used. The provider receives your proof prompt; rate limits may pause drafting.</p>");
+            }
             body.push_str("<div class=\"grid\">");
             body.push_str(&kpi(fmt_u64(s.llm_drafted), "Lean drafts"));
             body.push_str(&kpi(fmt_u64(s.llm_verified), "verified & submitted"));
@@ -406,7 +411,10 @@ fn start_page(f: &Fields) -> Page {
 <label for=\"scale\">Scale</label><select name=\"scale\" id=\"scale\">{options}</select>\
 <div class=\"chk\"><input type=\"checkbox\" name=\"cpu\" id=\"cpu\" value=\"1\" checked><label for=\"cpu\">CPU hunter — exact 128-bit counterexample search on a disjoint 50B+ lane</label></div>\
 <div class=\"chk\"><input type=\"checkbox\" name=\"gpu\" id=\"gpu\" value=\"1\" checked><label for=\"gpu\">GPU hunter — wgpu compute (Metal 2.3+ / Vulkan / DX12 with 64-bit shader integers; otherwise CPU only), CPU-confirmed</label></div>\
-<div class=\"chk\"><input type=\"checkbox\" name=\"llm\" id=\"llm\" value=\"1\" checked><label for=\"llm\">LLM prover lanes — Lean 4 drafting across your connected accounts, verified by the hub</label></div>\
+<div class=\"chk\"><input type=\"checkbox\" name=\"free_only\" id=\"free_only\" value=\"1\"><label for=\"free_only\">$0 online mode — free LLM proof drafting only</label></div>\
+<p class=\"muted small\">Online drafting sends your proof prompt to the provider. Free routes have rate limits and may be unavailable; this mode never falls back to a paid route. <a href=\"/accounts/add?provider=openrouter&amp;model=openrouter%2Ffree\">Add an OpenRouter free API key</a>.</p>\
+<div class=\"chk\"><input type=\"checkbox\" name=\"llm\" id=\"llm\" value=\"1\"><label for=\"llm\">Allow paid LLM prover lanes — connected accounts may incur provider charges</label></div>\
+<p class=\"muted small\">Choose either $0 online mode or paid lanes, never both. Paid lanes also send your proof prompt to the provider.</p>\
 <p class=\"muted small\">Nothing starts until you press Start. Stopping is always one click on the status page.</p>\
 <p><button type=\"submit\">Start</button> <a class=\"btn ghost\" href=\"/status\">Cancel</a></p></form></section>",
         flash = flash(f),
@@ -415,16 +423,28 @@ fn start_page(f: &Fields) -> Page {
     html(200, "Start", body, "status", None)
 }
 
-fn start_do(state: &Arc<AppState>, f: &Fields) -> Page {
+fn contribution_config(f: &Fields) -> Result<crate::prover::ContributionConfig, &'static str> {
+    if f.flag("llm") && f.flag("free_only") {
+        return Err("Choose either $0 online mode or paid lanes, not both.");
+    }
     let cfg = crate::prover::ContributionConfig {
         scale: crate::prover::parse_scale_id(&f.trimmed("scale")),
-        run_llm: f.flag("llm"),
+        run_llm: f.flag("llm") || f.flag("free_only"),
+        free_only: f.flag("free_only"),
         run_cpu: f.flag("cpu"),
         run_gpu: f.flag("gpu"),
     };
     if !cfg.run_llm && !cfg.run_cpu && !cfg.run_gpu {
-        return redirect("/start?err=Enable+at+least+one+engine.");
+        return Err("Enable at least one engine.");
     }
+    Ok(cfg)
+}
+
+fn start_do(state: &Arc<AppState>, f: &Fields) -> Page {
+    let cfg = match contribution_config(f) {
+        Ok(cfg) => cfg,
+        Err(error) => return redirect(&format!("/start?err={}", enc(error))),
+    };
     // Shared actions own contribution state; enter Tokio for synchronous UI requests.
     match crate::with_runtime(|| crate::actions::start_contribution(state, cfg)) {
         Ok(()) => redirect("/status?msg=Contribution+started."),
@@ -461,7 +481,7 @@ fn accounts_page(state: &Arc<AppState>, f: &Fields) -> Page {
             enc(&a.id)
         ));
     }
-    body.push_str("</section><section><h2>Add an account</h2><h3>1-tap sign-in (OAuth PKCE)</h3><p>");
+    body.push_str("</section><section><h2>Add an account</h2><p><a class=\"btn\" href=\"/accounts/add?provider=openrouter&amp;model=openrouter%2Ffree\">Add $0 OpenRouter account</a></p><p class=\"muted small\">Uses openrouter/free at https://openrouter.ai/api/v1. The provider receives your proof prompt. Enable $0 online mode on Start to restrict drafting to free routes.</p><h3>1-tap sign-in (OAuth PKCE)</h3><p>");
     for p in LEGACY_PRESETS.iter().filter(|p| p.oauth_authorize_url.is_some()) {
         body.push_str(&format!("<a class=\"btn ghost\" href=\"/accounts/oauth?provider={}\"><span class=\"badge\">{}</span>Sign in with {}</a> ", p.id, p.badge, escape(p.name)));
     }
@@ -564,6 +584,7 @@ fn account_add_page(state: &Arc<AppState>, f: &Fields) -> Page {
         None => (f.trimmed("provider"), f.trimmed("model"), f.trimmed("base_url"), f.trimmed("label")),
     };
     let model_name = f.trimmed("model_name");
+    let free_route = provider == "openrouter" && model == "openrouter/free";
     let catalog = crate::catalog::catalog();
     let cat_provider = catalog["providers"].get(&provider);
     let name = cat_provider.and_then(|p| p["name"].as_str()).or_else(|| legacy_preset(&provider).map(|l| l.name)).unwrap_or(&provider).to_string();
@@ -574,10 +595,10 @@ fn account_add_page(state: &Arc<AppState>, f: &Fields) -> Page {
         "{flash}<h2>{title}: {name}</h2><section>{form}\
 <input type=\"hidden\" name=\"provider\" value=\"{provider}\"><input type=\"hidden\" name=\"id\" value=\"{id}\"><input type=\"hidden\" name=\"model_name\" value=\"{model_name}\">\
 <label>Model id <span class=\"muted\">(as the provider's API spells it)</span></label><input type=\"text\" name=\"model\" value=\"{model}\" required>\
-{base_field}\
+{base_field}{free_note}\
 <label>API key or token</label><input type=\"password\" name=\"credential\" autocomplete=\"off\" required placeholder=\"{env_var}\">\
 <label>Label <span class=\"muted\">(optional)</span></label><input type=\"text\" name=\"label\" value=\"{label_default}\">\
-<p class=\"muted small\">Stored in the OS keychain ({backend}); never written to disk in plain text, never sent to the hub.</p>\
+<p class=\"muted small\">Local credential storage uses {backend}. A file fallback lacks OS keychain protection. Your key goes to the provider and is never sent to the hub.</p>\
 <p><button type=\"submit\">Save account</button> <a class=\"btn ghost\" href=\"/accounts\">Cancel</a></p></form></section>",
         flash = flash_with(state, f),
         title = if existing.is_some() { "Edit account" } else { "Add account" },
@@ -586,7 +607,8 @@ fn account_add_page(state: &Arc<AppState>, f: &Fields) -> Page {
         id = enc(&existing.as_ref().map(|a| a.id.clone()).unwrap_or_default()),
         model_name = enc(&model_name),
         model = escape(&model),
-        base_field = if needs_base || !base_url.is_empty() { format!("<label>Base URL <span class=\"muted\">(this provider needs one)</span></label><input type=\"url\" name=\"base_url\" value=\"{}\">", escape(&base_url)) } else { String::new() },
+        base_field = if !free_route && (needs_base || !base_url.is_empty()) { format!("<label>Base URL <span class=\"muted\">(this provider needs one)</span></label><input type=\"url\" name=\"base_url\" value=\"{}\">", escape(&base_url)) } else { String::new() },
+        free_note = if free_route { "<p>$0 route: <code>openrouter/free</code> at <code>https://openrouter.ai/api/v1</code> (no URL overrides). <a href=\"https://openrouter.ai/settings/keys\">Get an OpenRouter API key</a>. The provider receives your proof prompt.</p>" } else { "" },
         env_var = escape(env_var),
         label_default = escape(&label_default),
         backend = escape(state.secret_backend.kind)
@@ -600,6 +622,9 @@ fn account_add_do(state: &Arc<AppState>, f: &Fields) -> Page {
     let model = f.trimmed("model");
     let label = f.trimmed("label");
     let id = f.trimmed("id");
+    if provider == "openrouter" && model == "openrouter/free" && !f.trimmed("base_url").is_empty() {
+        return redirect("/accounts?err=The+free+OpenRouter+route+uses+the+canonical+URL%3B+overrides+are+not+allowed.");
+    }
     let res = crate::auth::add_api_key_account(&state.accounts, crate::auth::ApiKeyAccountInput {
         provider: &provider,
         model: &model,
@@ -1223,5 +1248,46 @@ mod handler_tests {
         assert!(html.contains("url=/status?msg=Contribution+stopped."));
         assert!(state.contribution().is_none());
         assert!(state.hunter.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn free_online_and_paid_modes_require_separate_explicit_consent() {
+        let app = app();
+        let (_, html) = get(&app, "/start");
+        assert!(html.contains("$0 online mode"));
+        assert!(html.contains("sends your proof prompt to the provider"));
+        assert!(html.contains("name=\"free_only\" id=\"free_only\" value=\"1\">"));
+        assert!(html.contains("name=\"llm\" id=\"llm\" value=\"1\">"));
+        let free = contribution_config(&Fields(vec![("free_only".into(), "1".into())])).unwrap();
+        assert!(free.run_llm && free.free_only);
+        let paid = contribution_config(&Fields(vec![("llm".into(), "1".into())])).unwrap();
+        assert!(paid.run_llm && !paid.free_only);
+        let cpu = contribution_config(&Fields(vec![("cpu".into(), "1".into())])).unwrap();
+        assert!(!cpu.run_llm && !cpu.free_only);
+        let (_, redirect) = post(&app, "/start/do", "free_only=1&llm=1&cpu=1");
+        assert!(redirect.contains("url=/start?err="));
+        assert!(app.state::<Arc<AppState>>().contribution().is_none());
+    }
+
+    #[test]
+    fn free_openrouter_account_uses_canonical_route_and_rejects_overrides() {
+        let app = app();
+        let (_, html) = get(&app, "/accounts/add?provider=openrouter&model=openrouter%2Ffree&base_url=https%3A%2F%2Fevil.invalid");
+        assert!(html.contains("https://openrouter.ai/api/v1"));
+        assert!(html.contains("https://openrouter.ai/settings/keys"));
+        assert!(!html.contains("name=\"base_url\""));
+        assert!(!html.contains("evil.invalid"));
+        let state = app.state::<Arc<AppState>>();
+        let (_, redirect) = post(&app, "/accounts/add/do", "provider=openrouter&model=openrouter%2Ffree&credential=sk-or-test-key&base_url=https%3A%2F%2Fevil.invalid");
+        assert!(redirect.contains("overrides"));
+        assert!(state.accounts.snapshot().is_empty());
+        let (_, redirect) = post(&app, "/accounts/add/do", "provider=openrouter&model=openrouter%2Ffree&credential=sk-or-test-key&label=Free");
+        assert!(redirect.contains("Saved+account"), "{redirect}");
+        let accounts = state.accounts.snapshot();
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].model, "openrouter/free");
+        assert!(accounts[0].base_url.is_none());
+        let (_, html) = get(&app, "/accounts");
+        assert!(!html.contains("sk-or-test-key"));
     }
 }

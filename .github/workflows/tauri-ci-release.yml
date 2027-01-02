@@ -4,7 +4,7 @@ name: Tauri CI / release
 # Flatpak). No npm anywhere: the frontend is script-free HTML rendered in Rust and the Tauri
 # CLI is installed with cargo. Paths are relative to the repository root (this directory).
 #
-# Tag pushes (v*) attach the desktop bundles, the Android APK/AAB and the iOS simulator build
+# Explicit version tag pushes attach the desktop bundles, the Android APK/AAB and the iOS simulator build
 # to a GitHub release. Signed iOS / Play Store builds need your certificates and are not
 # produced here.
 
@@ -21,11 +21,15 @@ on:
       - "tauri/**"
       - "hub-rs/**"
       - ".github/workflows/tauri-ci-release.yml"
+  # Manual runs build/check artifacts only, even when a tag is selected.
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -57,7 +61,7 @@ jobs:
       # The GPU tests compile the WGSL on a real device where the runner has one (the macOS
       # runner does) and skip elsewhere.
       - name: Backend without the GPU feature (CPU-only fallback must keep compiling)
-        run: cargo test --locked --no-default-features --lib
+        run: cargo test --locked -p last-math-core -p leftafewthingsout-app --no-default-features --lib
         working-directory: tauri
       - name: Hub builds with the 10% fee default
         run: cargo build --release --locked
@@ -92,7 +96,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libxdo-dev
       - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2.13" --locked || cargo install tauri-cli --version "^2" --locked
+        run: cargo install tauri-cli --version "^2.13" --locked --force
       - name: Build bundles
         run: cargo tauri build --bundles ${{ matrix.targets }}
         working-directory: tauri
@@ -120,10 +124,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y flatpak-builder flatpak
-      - name: Install Freedesktop SDK 24.08 + rust-stable
+      - name: Install GNOME SDK 51 + matching Rust extension
         run: |
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y --noninteractive flathub org.freedesktop.Sdk//24.08 org.freedesktop.Sdk.Extension.rust-stable//24.08 org.freedesktop.Platform//24.08
+          flatpak install --user -y --noninteractive flathub org.gnome.Sdk//51 org.freedesktop.Sdk.Extension.rust-stable//26.08 org.gnome.Platform//51
       - name: Build Flatpak
         run: |
           flatpak-builder --user --force-clean --repo=flatpak/repo flatpak/build-dir flatpak/com.faddat.leftafewthingsout.yml
@@ -147,6 +151,10 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: android-actions/setup-android@v3
+      - name: Install Android SDK and NDK
+        run: |
+          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
@@ -154,14 +162,14 @@ jobs:
         with:
           workspaces: tauri -> target
       - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2.13" --locked || cargo install tauri-cli --version "^2" --locked
+        run: cargo install tauri-cli --version "^2.13" --locked --force
       - name: Initialize Android project
-        run: cargo tauri android init
+        run: cargo tauri android init --ci --skip-targets-install
         working-directory: tauri
       - name: Build APK and AAB (unsigned)
         run: |
-          cargo tauri android build --apk --target aarch64 armv7 i686 x86_64
-          cargo tauri android build --aab --target aarch64 armv7
+          cargo tauri android build --ci --apk --target aarch64 armv7 i686 x86_64
+          cargo tauri android build --ci --aab --target aarch64 armv7
         working-directory: tauri
       - name: Upload Android artifacts
         uses: actions/upload-artifact@v4
@@ -185,28 +193,49 @@ jobs:
         with:
           workspaces: tauri -> target
       - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2.13" --locked || cargo install tauri-cli --version "^2" --locked
+        run: cargo install tauri-cli --version "^2.13" --locked --force
+      - name: Prepare iOS build tools
+        run: |
+          brew install xcodegen cocoapods
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-path
       - name: Initialize iOS project
-        run: cargo tauri ios init
+        run: cargo tauri ios init --ci --skip-targets-install
         working-directory: tauri
       - name: Build for the iOS simulator (no signing required)
-        run: cargo tauri ios build --target aarch64-sim
+        run: cargo tauri ios build --ci --target aarch64-sim --no-sign
+        working-directory: tauri
+      - name: Archive simulator app (preserve bundle permissions)
+        shell: bash
+        run: |
+          app=$(find src-tauri/gen/apple/build -type d -name 'LeftAFewThingsOut.app' -print -quit)
+          test -n "$app"
+          ditto -c -k --sequesterRsrc --keepParent "$app" leftafewthingsout-ios-simulator.zip
         working-directory: tauri
       - name: Upload simulator app
         uses: actions/upload-artifact@v4
         with:
           name: tauri-ios-simulator
-          path: tauri/src-tauri/gen/apple/build/**/LeftAFewThingsOut.app
+          path: tauri/leftafewthingsout-ios-simulator.zip
           if-no-files-found: error
 
   release:
     name: Attach to GitHub release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
     needs: [desktop, flatpak, android, ios]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - name: Require an explicit version tag
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Release publishing requires a vMAJOR.MINOR.PATCH version tag."
+            exit 1
+          fi
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -223,3 +252,4 @@ jobs:
             artifacts/**/*.flatpak
             artifacts/**/*.apk
             artifacts/**/*.aab
+            artifacts/**/leftafewthingsout-ios-simulator.zip

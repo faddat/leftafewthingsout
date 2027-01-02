@@ -542,6 +542,22 @@ impl Hub {
                 }
             }
         }
+        // The ledger is authoritative after a settlement commit. Rebuild the
+        // submission cache after a crash between the two durable file updates.
+        for event in &ledger {
+            if event["event"] != "proof_settled" { continue; }
+            let payload = &event["payload"];
+            let pos = subs.iter().position(|v| v["submission_id"] == payload["submission_id"]);
+            let sub = if let Some(i) = pos { &mut subs[i] } else {
+                subs.push(payload.clone());
+                subs.last_mut().unwrap()
+            };
+            for key in ["status", "gross_points", "protocol_fee_bps", "protocol_fee_points",
+                "net_contributor_credit", "lts_receipt_seq", "fee_recipient", "feedback"] {
+                if let Some(value) = payload.get(key) { sub[key] = value.clone(); }
+            }
+            sub["settled_at"] = payload.get("settled_at").unwrap_or(&event["ts"]).clone();
+        }
         Self {
             dir,
             secret,
@@ -571,6 +587,25 @@ impl Hub {
         append(&self.dir.join("public_ledger.jsonl"), &v);
         self.ledger.push(v.clone());
         v
+    }
+    fn persist_records(&self, name: &str, records: &[Value]) -> std::io::Result<()> {
+        let body: String = records.iter().map(|v| format!("{}\n", canonical(v))).collect();
+        persist(&self.dir.join(name), &body)
+    }
+    /// Atomically replace the authoritative ledger before updating submission state.
+    /// A directory-fsync error can happen after rename; adopt that on-disk event
+    /// in memory, but return an error so only a subsequent durable retry succeeds.
+    fn settlement_event(&mut self, payload: Value) -> std::io::Result<Value> {
+        let mut event = json!({"index":self.ledger.len(),"ts":now(),"event":"proof_settled","prev_hash":self.head,"payload":payload});
+        event["entry_hash"] = json!(sha(&canonical(&event)));
+        let mut next = self.ledger.clone();
+        next.push(event.clone());
+        let result = self.persist_records("public_ledger.jsonl", &next);
+        if result.is_ok() || lines(&self.dir.join("public_ledger.jsonl")) == next {
+            self.head = s(&event, "entry_hash");
+            self.ledger = next;
+        }
+        result.map(|()| event)
     }
     fn integrity(&self) -> Value {
         let mut prev = "0".repeat(64);
@@ -975,11 +1010,20 @@ impl Hub {
                 if !["verified_submitted", "rejected"].contains(&status.as_str()) {
                     return err(400, "invalid_settlement_status");
                 }
-                let Some(sub) = self.subs.iter_mut().find(|v| v["submission_id"] == id) else {
+                let Some(sub_index) = self.subs.iter().position(|v| v["submission_id"] == id) else {
                     return err(404, "submission_not_found");
                 };
+                let mut sub = self.subs[sub_index].clone();
+                // Include a commit adopted after a rename/directory-sync error.
+                let existing = self.ledger.iter().rev().find(|e| e["event"] == "proof_settled" && e["payload"]["submission_id"] == id).cloned();
+                if let Some(event) = &existing {
+                    for (key, value) in event["payload"].as_object().unwrap() {
+                        sub[key] = value.clone();
+                    }
+                    sub["settled_at"] = event["payload"].get("settled_at").unwrap_or(&event["ts"]).clone();
+                }
                 let gross = if status == "verified_submitted" {
-                    f(&d, "liquid_points", f(sub, "estimated_liquid_points", 0.))
+                    f(&d, "liquid_points", f(&sub, "estimated_liquid_points", 0.))
                 } else {
                     0.
                 };
@@ -987,7 +1031,7 @@ impl Hub {
                     &d,
                     "protocol_fee_bps",
                     n(
-                        sub,
+                        &sub,
                         "protocol_fee_bps",
                         n(&self.economics, "current_fee_bps", 0),
                     ),
@@ -1001,40 +1045,35 @@ impl Hub {
                 if !sub["settled_at"].is_null() {
                     let recorded = json!({"status":sub["status"],"settled_at":sub["settled_at"],"gross_points":sub["gross_points"],"protocol_fee_bps":sub["protocol_fee_bps"],"protocol_fee_points":sub["protocol_fee_points"],"net_contributor_credit":sub["net_contributor_credit"],"lts_receipt_seq":sub["lts_receipt_seq"]});
                     let same = sub["status"] == json!(status)
-                        && f(sub, "gross_points", 0.) == gross
-                        && n(sub, "protocol_fee_bps", 0) == fee
-                        && f(sub, "protocol_fee_points", 0.) == fee_pts
-                        && f(sub, "net_contributor_credit", 0.) == net
+                        && f(&sub, "gross_points", 0.) == gross
+                        && n(&sub, "protocol_fee_bps", 0) == fee
+                        && f(&sub, "protocol_fee_points", 0.) == fee_pts
+                        && f(&sub, "net_contributor_credit", 0.) == net
                         && sub["lts_receipt_seq"] == d["lts_receipt_seq"];
                     if !same {
                         return (409, json!({"ok":false,"error":"submission_already_settled","recorded":recorded}));
                     }
-                    let (index, hash) = self
-                        .ledger
-                        .iter()
-                        .enumerate()
-                        .rev()
-                        .find(|(_, e)| e["event"] == "proof_settled" && s(&e["payload"], "submission_id") == id)
-                        .map(|(i, e)| (json!(i), e["entry_hash"].clone()))
-                        .unwrap_or((Value::Null, Value::Null));
-                    return (
-                        200,
-                        json!({"ok":true,"submission_id":id,"status":status,"gross_points":gross,"protocol_fee_bps":fee,"protocol_fee_points":fee_pts,"net_contributor_credit":net,"fee_recipient":fee_recipient(),"ledger_index":index,"entry_hash":hash,"idempotent_replay":true}),
-                    );
+                    // A legacy submission-only write is recoverable below. Never
+                    // acknowledge an idempotent replay without a durable ledger event.
+                    if let Some(event) = &existing {
+                        self.subs[sub_index] = sub.clone();
+                        if self.persist_records("public_ledger.jsonl", &self.ledger).is_err()
+                            || self.persist_records("public_submissions.jsonl", &self.subs).is_err() {
+                            return err(503, "settlement_storage_unavailable");
+                        }
+                        return (200, json!({"ok":true,"submission_id":id,"status":status,"gross_points":gross,"protocol_fee_bps":fee,"protocol_fee_points":fee_pts,"net_contributor_credit":net,"fee_recipient":sub["fee_recipient"],"ledger_index":event["index"],"entry_hash":event["entry_hash"],"idempotent_replay":true}));
+                    }
                 }
+                let was_settled = !sub["settled_at"].is_null();
                 sub["status"] = json!(status);
-                sub["settled_at"] = json!(now());
+                if !was_settled { sub["settled_at"] = json!(now()); }
                 sub["gross_points"] = json!(gross);
                 sub["protocol_fee_bps"] = json!(fee);
                 sub["protocol_fee_points"] = json!(fee_pts);
                 sub["net_contributor_credit"] = json!(net);
-                sub["fee_recipient"] = fee_recipient();
+                if sub["fee_recipient"].is_null() { sub["fee_recipient"] = fee_recipient(); }
                 sub["lts_receipt_seq"] = d["lts_receipt_seq"].clone();
                 sub["feedback"] = json!(cut(&s(&d, "feedback"), 2000));
-                if status == "rejected" {
-                    self.leases.remove(&s(sub, "problem_id"));
-                }
-                append(&self.dir.join("public_submissions.jsonl"), sub);
                 let mut payload = json!({});
                 for k in [
                     "submission_id",
@@ -1050,13 +1089,23 @@ impl Hub {
                     "protocol_fee_points",
                     "net_contributor_credit",
                     "fee_recipient",
+                    "settled_at",
+                    "feedback",
                 ] {
                     payload[k] = sub[k].clone();
                 }
-                let e = self.event("proof_settled", payload);
+                let e = match self.settlement_event(payload) {
+                    Ok(event) => event,
+                    Err(_) => return err(503, "settlement_storage_unavailable"),
+                };
+                self.subs[sub_index] = sub.clone();
+                if status == "rejected" { self.leases.remove(&s(&sub, "problem_id")); }
+                if self.persist_records("public_submissions.jsonl", &self.subs).is_err() {
+                    return err(503, "settlement_storage_unavailable");
+                }
                 (
                     200,
-                    json!({"ok":true,"submission_id":id,"status":status,"gross_points":gross,"protocol_fee_bps":fee,"protocol_fee_points":fee_pts,"net_contributor_credit":net,"fee_recipient":fee_recipient(),"ledger_index":e["index"],"entry_hash":e["entry_hash"]}),
+                    json!({"ok":true,"submission_id":id,"status":status,"gross_points":gross,"protocol_fee_bps":fee,"protocol_fee_points":fee_pts,"net_contributor_credit":net,"fee_recipient":sub["fee_recipient"],"ledger_index":e["index"],"entry_hash":e["entry_hash"]}),
                 )
             }
             "/public/queue/sync" => {
@@ -1207,6 +1256,7 @@ mod tests {
     fn test_hub(tag: &str) -> Hub {
         let dir = std::env::temp_dir().join(format!("iroh-cluster-hub-test-{}-{tag}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
         Hub::load_from(dir, "test-secret".into(), DEFAULT_FEE_BPS)
     }
 
@@ -1285,4 +1335,85 @@ mod tests {
         assert_eq!((rows[0]["verified_proofs"].clone(), rows[0]["net_contributor_credit"].clone()), (json!(2), json!(82.8)));
         assert_eq!(hub.settled_events().len(), 2);
     }
+
+    fn restart(hub: &Hub) -> Hub {
+        Hub::load_from(hub.dir.clone(), "test-secret".into(), DEFAULT_FEE_BPS)
+    }
+
+    #[test]
+    fn settlement_survives_restart_and_preserves_recorded_recipient() {
+        let mut hub = test_hub("restart");
+        let id = submitted(&mut hub);
+        let first = hub.handle("POST", "/public/settle", settle_body(&id, 46., 7), "test-secret", "");
+        assert_eq!(first.0, 200);
+        let mut loaded = restart(&hub);
+        let replay = loaded.handle("POST", "/public/settle", settle_body(&id, 46., 7), "test-secret", "");
+        assert_eq!(replay.0, 200);
+        assert_eq!(replay.1["entry_hash"], first.1["entry_hash"]);
+        assert_eq!(replay.1["fee_recipient"], first.1["fee_recipient"]);
+        assert_eq!(loaded.settled_events().len(), 1);
+        assert_eq!(loaded.integrity()["valid"], true);
+    }
+
+    #[test]
+    fn failed_ledger_write_never_marks_submission_settled() {
+        let mut hub = test_hub("ledger-failure");
+        let id = submitted(&mut hub);
+        let ledger_before = hub.ledger.clone();
+        // Force the atomic write's temporary-file open to fail, preserving ledger.
+        let blocked = hub.dir.join(format!("public_ledger.tmp.{}", std::process::id()));
+        fs::create_dir(&blocked).unwrap();
+        let failed = hub.handle("POST", "/public/settle", settle_body(&id, 46., 7), "test-secret", "");
+        assert_eq!(failed.0, 503);
+        assert_eq!(hub.ledger, ledger_before);
+        assert!(hub.subs[0]["settled_at"].is_null());
+        let mut loaded = restart(&hub);
+        assert!(loaded.subs[0]["settled_at"].is_null());
+        fs::remove_dir(&blocked).unwrap();
+        assert_eq!(loaded.handle("POST", "/public/settle", settle_body(&id, 46., 7), "test-secret", "").0, 200);
+        assert_eq!(loaded.settled_events().len(), 1);
+    }
+
+    #[test]
+    fn ledger_commit_recovers_after_submission_write_failure_and_restart() {
+        let mut hub = test_hub("cache-failure");
+        let id = submitted(&mut hub);
+        let blocked = hub.dir.join(format!("public_submissions.tmp.{}", std::process::id()));
+        fs::create_dir(&blocked).unwrap();
+        let failed = hub.handle("POST", "/public/settle", settle_body(&id, 46., 7), "test-secret", "");
+        assert_eq!(failed.0, 503);
+        assert_eq!(hub.settled_events().len(), 1);
+        assert_eq!(lines(&hub.dir.join("public_submissions.jsonl"))[0]["status"], "queued_for_verify");
+        // Simulates process death after the durable ledger, before its cache.
+        let mut loaded = restart(&hub);
+        assert_eq!(loaded.subs[0]["status"], "verified_submitted");
+        assert_eq!(loaded.handle("POST", "/public/settle", settle_body(&id, 46., 7), "test-secret", "").0, 503);
+        fs::remove_dir(&blocked).unwrap();
+        let replay = loaded.handle("POST", "/public/settle", settle_body(&id, 46., 7), "test-secret", "");
+        assert_eq!(replay.0, 200);
+        assert_eq!(replay.1["idempotent_replay"], true);
+        assert_eq!(loaded.settled_events().len(), 1);
+        assert_eq!(restart(&loaded).coordinator_totals()["protocol_fee_points"], json!(4.6));
+        assert_eq!(loaded.integrity()["valid"], true);
+    }
+
+    #[test]
+    fn legacy_submission_only_settlement_can_repair_missing_ledger() {
+        let mut hub = test_hub("legacy-interrupted");
+        let id = submitted(&mut hub);
+        let before = hub.ledger.clone();
+        assert_eq!(hub.handle("POST", "/public/settle", settle_body(&id, 46., 7), "test-secret", "").0, 200);
+        // Older hubs wrote the submission first. Model that interrupted state.
+        hub.persist_records("public_ledger.jsonl", &before).unwrap();
+        let mut loaded = restart(&hub);
+        assert!(!loaded.subs[0]["settled_at"].is_null());
+        assert_eq!(loaded.settled_events().len(), 0);
+        let repaired = loaded.handle("POST", "/public/settle", settle_body(&id, 46., 7), "test-secret", "");
+        assert_eq!(repaired.0, 200);
+        assert!(repaired.1["entry_hash"].is_string());
+        assert!(repaired.1["ledger_index"].is_u64());
+        assert_eq!(restart(&loaded).settled_events().len(), 1);
+        assert_eq!(loaded.integrity()["valid"], true);
+    }
+
 }

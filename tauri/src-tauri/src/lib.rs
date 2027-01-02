@@ -21,7 +21,7 @@ fn with_runtime<T>(call: impl FnOnce() -> T) -> T {
 
 use std::sync::Arc;
 
-use tauri::{Emitter, Manager, Url, WebviewWindow};
+use tauri::{Manager, Url, WebviewWindow};
 
 /// iOS / Android entry point (Tauri sets `cfg(mobile)` at build time).
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -86,7 +86,8 @@ pub fn run() {
                 for u in &urls {
                     log::info!("deep link received: {}", redact_url(u));
                 }
-                let _ = handle.emit("deep-link", urls.clone());
+                // Script-free UI has no event consumer. OAuth completion and
+                // connect handling stay in Rust; never broadcast raw callbacks.
                 handle_deep_links(&handle, urls);
             });
 
@@ -148,26 +149,26 @@ fn navigate(window: Option<&WebviewWindow>, path: &str) {
             Ok(url) => {
                 let _ = w.navigate(url);
             }
-            Err(_) => log::warn!("cannot navigate to {path}"),
+            Err(_) => log::warn!("cannot navigate to application result page"),
         }
     }
 }
 
-/// Keep tickets / tokens out of the log line.
+/// Log only a fixed event classification, never any caller-provided URL text.
+/// Queries can contain duplicate or encoded names, nested invites, or secrets
+/// under arbitrary keys; selective string replacement cannot safely redact them.
 fn redact_url(u: &str) -> String {
-    let mut redacted = u.to_string();
-    for key in ["ticket=", "token=", "access_token=", "code="] {
-        if let Some(pos) = redacted.find(key) {
-            let start = pos + key.len();
-            let end = redacted[start..].find('&').map(|e| start + e).unwrap_or(redacted.len());
-            redacted.replace_range(start..end, "<redacted>");
-        }
+    let Ok(url) = Url::parse(u) else {
+        return "unrecognized deep link (details withheld)".into();
+    };
+    if url.scheme() != "leftafewthingsout" {
+        return "unrecognized deep link (details withheld)".into();
     }
-    if redacted.chars().count() > 160 {
-        let cut: String = redacted.chars().take(160).collect();
-        return format!("{cut}…");
-    }
-    redacted
+    match (url.host_str(), url.path()) {
+        (Some("connect"), "" | "/") => "connect invite (details withheld)",
+        (Some("oauth"), "/callback") => "OAuth callback (details withheld)",
+        _ => "unrecognized deep link (details withheld)",
+    }.into()
 }
 
 #[cfg(test)]
@@ -175,14 +176,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn redacts_sensitive_query_params() {
-        let u = "leftafewthingsout://connect?hub=http://127.0.0.1:7420&ticket=endpointsecret&label=lab";
-        let r = redact_url(u);
-        assert!(r.contains("ticket=<redacted>"), "{r}");
-        assert!(!r.contains("endpointsecret"));
-        assert!(r.contains("label=lab"));
-        let oauth = "leftafewthingsout://oauth/callback?code=authcode42&state=s1";
-        let r = redact_url(oauth);
-        assert!(r.contains("code=<redacted>&state=s1"), "{r}");
+    fn classifies_connect_without_url_values() {
+        for input in [
+            "leftafewthingsout://connect?ticket=fixture-one&ticket=fixture-two",
+            "leftafewthingsout://connect?ti%63ket=fixture-encoded&label=fixture-label",
+            "leftafewthingsout://connect?hub=https%3A%2F%2Ffixture.invalid%2F%3Fticket%3Dnested",
+            "leftafewthingsout://fixture-user:fixture-password@connect#fixture-fragment",
+        ] {
+            assert_eq!(redact_url(input), "connect invite (details withheld)");
+        }
+    }
+
+    #[test]
+    fn classifies_oauth_without_codes_or_unknown_parameters() {
+        assert_eq!(
+            redact_url("leftafewthingsout://oauth/callback?code=fixture-one&code=fixture-two&co%64e=fixture-three&state=fixture-state#fixture-fragment"),
+            "OAuth callback (details withheld)"
+        );
+    }
+
+    #[test]
+    fn never_echoes_unknown_or_malformed_url_parts() {
+        for input in [
+            "not a URL containing fixture-private-value",
+            "https://fixture.invalid/private?ticket=fixture-ticket",
+            "leftafewthingsout://fixture-private-host/fixture-private-path",
+            "leftafewthingsout://connect/fixture-private-path?ticket=fixture-ticket",
+            "leftafewthingsout://[malformed",
+        ] {
+            assert_eq!(redact_url(input), "unrecognized deep link (details withheld)");
+        }
     }
 }

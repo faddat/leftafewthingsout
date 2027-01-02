@@ -1,11 +1,11 @@
 # Flatpak manifest for LeftAFewThingsOut (Linux).
 #
 # Tauri has no Flatpak bundler target, so the app is built with plain cargo inside the
-# Freedesktop SDK + rust-stable extension and installed with its .desktop / AppStream files.
+# GNOME SDK + rust-stable extension and installed with its .desktop / AppStream files.
 #
 #   cd lts_harness/tauri
 #   flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-#   flatpak install --user -y flathub org.freedesktop.Sdk//24.08 org.freedesktop.Sdk.Extension.rust-stable//24.08 org.freedesktop.Platform//24.08
+#   flatpak install --user -y flathub org.gnome.Sdk//51 org.freedesktop.Sdk.Extension.rust-stable//26.08 org.gnome.Platform//51
 #   flatpak-builder --user --install --force-clean flatpak/build-dir flatpak/com.faddat.leftafewthingsout.yml
 #   flatpak run com.faddat.leftafewthingsout
 #
@@ -14,9 +14,11 @@
 # service the app falls back to a 0600 file in its own data dir.
 
 app-id: com.faddat.leftafewthingsout
-runtime: org.freedesktop.Platform
-runtime-version: '24.08'
-sdk: org.freedesktop.Sdk
+# GNOME supplies GTK3/WebKitGTK required by the Tauri Linux backend.
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+command: leftafewthingsout-app
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
 
@@ -32,6 +34,7 @@ build-options:
 
 finish-args:
   - --share=network
+  - --share=ipc
   - --socket=wayland
   - --socket=fallback-x11
   - --device=dri
@@ -46,10 +49,16 @@ modules:
         path: ..
         skip:
           - target
+          - .flatpak-builder
           - flatpak/build-dir
           - flatpak/.flatpak-builder
           - flatpak/repo
     build-commands:
+      - pkg-config --exists gtk+-3.0 webkit2gtk-4.1
+      # This local/CI manifest permits networked fetching. Populate a cold
+      # CARGO_HOME from the checked-in lockfile before the frozen build.
+      # Flathub submission would instead need vendored cargo-sources.json.
+      - cargo --color never fetch --locked
       - cargo --color never build --release --frozen -p leftafewthingsout-app
       - install -Dm755 target/release/leftafewthingsout-app -t /app/bin
       - install -Dm644 flatpak/com.faddat.leftafewthingsout.desktop -t /app/share/applications

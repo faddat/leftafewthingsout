@@ -451,14 +451,18 @@ pub fn render_with_refresh(d: &Value, period: &str, live: bool) -> String {
         let _=write!(out,"<a class=\"receipt-row\" href=\"https://lefttosolve.com/p/{}\" target=\"_blank\" rel=\"noopener\"><span class=\"pid\">{}</span><time>{}</time><span class=\"seq\">#{}</span></a>",url(&id),esc(&id),age(&r["ts"]),esc(&txt(&r["seq"])));
     }
     raw(&mut m, "receiptList", out);
-    let peers = d["peers"].as_object();
+    let fleet = &d["fleet"];
     let online = d["iroh_ok"].as_bool().unwrap_or(false);
-    let total = peers.map_or(0, |v| v.len());
+    let total = fleet["online"].as_u64().unwrap_or_default();
+    let summary = match fleet["expected"].as_u64() {
+        Some(expected) => format!("{total} of {expected} machines online"),
+        None => format!("{total} machines online"),
+    };
     put(
         &mut m,
         "stageNetTitle",
         format!(
-            "IROH MESH · HUB {} · {total} REPORTED PEERS",
+            "IROH MESH · HUB {} · {summary}",
             if online { "REACHABLE" } else { "UNAVAILABLE" }
         ),
     );
@@ -471,7 +475,7 @@ pub fn render_with_refresh(d: &Value, period: &str, live: bool) -> String {
             "RTT unavailable".into()
         },
     );
-    put(&mut m, "peerCountBadge", format!("{total} reported peers"));
+    put(&mut m, "peerCountBadge", summary);
     put(
         &mut m,
         "irohBadge",
@@ -482,14 +486,25 @@ pub fn render_with_refresh(d: &Value, period: &str, live: bool) -> String {
         },
     );
     let mut out = String::new();
-    if let Some(peers) = peers {
-        for name in peers.keys() {
+    if let Some(machines) = fleet["machines"].as_object() {
+        for (name, machine) in machines {
+            let (color, status) = if machine["online"] == true {
+                ("#34d399", "online")
+            } else {
+                ("#94a3b8", "stale")
+            };
             let _ = write!(
                 out,
-                "<div><b style=\"color:#34d399\">●</b> {} ↔ Linux .214 · Iroh QUIC</div>",
-                esc(name)
+                "<div><b style=\"color:{color}\">●</b> {} · {} · {status} · CPU {} · GPU {} · RAM {}</div>",
+                esc(name), esc(&txt(&machine["role"])),pct(&machine["cpu_pct"]),pct(&machine["gpu_pct"]),pct(&machine["ram_used_pct"])
             );
         }
+    }
+    if let Some(missing) = fleet["missing"].as_u64().filter(|n| *n > 0) {
+        let _ = write!(
+            out,
+            "<div style=\"color:#fbbf24\">Missing from live telemetry: {missing}</div>"
+        );
     }
     for p in rows(&p["public_nodes"]) {
         let _ = write!(
@@ -767,7 +782,7 @@ fn topology(d: &Value) -> String {
         Node {
             x: 570.0,
             y: 270.0,
-            label: "Linux .214 Hub".into(),
+            label: hub["host"].as_str().unwrap_or("Linux hub").into(),
             sub: format!(
                 "Load {} / {} cores",
                 txt(&hub["loadavg"][0]),

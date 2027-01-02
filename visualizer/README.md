@@ -65,3 +65,12 @@ Telemetry is collected on demand and cached briefly. In-memory history contains
 up to 120 requested Mac utilization samples and resets when the server restarts.
 The dashboard reports local state and public data; it does not start jobs or submit
 proofs. Checkpoint cursors and screening progress are not proof verification.
+
+## Physical fleet inventory
+
+Set `SWARM_EXPECTED_MACHINES=4` to show the count against a four-machine fleet.
+The optional target includes the local signer and the hub. The `fleet` object
+in /api/state keeps the raw peer ID count separately, combines the local
+macOS hostname with the signer's dashboard name, and counts the Linux hub
+once. Missing capacity is a count, without an inferred identity or utilization.
+The signer uses local samples. Workers need a fresh heartbeat to count as online.

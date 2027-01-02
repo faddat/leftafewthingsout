@@ -121,7 +121,7 @@ fn normalized_peers(hub: &Value, at: f64) -> serde_json::Map<String, Value> {
                 .as_f64()
                 .filter(|v| v.is_finite() && *v >= 0.);
             let total = raw["ram_gib"].as_f64().filter(|v| v.is_finite() && *v > 0.);
-            if fields["ram_used_pct"].is_null() {
+            if fields.get("ram_used_pct").is_none_or(Value::is_null) {
                 fields.insert(
                     "ram_used_pct".into(),
                     json!(used
@@ -134,6 +134,62 @@ fn normalized_peers(hub: &Value, at: f64) -> serde_json::Map<String, Value> {
         peers.insert(name.clone(), Value::Object(fields));
     }
     peers
+}
+
+const LOCAL_MAC: &str = "macbook-m2-max";
+
+// The signer reports both through the visualizer and the hostname-based client.
+// Never infer identity from similar hardware or from CPU usage.
+fn inventory(
+    peers: &mut serde_json::Map<String, Value>,
+    mac: &Value,
+    hub: &Value,
+    hostname: &str,
+    expected: Option<usize>,
+) -> Value {
+    let raw_count = peers.len();
+    let short = hostname.trim().trim_end_matches(".local");
+    let hub_name = hub["host"].as_str().filter(|s| !s.is_empty());
+    let mut aliases = Vec::new();
+    peers.retain(|name, peer| {
+        if Some(name.as_str()) == hub_name {
+            return false;
+        }
+        let local = !short.is_empty()
+            && name.trim_end_matches(".local").eq_ignore_ascii_case(short)
+            && matches!(peer["os"].as_str(), Some("darwin" | "macos"));
+        if local && name != LOCAL_MAC {
+            aliases.push(name.clone());
+            return false;
+        }
+        true
+    });
+    let mut machines = serde_json::Map::new();
+    machines.insert(
+        LOCAL_MAC.into(),
+        json!({"role":"signer","online":true,
+        "aliases":aliases,"cpu_pct":mac["cpu_busy_pct"],"gpu_pct":mac["gpu_pct"],
+        "ram_used_pct":mac["ram_used_pct"],"cpu_cores":mac["cpu_cores"]}),
+    );
+    if let Some(name) = hub_name {
+        machines.insert(
+            name.into(),
+            json!({"role":"hub","online":hub["telemetry_stale"]==false,
+            "cpu_pct":hub["cpu_busy_pct"],"gpu_pct":hub["gpu_pct"],
+            "ram_used_pct":hub["ram_used_pct"],"cpu_cores":hub["cpu_cores"]}),
+        );
+    }
+    for (name, p) in peers.iter().filter(|(name, _)| name.as_str() != LOCAL_MAC) {
+        machines.insert(
+            name.clone(),
+            json!({"role":"worker","online":p["online"]==true,
+            "cpu_pct":p["cpu_busy_pct"].as_f64().or_else(||p["cpu_pct"].as_f64()),
+            "gpu_pct":p["gpu_pct"],"ram_used_pct":p["ram_used_pct"],"cpu_cores":p["cpu_cores"]}),
+        );
+    }
+    let online = machines.values().filter(|m| m["online"] == true).count();
+    json!({"machines":machines,"online":online,"reported_peer_ids":raw_count,
+        "expected":expected,"missing":expected.map(|n|n.saturating_sub(online))})
 }
 
 fn now() -> f64 {
@@ -378,7 +434,7 @@ impl State {
     fn hub(&mut self, mac: &Value) -> Value {
         if now() - self.heartbeat >= 12. {
             self.heartbeat = now();
-            let body = json!({"peer":"macbook-m2-max","os":"macos","cpu_cores":mac["cpu_cores"],"ram_gib":mac["ram_total_gib"],"cpu_busy_pct":mac["cpu_busy_pct"],"gpu":"Apple M2 Max Metal","load_1m":mac["loadavg"][0],"load_per_core_pct":mac["load_per_core_pct"],"ram_used_pct":mac["ram_used_pct"],"gpu_pct":mac["gpu_pct"],"nvme_cur":mac["nvme_cur"],"mitm_f":mac["mitm_f"],"status":if mac["cpu_worker_active"]==true||mac["gpu_active"]==true{"computing"}else{"connected"}});
+            let body = json!({"peer":"macbook-m2-max","os":"macos","cpu_cores":mac["cpu_cores"],"ram_gib":mac["ram_total_gib"],"cpu_sample_seconds":mac["cpu_sample_seconds"],"cpu_busy_pct":mac["cpu_busy_pct"],"gpu":"Apple M2 Max Metal","load_1m":mac["loadavg"][0],"load_per_core_pct":mac["load_per_core_pct"],"ram_used_pct":mac["ram_used_pct"],"gpu_pct":mac["gpu_pct"],"nvme_cur":mac["nvme_cur"],"mitm_f":mac["mitm_f"],"status":if mac["cpu_worker_active"]==true||mac["gpu_active"]==true{"computing"}else{"connected"}});
             let _ = self
                 .client
                 .post("http://127.0.0.1:7420/heartbeat")
@@ -520,7 +576,7 @@ impl State {
         }
         let mac = self.mac();
         let hub = self.hub(&mac);
-        let peers = normalized_peers(&hub, now());
+        let mut peers = normalized_peers(&hub, now());
         let leaderboard = if hub["ok"] == true {
             self.client
                 .get("http://127.0.0.1:7420/public/leaderboard")
@@ -650,6 +706,17 @@ impl State {
         let gpu_active = status["gpu"]["stale"] == false;
         let cpu_active = status["cpu"]["stale"] == false;
         let linux = json!({"host":h["host"],"cpu_cores":cores,"cpu_busy_pct":h["cpu_pct"],"telemetry_stale":!hub_fresh,"sample_age_seconds":sample_age,"cpu_scope":"whole host, all jobs","gpu_scope":"whole device, all jobs","gpu_process_scope":"lts-gpu DRM engine-time share; not whole-device utilization","cpu_sample_seconds":h["cpu_sample_seconds"],"cpu_source":h["cpu_source"],"loadavg":load,"load_per_core_pct":load_pct,"ram_total_gib":total,"ram_used_gib":used,"ram_available_gib":avail,"ram_cached_gib":cached,"ram_used_pct":used.zip(total.filter(|t|*t>0.)).map(|(u,t)|round(u/t*100.,1)),"gpu_name":"Intel GPU","gpu_pct":h["gpu_pct"],"gpu_process":h["gpu_process"],"gpu_active":gpu_active,"cpu_worker_active":cpu_active,"ram_worker_active":status["ram"]["active"]==true,"mixed_worker_active":status["mixed"]["active"]==true,"gpu_a000215":null,"gpu_a085053":null,"package_celsius":h["package_celsius"],"mitm_f":if status["ram"]["stale"]==false{workers["ram"]["f"].clone()}else{Value::Null},"engines":engines,"engine_status":h["engine_status"],"rust_workers":workers,"rust_worker_status":status});
+        let expected = std::env::var("SWARM_EXPECTED_MACHINES")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|n| *n > 0);
+        let fleet = inventory(
+            &mut peers,
+            &mac,
+            &linux,
+            &command("hostname", &[]),
+            expected,
+        );
         let (count, recent, activity) = receipts(
             &self
                 .harness
@@ -662,7 +729,7 @@ impl State {
         if self.history.len() > 120 {
             self.history.remove(0);
         }
-        let data = json!({"history":self.history,"ts":ts as u64,"iroh_ok":hub["ok"]==true,"iroh_rtt_ms":hub["rtt_ms"],"iroh_version":hub["version"].as_str().unwrap_or("2.0"),"leases_issued":hub["leases_issued"].as_u64().unwrap_or(0),"hits_count":hub["hits_count"].as_u64().unwrap_or(0),"peers":peers,"linux214":linux,"macbook":mac,"mac_worker":self.worker_stats(),"total_receipts":count,"recent_receipts":recent,"workers":self.workers(),"pareto":pareto,"v2_summary":summary,"activity":activity,"feeds":self.feeds.lock().unwrap().clone(),"public_protocol":public});
+        let data = json!({"fleet":fleet,"history":self.history,"ts":ts as u64,"iroh_ok":hub["ok"]==true,"iroh_rtt_ms":hub["rtt_ms"],"iroh_version":hub["version"].as_str().unwrap_or("2.0"),"leases_issued":hub["leases_issued"].as_u64().unwrap_or(0),"hits_count":hub["hits_count"].as_u64().unwrap_or(0),"peers":peers,"linux214":linux,"macbook":mac,"mac_worker":self.worker_stats(),"total_receipts":count,"recent_receipts":recent,"workers":self.workers(),"pareto":pareto,"v2_summary":summary,"activity":activity,"feeds":self.feeds.lock().unwrap().clone(),"public_protocol":public});
         self.cached = Some((ts, data.clone()));
         data
     }
@@ -910,4 +977,52 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod inventory_tests {
+    use super::*;
+    #[test]
+    fn aliases_and_hub_are_counted_once() {
+        let raw = json!({"ok":true,"peers":{
+            "macbook-m2-max":{"os":"macos","last_seen":100},
+            "Jacobs-MacBook-Pro-2":{"os":"darwin","last_seen":100,"cpu_pct":99.5},
+            "jacob":{"os":"linux","last_seen":100},
+            "onnig":{"os":"linux","last_seen":100},
+            "old":{"os":"linux","last_seen":1}
+        }});
+        let mut peers = normalized_peers(&raw, 102.);
+        let fleet = inventory(
+            &mut peers,
+            &json!({"cpu_busy_pct":34}),
+            &json!({"host":"onnig","telemetry_stale":false}),
+            "Jacobs-MacBook-Pro-2.local\n",
+            Some(4),
+        );
+        assert_eq!(fleet["online"], 3);
+        assert_eq!(fleet["missing"], 1);
+        assert_eq!(fleet["machines"][LOCAL_MAC]["cpu_pct"], 34);
+        assert_eq!(fleet["machines"]["old"]["online"], false);
+        assert!(!peers.contains_key("Jacobs-MacBook-Pro-2"));
+        assert!(!peers.contains_key("onnig"));
+    }
+    #[test]
+    fn distinct_hosts_with_identical_specs_stay_distinct() {
+        let mut peers = serde_json::Map::new();
+        for host in ["other-mac", "other-mac-2"] {
+            peers.insert(
+                host.into(),
+                json!({"os":"darwin","online":true,"cpu_cores":12,"ram_gib":64}),
+            );
+        }
+        let fleet = inventory(
+            &mut peers,
+            &json!({"cpu_cores":12,"ram_total_gib":64}),
+            &Value::Null,
+            "local",
+            None,
+        );
+        assert_eq!(fleet["online"], 3);
+        assert_eq!(fleet["missing"], Value::Null);
+    }
 }

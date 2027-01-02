@@ -136,6 +136,14 @@ fn fee_recipient() -> Value {
 fn home() -> PathBuf {
     PathBuf::from(env::var("HOME").unwrap_or_else(|_| ".".into()))
 }
+#[cfg(not(unix))]
+fn hostname() -> String {
+    env::var("COMPUTERNAME")
+        .ok()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "unknown".into())
+}
+#[cfg(unix)]
 fn hostname() -> String {
     let mut b = [0u8; 256];
     unsafe {
@@ -364,10 +372,19 @@ fn worker_cursors(v: &mut Value) {
     }
 }
 
-fn telemetry() -> Value {
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn load_averages() -> Vec<f64> {
     let mut loads = [0f64; 3];
     let count = unsafe { libc::getloadavg(loads.as_mut_ptr(), 3) };
-    let mut v = json!({"host":hostname(),"ts":now(),"loadavg":if count>0{loads[..count as usize].to_vec()}else{vec![]},"engines":{}});
+    loads[..count.clamp(0, 3) as usize].to_vec()
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn load_averages() -> Vec<f64> {
+    // Preserve the unavailable-sensor representation on platforms without getloadavg.
+    Vec::new()
+}
+fn telemetry() -> Value {
+    let mut v = json!({"host":hostname(),"ts":now(),"loadavg":load_averages(),"engines":{}});
     if let Ok(t) = fs::read_to_string("/proc/meminfo") {
         let mut mem = json!({});
         for l in t.lines() {
@@ -1251,6 +1268,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_telemetry_preserves_missing_load_samples() {
+        assert!(!hostname().is_empty());
+        let loads = load_averages();
+        assert!(loads.len() <= 3);
+        #[cfg(windows)]
+        assert!(loads.is_empty());
+    }
 
     /// A hub with its own empty data directory and a known coordinator secret.
     fn test_hub(tag: &str) -> Hub {

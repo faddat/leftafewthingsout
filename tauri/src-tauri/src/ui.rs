@@ -1282,10 +1282,11 @@ mod handler_tests {
         assert!(redirect.contains("overrides"));
         assert!(state.accounts.snapshot().is_empty());
         let (_, redirect) = post(&app, "/accounts/add/do", "provider=openrouter&model=openrouter%2Ffree&credential=sk-or-test-key&label=Free");
-        assert!(redirect.contains("Saved+account"), "{redirect}");
+        assert!(redirect.contains("Saved%20account"), "{redirect}");
         let accounts = state.accounts.snapshot();
         assert_eq!(accounts.len(), 1);
         assert_eq!(accounts[0].model, "openrouter/free");
+        assert!(crate::llm::free_eligible(&accounts[0]));
         assert!(accounts[0].base_url.is_none());
         let (_, html) = get(&app, "/accounts");
         assert!(!html.contains("sk-or-test-key"));

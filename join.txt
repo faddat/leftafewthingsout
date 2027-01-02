@@ -1,3 +1,3 @@
 Public Iroh invite and connection instructions
 https://github.com/faddat/leftafewthingsout#join-as-a-public-node
-https://github.com/faddat/leftafewthingsout/releases/download/public-iroh-v1/join.txt
+https://github.com/faddat/leftafewthingsout/releases/download/public-iroh-v2/join.txt

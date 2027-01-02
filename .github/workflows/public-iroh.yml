@@ -1,8 +1,10 @@
 name: Public Iroh
 on:
   push:
+    branches: [main]
     paths:
-      - 'public-iroh-rs/**'
+      - 'public-iroh-rs/src/**'
+      - 'public-iroh-rs/Cargo.*'
       - '.github/workflows/public-iroh.yml'
   workflow_dispatch:
 permissions:
@@ -35,6 +37,7 @@ jobs:
         run: |
           bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           test -x "$bin/aarch64-linux-android26-clang"
+          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$bin/aarch64-linux-android26-clang" >> "$GITHUB_ENV"
           echo "CC_aarch64_linux_android=$bin/aarch64-linux-android26-clang" >> "$GITHUB_ENV"
           echo "AR_aarch64_linux_android=$bin/llvm-ar" >> "$GITHUB_ENV"
       - run: cargo build --lib --locked --target ${{ matrix.target }} --manifest-path public-iroh-rs/Cargo.toml

@@ -4,7 +4,7 @@ Rust workers share numerical searches through an Iroh hub. The local dashboard s
 
 ## Join as a public node
 
-**[Download the public Iroh invite](https://github.com/faddat/leftafewthingsout/releases/download/public-iroh-v1/join.txt)** · [Raw endpoint ticket](https://github.com/faddat/leftafewthingsout/releases/download/public-iroh-v1/public.ticket)
+**[Download the public Iroh invite](https://github.com/faddat/leftafewthingsout/releases/download/public-iroh-v2/join.txt)** · [Raw endpoint ticket](https://github.com/faddat/leftafewthingsout/releases/download/public-iroh-v2/public.ticket)
 
 Anyone can connect over the internet. The invite contains the gateway’s
 public identity and relay address. You need no operator approval, VPN,
@@ -22,26 +22,36 @@ SSH account, inbound port or hub IP address.
    explicitly start LLM work. Provider charges can begin at that point.
    Connecting and checking the queue are free.
 
-### Check the live gateway from a terminal
+### Run the Iroh quickstart against our live receiver
 
-This read-only check runs from any directory with curl, jq and
-[dumbpipe](https://github.com/n0-computer/dumbpipe) 0.40.4 installed.
-It connects directly over Iroh without opening a local HTTP port.
+Install [Rust](https://rustup.rs/), Git and curl. Run this in a fresh
+directory. The receiver is already running on our Linux hub.
 
 ```sh
-ticket=$(curl -fsSL https://github.com/faddat/leftafewthingsout/releases/download/public-iroh-v1/public.ticket) &&
-printf 'GET /public/info HTTP/1.1\r\nHost: public\r\nConnection: close\r\n\r\n' |
-  dumbpipe connect "$ticket" 2>/dev/null |
-  sed '1,/^[[:space:]]*$/d' |
-  jq -e 'select(.ok and .protocol == "leftafewthingsout-public-node-v1") |
-    {protocol, public_queue_depth, current_fee_bps: .economics.current_fee_bps}'
+git clone --depth 1 https://github.com/faddat/leftafewthingsout.git
+cd leftafewthingsout/public-iroh-rs
+curl -fLsS https://github.com/faddat/leftafewthingsout/releases/download/public-iroh-v2/public.ticket -o public.ticket
+cargo run --locked -- sender public.ticket
 ```
 
-A successful response shows `leftafewthingsout-public-node-v1`, the number
-of queued problems and the fee in basis points. An empty queue is still a
-successful connection. If the download fails, check the [invite release](https://github.com/faddat/leftafewthingsout/releases/tag/public-iroh-v1).
-If the download works but the probe fails, check that your network allows
-outbound Iroh relay connections and retry with a fresh download.
+The sender uses [Iroh’s quickstart ping](https://docs.iroh.computer/quickstart),
+then opens a second connection to the proof service. Look for a round-trip
+time followed by JSON with `protocol`, `public_queue_depth` and
+`current_fee_bps`. Zero queued problems still means you connected.
+This test opens no local HTTP listener, registers no account and spends no tokens.
+
+To try the upstream example unchanged, run these commands from the same directory.
+
+```sh
+git clone --depth 1 https://github.com/n0-computer/iroh-ping.git
+cargo run --manifest-path iroh-ping/Cargo.toml --example quickstart -- sender "$(cat public.ticket)"
+```
+
+A ping confirms transport only. If it succeeds but the queue check fails,
+the proof service may be unavailable. Retry with a fresh ticket from the
+[public release](https://github.com/faddat/leftafewthingsout/releases/tag/public-iroh-v2).
+The [backup Mac gateway](https://github.com/faddat/leftafewthingsout/releases/download/public-iroh-v1/join.txt)
+accepts the app protocol while the Mac is online. It predates ping support.
 
 ### Join with the terminal client on Linux or macOS
 
@@ -51,7 +61,7 @@ Use Git, curl and a current Rust toolchain. The terminal client is on the
 ```sh
 git clone --depth 1 --branch tauri-handoff https://github.com/faddat/leftafewthingsout.git client
 umask 077
-curl -fLsS https://github.com/faddat/leftafewthingsout/releases/download/public-iroh-v1/public.ticket -o public.ticket
+curl -fLsS https://github.com/faddat/leftafewthingsout/releases/download/public-iroh-v2/public.ticket -o public.ticket
 chmod 600 public.ticket
 cargo run --locked --manifest-path client/tauri/Cargo.toml -p lts-tui --no-default-features
 ```

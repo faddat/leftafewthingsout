@@ -1,0 +1,19 @@
+[Unit]
+Description=Private numerical fleet Iroh transport
+Wants=lafto-hub.service
+After=lafto-hub.service network-online.target iroh-private-hub-v2.service
+Conflicts=iroh-private-hub-v2.service
+ConditionPathExists=%h/.config/leftafewthingsout/hub-v2.env
+
+[Service]
+EnvironmentFile=%h/.config/leftafewthingsout/hub-v2.env
+ExecStart=%h/.local/bin/dumbpipe listen-tcp --host 127.0.0.1:7420
+StandardOutput=null
+StandardError=null
+UMask=0077
+NoNewPrivileges=yes
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

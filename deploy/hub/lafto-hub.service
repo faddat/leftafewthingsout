@@ -1,0 +1,15 @@
+[Unit]
+Description=LeftAFewThingsOut proof and work coordinator
+Conflicts=lts-rust-hub-v31.service lts-rust-hub.service
+After=lts-rust-hub-v31.service lts-rust-hub.service
+ConditionPathExists=%h/.config/leftafewthingsout/coordinator_secret.txt
+
+[Service]
+ExecStart=%h/.local/bin/lafto-hub --bind 127.0.0.1 --port 7420
+UMask=0077
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

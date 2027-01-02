@@ -1,6 +1,6 @@
 [Unit]
 Description=LeftAFewThingsOut public proof gateway
-After=network-online.target lts-rust-hub.service
+After=network-online.target lafto-hub.service
 
 [Service]
 ExecStart=%h/.local/bin/lafto-public receiver %h/.local/share/lafto-public 7420

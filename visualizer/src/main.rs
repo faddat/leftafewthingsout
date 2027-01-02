@@ -16,6 +16,18 @@ use std::{
 // Allow two 30-second dashboard refresh intervals plus collection latency.
 const MAX_SAMPLE_SECONDS: f64 = 75.;
 
+fn hub_port(configured: Option<&str>) -> u16 {
+    configured
+        .and_then(|value| value.parse::<u16>().ok())
+        .filter(|port| *port != 0)
+        .unwrap_or(7420)
+}
+
+fn hub_url(path: &str) -> String {
+    let configured = std::env::var("LTS_HUB_PORT").ok();
+    format!("http://127.0.0.1:{}{path}", hub_port(configured.as_deref()))
+}
+
 // Worker heartbeats arrive every 15 seconds. Preserve their fields (including
 // Jacob's worker mode and host metrics), but never expose old readings as live.
 fn normalized_peers(hub: &Value, at: f64) -> serde_json::Map<String, Value> {
@@ -437,7 +449,7 @@ impl State {
             let body = json!({"peer":"macbook-m2-max","os":"macos","cpu_cores":mac["cpu_cores"],"ram_gib":mac["ram_total_gib"],"cpu_sample_seconds":mac["cpu_sample_seconds"],"cpu_busy_pct":mac["cpu_busy_pct"],"gpu":"Apple M2 Max Metal","load_1m":mac["loadavg"][0],"load_per_core_pct":mac["load_per_core_pct"],"ram_used_pct":mac["ram_used_pct"],"gpu_pct":mac["gpu_pct"],"nvme_cur":mac["nvme_cur"],"mitm_f":mac["mitm_f"],"status":if mac["cpu_worker_active"]==true||mac["gpu_active"]==true{"computing"}else{"connected"}});
             let _ = self
                 .client
-                .post("http://127.0.0.1:7420/heartbeat")
+                .post(hub_url("/heartbeat"))
                 .timeout(Duration::from_millis(1500))
                 .json(&body)
                 .send();
@@ -445,7 +457,7 @@ impl State {
         let start = Instant::now();
         match self
             .client
-            .get("http://127.0.0.1:7420/health")
+            .get(hub_url("/health"))
             .timeout(Duration::from_secs(2))
             .send()
             .and_then(|r| r.error_for_status())
@@ -579,7 +591,7 @@ impl State {
         let mut peers = normalized_peers(&hub, now());
         let leaderboard = if hub["ok"] == true {
             self.client
-                .get("http://127.0.0.1:7420/public/leaderboard")
+                .get(hub_url("/public/leaderboard"))
                 .timeout(Duration::from_millis(1500))
                 .send()
                 .and_then(|r| r.error_for_status())
@@ -982,6 +994,14 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 #[cfg(test)]
 mod inventory_tests {
     use super::*;
+    #[test]
+    fn hub_port_accepts_private_tunnel_and_defaults_invalid_values() {
+        assert_eq!(hub_port(Some("7421")), 7421);
+        assert_eq!(hub_port(Some("65535")), 65535);
+        for value in [None, Some(""), Some("0"), Some("65536"), Some("invalid")] {
+            assert_eq!(hub_port(value), 7420);
+        }
+    }
     #[test]
     fn aliases_and_hub_are_counted_once() {
         let raw = json!({"ok":true,"peers":{

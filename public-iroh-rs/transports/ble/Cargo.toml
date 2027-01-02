@@ -1,0 +1,28 @@
+[package]
+name = "lafto-ble"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+license = "AGPL-3.0-or-later"
+description = "BLE-only Iroh endpoint adapter"
+
+[workspace]
+
+[features]
+default = []
+gateway = ["dep:public-iroh", "dep:tokio"]
+
+[[bin]]
+name = "lafto-ble"
+path = "src/main.rs"
+required-features = ["gateway"]
+
+[dependencies]
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring-ml-kem", "unstable-custom-transports"] }
+iroh-ble-transport = "=0.6.0"
+public-iroh = { path = "../..", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"], optional = true }
+
+[lints.rust]
+unsafe_code = "forbid"

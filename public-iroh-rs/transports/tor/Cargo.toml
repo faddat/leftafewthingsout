@@ -1,0 +1,15 @@
+[package]
+name = "lafto-tor"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Tor-only Iroh transport for the public proof gateway"
+
+[dependencies]
+iroh = { version = "1.7", default-features = false, features = ["tls-ring-ml-kem", "unstable-custom-transports"] }
+iroh-tor-transport = "0.1"
+public-iroh = { path = "../.." }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+
+[profile.dev]
+debug = 0

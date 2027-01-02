@@ -150,11 +150,30 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - uses: android-actions/setup-android@v3
-      - name: Install Android SDK and NDK
+      - name: Configure preinstalled Android SDK and install NDK
+        shell: bash
         run: |
-          sdkmanager "platform-tools" "build-tools;36.0.0" "ndk;29.0.14206865"
-          echo "NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_ROOT" ]; then
+            echo "Android SDK not found at $SDK_ROOT"
+            exit 1
+          fi
+          CMDLINE_BIN="$SDK_ROOT/cmdline-tools/latest/bin"
+          if [ ! -x "$CMDLINE_BIN/sdkmanager" ]; then
+            CMDLINE_BIN="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 2 -type d -name bin | sort -V | tail -n 1)"
+          fi
+          if [ ! -x "$CMDLINE_BIN/sdkmanager" ]; then
+            echo "sdkmanager not found under $SDK_ROOT/cmdline-tools"
+            exit 1
+          fi
+          echo "$CMDLINE_BIN" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          export PATH="$CMDLINE_BIN:$SDK_ROOT/platform-tools:$PATH"
+          yes | sdkmanager --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          sdkmanager --sdk_root="$SDK_ROOT" "platform-tools" "build-tools;36.0.0" "ndk;29.0.14206865"
+          echo "NDK_HOME=$SDK_ROOT/ndk/29.0.14206865" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
@@ -176,7 +195,7 @@ jobs:
             echo "Could not determine the generated Android compileSdk."
             exit 1
           fi
-          sdkmanager "platforms;android-$compile_sdk"
+          sdkmanager --sdk_root="$ANDROID_HOME" "platforms;android-$compile_sdk"
         working-directory: tauri
       - name: Build APK and AAB (unsigned)
         run: |

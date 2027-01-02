@@ -63,6 +63,11 @@ keyring = "4"
 [target.'cfg(target_os = "android")'.dependencies]
 keyring = { version = "4", features = ["android-native-keyring-store"] }
 
+# apple-native-keyring-store requires the `protected` feature on iOS; keyring's default `v1`
+# feature only enables `keychain`.
+[target.'cfg(target_os = "ios")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["protected"] }
+
 [dev-dependencies]
 last-math-core = { path = "../crates/last-math-core", default-features = false, features = ["test-support"] }
 tempfile = "3"

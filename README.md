@@ -12,10 +12,10 @@ SSH account, inbound port or hub IP address.
 
 ### In the app
 
-1. Open the downloaded `join.txt` as text. Copy the entire line beginning
-   with `leftafewthingsout://connect`.
-2. Open **Iroh**, paste the line and choose **Connect**. If the client asks
-   for an endpoint ticket, paste the contents of `public.ticket` instead.
+1. On **Status** or **Iroh**, select **Join public network**. The app
+   checks the downloaded invite and confirms the gateway serves public traffic.
+2. If your app lacks the button, download the invite above, open it as text
+   and paste the complete line on **Iroh**. Choose **Connect**.
 3. Open **Hub** and check the queue and current fee. Register your public
    handle once. Keep the same client profile so you retain your credential.
 4. To contribute proofs, configure your model account on your device and
@@ -55,21 +55,17 @@ accepts the app protocol while the Mac is online. It predates ping support.
 
 ### Join with the terminal client on Linux or macOS
 
-Use Git, curl and a current Rust toolchain. The terminal client is on the
-`tauri-handoff` branch. Run these commands in a new directory.
+With Git and Rust installed, run these commands from a new directory.
 
 ```sh
-git clone --depth 1 --branch tauri-handoff https://github.com/faddat/leftafewthingsout.git client
-umask 077
-curl -fLsS https://github.com/faddat/leftafewthingsout/releases/download/public-iroh-v2/public.ticket -o public.ticket
-chmod 600 public.ticket
+git clone --depth 1 https://github.com/faddat/leftafewthingsout.git client
 cargo run --locked --manifest-path client/tauri/Cargo.toml -p lts-tui --no-default-features
 ```
 
 At the `lts>` prompt, enter these commands one at a time.
 
 ```text
-connect public.ticket lafto
+join-public
 status
 refresh
 ```

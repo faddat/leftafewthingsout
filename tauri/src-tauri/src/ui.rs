@@ -42,9 +42,14 @@ pub fn respond<R: tauri::Runtime>(app: &tauri::AppHandle<R>, request: Request<Ve
     if !matches!(method.as_str(), "GET" | "POST" | "HEAD") {
         return Response::builder().status(405).body(b"Method not allowed".to_vec()).unwrap();
     }
+    // Desktop joins require a form POST; Android's custom protocol uses explicit GET forms.
+    // HEAD and navigation/reload requests must never start gateway discovery.
+    let blocked_join = path == "/iroh/join-public" &&
+        (method == "HEAD" || (!cfg!(target_os = "android") && method != "POST"));
     // Path only — query strings may carry tickets or callback codes.
     log::info!("ui {method} {path}");
-    let page = route(state.inner(), app, &path, &fields);
+    let page = if blocked_join { redirect("/iroh/join-status") }
+        else { route(state.inner(), app, &path, &fields) };
     Response::builder()
         .status(page.status)
         .header("Content-Type", "text/html; charset=utf-8")
@@ -267,6 +272,8 @@ fn route<R: tauri::Runtime>(state: &Arc<AppState>, app: &tauri::AppHandle<R>, pa
         }
         "/models" => models_page(&f),
         "/iroh" => iroh_page(state, &f),
+        "/iroh/join-public" => public_join(state, &f),
+        "/iroh/join-status" => public_join_page(state, &f),
         "/iroh/connect" => iroh_connect(state, &f),
         "/iroh/disconnect" => {
             state.mesh.stop_tunnel();
@@ -304,6 +311,7 @@ fn status_page(state: &Arc<AppState>, f: &Fields) -> Page {
     let active = snapshot.accounts_ready;
 
     let mut body = flash_with(state, f);
+    body.push_str(&public_join_card(state));
     body.push_str("<div class=\"grid\">");
     body.push_str(&kpi(if running { "RUNNING" } else { "idle" }, "contribution"));
     body.push_str(&kpi(stats.as_ref().map(|s| s.scale.clone().unwrap_or_default()).unwrap_or_else(|| "—".into()), "scale"));
@@ -718,6 +726,7 @@ fn iroh_summary(mesh: &crate::mesh::MeshStatus) -> String {
 fn iroh_page(state: &Arc<AppState>, f: &Fields) -> Page {
     let mesh = state.mesh.status();
     let mut body = flash_with(state, f);
+    body.push_str(&public_join_card(state));
     body.push_str("<section><h2>Iroh QUIC mesh</h2>");
     body.push_str(&iroh_summary(&mesh));
     if let Some(t) = &mesh.ticket_redacted {
@@ -746,6 +755,51 @@ fn iroh_page(state: &Arc<AppState>, f: &Fields) -> Page {
         gateway = mesh.gateway_ticket.as_deref().map(|t| format!("<p>This device's ticket (share it):</p><pre>{}</pre>", escape(t))).unwrap_or_default()
     ));
     html(200, "Iroh", body, "iroh", if mesh.connected && !mesh.online { Some(5) } else { None })
+}
+
+fn public_join_card(state: &Arc<AppState>) -> String {
+    if crate::network::public_join_status(state) == crate::network::PublicJoinStatus::Connecting {
+        return "<section><h2>Joining the public network…</h2><p><a href=\"/iroh/join-status\">View connection progress</a></p></section>".into();
+    }
+    if state.hub_url().is_some() || state.hub_config().iroh_ticket.is_some() {
+        return String::new();
+    }
+    format!("<section><h2>Join the public network</h2><p>Connect through the app's trusted public Iroh gateway. Choose accounts and computing options after joining.</p>{}<input type=\"hidden\" name=\"join\" value=\"1\"><button type=\"submit\">Join public network</button></form><p class=\"small muted\">Have another hub? Manual ticket and invite connections remain available on the Iroh page.</p></section>", form_open("/iroh/join-public"))
+}
+
+fn public_join(state: &Arc<AppState>, f: &Fields) -> Page {
+    if !f.flag("join") {
+        return redirect("/iroh/join-status");
+    }
+    match crate::network::begin_public_join(state) {
+        Ok(attempt) => {
+            let state = state.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = crate::network::join_public(&state, attempt).await;
+            });
+            redirect("/iroh/join-status")
+        }
+        Err(error) => redirect(&format!("/iroh/join-status?err={}", enc(&error))),
+    }
+}
+
+fn public_join_page(state: &Arc<AppState>, f: &Fields) -> Page {
+    use crate::network::PublicJoinStatus;
+    let status = crate::network::public_join_status(state);
+    let pending = status == PublicJoinStatus::Connecting;
+    let mut body = flash_with(state, f);
+    match status {
+        PublicJoinStatus::Connecting => body.push_str("<section><h2>Joining the public network…</h2><p>Checking the gateway identity and connecting over Iroh. This page updates automatically.</p></section>"),
+        PublicJoinStatus::Joined if state.mesh.status().online && state.mesh.status().connected => body.push_str("<section><h2>Joined the public network</h2><p><a class=\"btn\" href=\"/hub\">View hub and register</a> <a class=\"btn ghost\" href=\"/start\">Choose how to contribute</a></p></section>"),
+        PublicJoinStatus::Joined => body.push_str("<section><h2>Public connection is offline</h2><p>Your public hub settings are saved. Open the Iroh page to inspect or reconnect the tunnel.</p></section>"),
+        PublicJoinStatus::Failed(error) => {
+            body.push_str(&format!("<section><h2>Could not join</h2><p class=\"bad\">{}</p></section>", escape(&error)));
+            body.push_str(&public_join_card(state));
+        }
+        PublicJoinStatus::Idle => body.push_str(&public_join_card(state)),
+    }
+    body.push_str("<p><a href=\"/iroh\">Manual connection settings</a></p>");
+    html(200, "Public network", body, "iroh", pending.then_some(2))
 }
 
 fn iroh_connect(state: &Arc<AppState>, f: &Fields) -> Page {
@@ -1020,6 +1074,45 @@ mod handler_tests {
         assert_eq!(root, html);
         let (status, _) = get(&app, "/nope");
         assert_eq!(status, 404);
+    }
+
+    #[test]
+    fn public_join_is_explicit_and_progress_page_never_starts_work() {
+        let app = app();
+        let state = app.state::<Arc<AppState>>();
+        let (_, page) = get(&app, "/status");
+        assert!(page.contains("action=\"/iroh/join-public\""));
+        assert!(page.contains("Join public network"));
+        assert!(!page.contains(crate::network::PUBLIC_TICKET_URL));
+        for _ in 0..2 {
+            let (_, progress) = get(&app, "/iroh/join-status");
+            assert!(!progress.contains("http-equiv=\"refresh\""));
+            assert_eq!(crate::network::public_join_status(&state), crate::network::PublicJoinStatus::Idle);
+            assert!(state.hub_url().is_none());
+            assert!(state.contribution().is_none());
+        }
+        let (_, redirect) = post(&app, "/iroh/join-public", "");
+        assert!(redirect.contains("url=/iroh/join-status"));
+        assert_eq!(crate::network::public_join_status(&state), crate::network::PublicJoinStatus::Idle);
+        #[cfg(not(target_os = "android"))]
+        {
+            let (_, redirect) = get(&app, "/iroh/join-public?join=1");
+            assert!(redirect.contains("url=/iroh/join-status"));
+            assert_eq!(crate::network::public_join_status(&state), crate::network::PublicJoinStatus::Idle);
+        }
+        let attempt = crate::network::begin_public_join(&state).unwrap();
+        let (_, progress) = get(&app, "/iroh/join-status");
+        assert!(progress.contains("http-equiv=\"refresh\" content=\"2\""));
+        assert!(!progress.contains("action=\"/iroh/join-public\""));
+        drop(attempt);
+        let (_, failed) = get(&app, "/iroh/join-status");
+        assert!(failed.contains("Could not join"));
+        assert!(failed.contains("action=\"/iroh/join-public\""));
+        let mut configured = state.hub_config();
+        configured.hub_url = Some("http://127.0.0.1:7420".into());
+        state.set_hub_config(configured).unwrap();
+        let (_, page) = get(&app, "/status");
+        assert!(!page.contains("action=\"/iroh/join-public\""));
     }
 
     #[test]

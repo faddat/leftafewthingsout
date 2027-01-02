@@ -11,6 +11,10 @@ commands. Use `cargo run -p lts-tui -- --snapshot` for local JSON status.
 The terminal starts idle. It skips the keychain probe and requires explicit
 `--allow-spend` for LLM work. Manage provider credentials in the desktop app.
 
+To test one configured account, run `accounts` then `smoke 1 --allow-spend`
+for the first account. The request asks for OK, caps output at 128 tokens
+and can incur provider charges. It never leases or submits a proof.
+
 Both interfaces call `crates/last-math-core` for contribution control, status,
 hub and Iroh operations. The core also compiles the backend modules still
 located in `src-tauri/src`. The terminal has no WebView dependency.
@@ -30,7 +34,12 @@ Each process owns its live counters. A snapshot cannot monitor another process.
 
 ## Join the public Iroh service
 
-Download the [public Iroh invite](https://github.com/faddat/leftafewthingsout/releases/download/public-iroh-v2/join.txt).
+On a fresh profile choose **Join public network** on Status or Iroh,
+or type `join-public` at the terminal prompt. Both call the same Rust
+code to verify the public invite and check hub health. A configured
+profile keeps its current hub.
+
+For a manual connection, download the [public Iroh invite](https://github.com/faddat/leftafewthingsout/releases/download/public-iroh-v2/join.txt).
 Open `join.txt` as text and copy its complete `leftafewthingsout://connect` line.
 In the desktop app, open **Iroh**, paste that line, select **auto** or **lafto**,
 and press **Connect**. Paste the invite contents, not the GitHub download URL:
@@ -47,7 +56,7 @@ keep its hub-issued node credential. The invite identifies the public gateway;
 it is not a provider credential and does not start a workload.
 
 For terminal onboarding, use the [public terminal instructions](../README.md#join-with-the-terminal-client-on-linux-or-macos).
-The terminal reads a local invite file with `connect FILE lafto`; it does not
+For manual setup, the terminal reads a local invite file with `connect FILE lafto`; it does not
 ask for provider API keys. Run only one interface per profile, and keep that
 process open while connected.
 

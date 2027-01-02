@@ -635,6 +635,82 @@ fn explicit_skip(text: &str) -> bool {
     without_thinking(text).trim() == "SKIP_OPEN_CONJECTURE"
 }
 
+/// A smoke call has a fixed prompt, one request and no proof/lease side effects.
+pub const SMOKE_OUTPUT_TOKENS: u32 = 128;
+
+#[derive(Debug)]
+pub struct SmokeResult {
+    pub answered_ok: bool,
+    pub tokens_used: u64,
+    pub elapsed_ms: u128,
+}
+
+fn smoke_request_body(route: &LlmRoute) -> serde_json::Value {
+    const PROMPT: &str = "Reply with exactly OK.";
+    match route.wire {
+        Wire::Anthropic => serde_json::json!({
+            "model": route.model, "max_tokens": SMOKE_OUTPUT_TOKENS,
+            "messages": [{"role": "user", "content": PROMPT}],
+        }),
+        Wire::Gemini => serde_json::json!({
+            "contents": [{"role": "user", "parts": [{"text": PROMPT}]}],
+            "generationConfig": {"maxOutputTokens": SMOKE_OUTPUT_TOKENS},
+        }),
+        Wire::OpenAiCompat | Wire::AntigravityBridge => {
+            let mut body = serde_json::json!({
+                "model": route.model,
+                "messages": [{"role": "user", "content": PROMPT}],
+            });
+            // OpenAI reasoning models require max_completion_tokens. Other
+            // compatible providers use max_tokens; rejection never retries
+            // with an uncapped request.
+            let key = if route.provider_id == "openai" {
+                "max_completion_tokens"
+            } else {
+                "max_tokens"
+            };
+            body[key] = SMOKE_OUTPUT_TOKENS.into();
+            body
+        }
+    }
+}
+
+pub async fn run_llm_smoke(route: &LlmRoute, allow_spend: bool) -> Result<SmokeResult, String> {
+    smoke_with_client(route, allow_spend, provider_http_client()).await
+}
+
+async fn smoke_with_client(
+    route: &LlmRoute,
+    allow_spend: bool,
+    client: &reqwest::Client,
+) -> Result<SmokeResult, String> {
+    if !allow_spend {
+        return Err("Smoke requires explicit --allow-spend; provider charges may apply".into());
+    }
+    let started = std::time::Instant::now();
+    let mut request = client
+        .post(&route.endpoint)
+        .timeout(Duration::from_secs(30))
+        .json(&smoke_request_body(route));
+    for (key, value) in &route.headers {
+        if !key.eq_ignore_ascii_case("content-type") {
+            request = request.header(key.as_str(), value.as_str());
+        }
+    }
+    let response = request.send().await.map_err(provider_transport_error)?;
+    if !response.status().is_success() {
+        return Err(format!("Provider HTTP {}", response.status().as_u16()));
+    }
+    let body = provider_json(response).await?;
+    let (answer, tokens_used) = parse_provider_reply(route.wire, &body);
+    Ok(SmokeResult {
+        answered_ok: !provider_reply_is_truncated(route.wire, &body)
+            && without_thinking(&answer).trim() == "OK",
+        tokens_used,
+        elapsed_ms: started.elapsed().as_millis(),
+    })
+}
+
 /// One drafting call (or repair call) against a resolved route.
 pub async fn run_llm_attempt(
     route: &LlmRoute,
@@ -1013,6 +1089,69 @@ mod tests {
         let (url, server) = loopback_response(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nshort".to_vec());
         assert!(matches!(bounded_body(client.get(url).send().await.unwrap(), 8).await, Err(BodyReadError::Transport(_))));
         server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn smoke_is_opt_in_and_uses_bounded_provider_requests() {
+        let client = provider_client_builder().no_proxy().build().unwrap();
+        for (provider, wire, response) in [
+            (
+                "anthropic",
+                Wire::Anthropic,
+                serde_json::json!({"content":[{"type":"text","text":"OK"}],"usage":{"output_tokens":1}}),
+            ),
+            (
+                "google",
+                Wire::Gemini,
+                serde_json::json!({"candidates":[{"content":{"parts":[{"text":"OK"}]}}],"usageMetadata":{"totalTokenCount":1}}),
+            ),
+            (
+                "openai",
+                Wire::OpenAiCompat,
+                serde_json::json!({"choices":[{"message":{"content":"OK"}}],"usage":{"total_tokens":1}}),
+            ),
+            (
+                "openrouter",
+                Wire::OpenAiCompat,
+                serde_json::json!({"choices":[{"message":{"content":"OK"}}],"usage":{"total_tokens":1}}),
+            ),
+            (
+                "bridge",
+                Wire::AntigravityBridge,
+                serde_json::json!({"choices":[{"message":{"content":"OK"}}],"usage":{"total_tokens":1}}),
+            ),
+        ] {
+            let json = response.to_string();
+            let (endpoint, server) = loopback_response(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                    json.len()
+                )
+                .into_bytes(),
+            );
+            let route = LlmRoute {
+                provider_id: provider.into(),
+                provider_name: provider.into(),
+                wire,
+                endpoint,
+                model: "fixture".into(),
+                headers: vec![],
+            };
+            let body = smoke_request_body(&route);
+            let limit = match wire {
+                Wire::Anthropic => &body["max_tokens"],
+                Wire::Gemini => &body["generationConfig"]["maxOutputTokens"],
+                _ if provider == "openai" => &body["max_completion_tokens"],
+                _ => &body["max_tokens"],
+            };
+            assert_eq!(limit.as_u64(), Some(SMOKE_OUTPUT_TOKENS as u64));
+            // A denied call must leave the sole fixture response unconsumed.
+            assert!(smoke_with_client(&route, false, &client).await.is_err());
+            let result = smoke_with_client(&route, true, &client).await.unwrap();
+            assert!(result.answered_ok);
+            assert_eq!(result.tokens_used, 1);
+            server.join().unwrap();
+        }
     }
 
     #[tokio::test]

@@ -1,6 +1,6 @@
 //! Explicit-action terminal frontend. Startup and snapshots never contact providers/hubs.
 use last_math_core::{
-    actions, catalog, compute, fees, network,
+    actions, catalog, compute, fees, llm, network,
     prover::{ContributionConfig, ScaleId},
     state::AppState,
 };
@@ -13,7 +13,7 @@ use std::{
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 fn help() {
-    println!("lts-tui [--data-dir PATH] [--snapshot]\n\nCommands:\n  status                  Local status; never refreshes the network\n  accounts                Redacted account metadata; no credential reads\n  models [FILTER]         Embedded model catalog (no live prices)\n  fees [POINTS]           Local accounting schedule; not a payout promise\n  logs [COUNT]            Recent event classifications; raw text withheld\n  start cpu|gpu|llm|all [eco|turbo|big_way] [--allow-spend]\n                          Explicitly starts selected work. LLM/all requires\n                          --allow-spend and may incur provider charges.\n  connect FILE [MODE]     Read a private invite file; explicit connection\n                          MODE is lafto (default) or dumbpipe\n  register HANDLE         Register on connected hub (public handle and provider names)\n  refresh                 Explicitly refresh configured hub data\n  stop                    Stop this process's contribution\n  help                    Show this help\n  quit                    Stop this process's contribution and exit\n\nNo work, network connection, model invocation, or GPU probe starts automatically.\nDo not enter credentials here. Configure accounts with the account-management UI.\nThis terminal controls its own process, not another running GUI instance.");
+    println!("lts-tui [--data-dir PATH] [--snapshot]\n\nCommands:\n  status                  Local status; never refreshes the network\n  accounts                Redacted account metadata; no credential reads\n  smoke ACCOUNT --allow-spend\n                          One provider call; 128 output tokens, charges may apply.\n  models [FILTER]         Embedded model catalog (no live prices)\n  fees [POINTS]           Local accounting schedule; not a payout promise\n  logs [COUNT]            Recent event classifications; raw text withheld\n  start cpu|gpu|llm|all [eco|turbo|big_way] [--allow-spend]\n                          Explicitly starts selected work. LLM/all requires\n                          --allow-spend and may incur provider charges.\n  join-public             Connect to the public proof gateway without registering\n  connect FILE [MODE]     Read a private invite file; explicit connection\n                          MODE is lafto (default) or dumbpipe\n  register HANDLE         Register on connected hub (public handle and provider names)\n  refresh                 Explicitly refresh configured hub data\n  stop                    Stop this process's contribution\n  help                    Show this help\n  quit                    Stop this process's contribution and exit\n\nNo work, network connection, model invocation, or GPU probe starts automatically.\nDo not enter credentials here. Configure accounts with the account-management UI.\nThis terminal controls its own process, not another running GUI instance.");
 }
 fn terminal(text: &str) -> String {
     text.chars()
@@ -160,6 +160,15 @@ async fn dispatch(state: &Arc<AppState>, line: &str) -> bool {
     match words.as_slice() {
         ["help"] => help(),
         ["status"] => status(state),
+        ["join-public"] => {
+            match network::begin_public_join(state) {
+                Ok(attempt) => match network::join_public(state, attempt).await {
+                    Ok(()) => println!("Joined the public network. Use refresh to read hub data."),
+                    Err(message) => println!("{message}"),
+                },
+                Err(message) => println!("{message}"),
+            }
+        }
         ["register", handle] => {
             if state.hub_config().node_id.is_some() {
                 println!("Already registered. Manage existing credentials on the Hub page.");
@@ -171,6 +180,39 @@ async fn dispatch(state: &Arc<AppState>, line: &str) -> bool {
                     Err(_) => println!("Registration failed. Check the handle and hub connection."),
                 }
             }
+        }
+        ["smoke", index, "--allow-spend"] => {
+            if state.contribution().is_some_and(|c| c.stats().running) {
+                println!("Stop contribution before a smoke call.");
+                return true;
+            }
+            let accounts = state.accounts.snapshot();
+            let Some(account) = index.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).and_then(|n| accounts.get(n)) else {
+                println!("Choose an account number from accounts.");
+                return true;
+            };
+            if !account.enabled || account.cooldown_until_ms > last_math_core::accounts::now_ms() {
+                println!("Account is disabled or cooling down.");
+                return true;
+            }
+            // This branch is reachable only after the explicit spending flag.
+            let Ok(credential) = state.accounts.credential(&account.id) else {
+                println!("Account credential unavailable; use account-management UI.");
+                return true;
+            };
+            let Ok(route) = llm::resolve_route(&account.provider_id, &account.model, account.base_url.as_deref(), &credential, account.auth_method) else {
+                println!("Account route unavailable; check account configuration.");
+                return true;
+            };
+            let provider = catalog::provider_name(&account.provider_id).map(|s| terminal(&s)).unwrap_or_else(|| "[custom provider]".into());
+            println!("Smoke: {provider}; one call, {} output-token limit; charges may apply.", llm::SMOKE_OUTPUT_TOKENS);
+            match llm::run_llm_smoke(&route, true).await {
+                Ok(result) => println!("Smoke: provider={provider} status={} tokens={} elapsed_ms={}", if result.answered_ok { "ok" } else { "unexpected-or-truncated-answer" }, result.tokens_used, result.elapsed_ms),
+                Err(error) => println!("Smoke failed: {}", terminal(&error)),
+            }
+        }
+        ["smoke", ..] => {
+            println!("Usage: smoke ACCOUNT --allow-spend (one call; provider charges may apply).");
         }
         ["accounts"] => {
             for row in account_rows(&actions::status_snapshot(state).accounts) {

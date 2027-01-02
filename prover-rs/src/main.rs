@@ -191,7 +191,10 @@ fn round(x: f64, places: i32) -> f64 {
     (x * m).round_ties_even() / m
 }
 fn hash(s: &str) -> String {
-    format!("{:x}", Sha256::digest(s.as_bytes()))
+    Sha256::digest(s.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 fn entries(p: &Path) -> Result<Vec<PathBuf>> {
     if !p.exists() {

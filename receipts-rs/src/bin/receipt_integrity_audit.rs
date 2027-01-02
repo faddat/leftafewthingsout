@@ -308,7 +308,10 @@ fn audit(receipts: &Path, queue: &Path) -> Result<Value> {
             if !canonical.starts_with(&queue_root) {
                 bail!("artifact outside supplied queue directory was not read")
             };
-            let digest = format!("{:x}", Sha256::digest(fs::read(canonical)?));
+            let digest: String = Sha256::digest(fs::read(canonical)?)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
             Ok(((target.into(), digest), String::new()))
         })();
         match check {
@@ -391,7 +394,10 @@ mod tests {
     use super::*;
 
     fn sha256_hex(bytes: &[u8]) -> String {
-        format!("{:x}", Sha256::digest(bytes))
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
     }
 
     fn write_tx(

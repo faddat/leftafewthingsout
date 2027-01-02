@@ -2,7 +2,7 @@
 
 use anyhow::{bail, Context, Result};
 use fs2::FileExt;
-use rand::RngCore;
+use rand::Rng;
 use regex::Regex;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -120,7 +120,10 @@ fn epoch() -> f64 {
         .unwrap_or(0.0)
 }
 pub fn sha256_hex(data: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(data))
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 fn sha(data: &[u8]) -> String {
     sha256_hex(data)
@@ -399,7 +402,7 @@ pub fn quarantine_entry(
     let digest = sha(proof_bytes);
     let now_ms = (epoch() * 1000.0) as u64;
     let mut nonce = [0u8; 8];
-    rand::rngs::OsRng.fill_bytes(&mut nonce);
+    rand::rng().fill_bytes(&mut nonce);
     let nonce_hex: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
     let short_sha = &digest[..digest.len().min(16)];
     let stem = format!("{now_ms}_{short_sha}_{nonce_hex}");
@@ -688,10 +691,15 @@ pub fn build_submission_manifest(
         let mut blob = sha1::Sha1::new();
         blob.update(format!("blob {}\0", i.data.len()));
         blob.update(i.data.as_bytes());
+        let blob_hex: String = blob
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         manifest.push_str(&format!(
-            "file {} {:x} {}\n",
+            "file {} {} {}\n",
             i.path,
-            blob.finalize(),
+            blob_hex,
             sha(i.data.as_bytes())
         ));
     }
@@ -800,7 +808,7 @@ fn record_receipt_rows_unlocked(
 fn submit(items: &[Item], model: &str) -> Result<(u16, Value)> {
     validate_batch_size(items.len())?;
     let mut nonce = [0u8; 16];
-    rand::rngs::OsRng.fill_bytes(&mut nonce);
+    rand::rng().fill_bytes(&mut nonce);
     let nonce: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
     let ts = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
     let (manifest, files) = build_submission_manifest(items, model, &ts, &nonce)?;

@@ -252,7 +252,7 @@ mod imp {
 #[cfg(target_os = "linux")]
 mod imp {
     use super::*;
-    use ocl::{flags, Buffer, Device, Platform, ProQue};
+    use ocl::{core, flags, Buffer, Device, Platform, ProQue};
 
     pub struct Gpu {
         q: ProQue,
@@ -261,7 +261,11 @@ mod imp {
     impl Gpu {
         pub fn new() -> Result<Self> {
             let mut selected = None;
-            for platform in Platform::list() {
+            for platform in core::get_platform_ids()
+                .unwrap_or_default()
+                .into_iter()
+                .map(Platform::from)
+            {
                 if let Ok(devices) = Device::list(platform, Some(flags::DEVICE_TYPE_GPU)) {
                     if let Some(device) = devices.first() {
                         selected = Some((platform, *device));

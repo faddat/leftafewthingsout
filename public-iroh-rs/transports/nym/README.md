@@ -4,6 +4,11 @@ Independent Rust 2024 crate. `bind(key, alpns)` connects an ephemeral Nym client
 and returns an Iroh endpoint accepting the supplied ALPNs. The binary delegates
 to the shared public gateway runner. No service starts during `cargo check`.
 
+**Dependency warning.** This transport requires Nym SDK 1.x. The locked
+dependency tree includes older rustls and rustls-webpki via tokio-tungstenite,
+plus rsa 0.9 via SQLx. The lockfile includes a high-severity WebPKI alert.
+Keep this adapter out of production pending an upstream upgrade.
+
 Prerequisites:
 - A Rust toolchain compatible with Iroh 1.7 and the Nym dependency tree.
 - Network access to Nym bootstrap/API services and an entry gateway when run.

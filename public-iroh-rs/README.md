@@ -75,6 +75,11 @@ The optional adapters are separate Rust crates. The public internet gateway
 does not advertise a BLE, Tor or Nym endpoint. The desktop and mobile apps
 do not select these adapters yet.
 
+The optional Tor and Nym lockfiles include dependency versions flagged by
+[Dependabot](https://github.com/faddat/leftafewthingsout/security/dependabot).
+These are isolated from the default public gateway. Keep these experimental
+builds out of production until upstream dependencies can be upgraded.
+
 ### Run a pair of experimental endpoints
 
 Read the adapter prerequisites above. Build the **same** adapter on each

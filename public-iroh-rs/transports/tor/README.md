@@ -4,6 +4,11 @@ Independent Tor-only adapter for the public Iroh gateway, using Iroh 1.7 and
 `iroh-tor-transport` 0.1. The library exports `bind(key, alpns)`; the binary uses
 the parent gateway's public-only request handler.
 
+**Dependency warning.** The pinned transport relies on torut 0.2.1, which
+requires older rand and ed25519-dalek versions. The latter also pulls in
+curve25519-dalek 3.x. Compatible Cargo updates do not resolve the alerts.
+Keep this adapter out of production pending an upstream upgrade.
+
 ## Prerequisites
 
 - A Tokio runtime and a locally managed Tor daemon with SOCKS on

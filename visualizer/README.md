@@ -18,6 +18,11 @@ Pausing the page does not stop workers or the server's public-feed refreshes.
 
 ## Paths and overrides
 
+Use `LTS_HUB_PORT` for the local end of a private Iroh tunnel. It defaults
+to 7420. For example, `LTS_HUB_PORT=7421 ./target/release/swarm-visualizer --port 7433`
+reads the hub on 7421 and serves the dashboard on 7433. The public proof
+gateway does not expose worker telemetry.
+
 `SWARM_VIS_DIR` overrides the dashboard directory. It supplies `index.html`,
 while its parent supplies the harness data directory. Keep the existing layout:
 

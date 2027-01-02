@@ -7,6 +7,10 @@ updates:
     groups:
       workspace-deps:
         patterns: ["*"]
+    ignore:
+      # sha2 0.11 switches Output to hybrid-array without std::fmt::LowerHex; keep 0.10.x patches.
+      - dependency-name: "sha2"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: "cargo"
     directory: "/tauri"
     schedule:

@@ -22,7 +22,14 @@ on:
       - "hub-rs/**"
       - ".github/workflows/tauri-ci-release.yml"
   # Manual runs build/check artifacts only, even when a tag is selected.
+  # iOS Xcode simulator builds are deferred by default to save macOS CI minutes; opt in via build_ios=true.
   workflow_dispatch:
+    inputs:
+      build_ios:
+        description: "Run the full iOS simulator Xcode build (deferred by default)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -65,6 +72,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: tauri -> target
@@ -73,6 +82,9 @@ jobs:
         working-directory: tauri
       - name: Backend without the GPU feature (CPU-only fallback must keep compiling)
         run: cargo test --locked -p last-math-core -p leftafewthingsout-app --no-default-features --lib
+        working-directory: tauri
+      - name: Fast iOS target compile check (guards against bit-rot while full Xcode job is deferred)
+        run: cargo check --locked -p leftafewthingsout-app --lib --target aarch64-apple-ios
         working-directory: tauri
       - name: Hub builds with the 10% fee default
         run: cargo build --release --locked -p iroh-cluster-hub
@@ -114,16 +126,37 @@ jobs:
       - name: Install Tauri CLI
         if: steps.cache-tauri-cli.outputs.cache-hit != 'true'
         run: cargo install tauri-cli --version "=2.13.1" --locked --force
-      - name: Build bundles
+      - name: Build bundles (Developer ID or sealed ad-hoc fallback)
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY || '-' }}
         run: cargo tauri build --bundles app,dmg
+        working-directory: tauri
+      - name: Verify sealed macOS .app bundle and mounted .dmg signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="target/release/bundle/macos/LeftAFewThingsOut.app"
+          test -d "$app"
+          codesign --verify --deep --strict -vv "$app"
+          dmg=$(find target/release/bundle/dmg -maxdepth 1 -type f -name '*.dmg' -print -quit)
+          test -n "$dmg"
+          mount_dir="$(mktemp -d /tmp/lafto-dmg.XXXXXX)"
+          cleanup() {
+            hdiutil detach "$mount_dir" -quiet >/dev/null 2>&1 || true
+            rmdir "$mount_dir" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount_dir" "$dmg"
+          codesign --verify --deep --strict -vv "$mount_dir/LeftAFewThingsOut.app"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "target/release/bundle/macos/LeftAFewThingsOut_macos_aarch64.app.zip"
         working-directory: tauri
       - name: Upload bundles
         uses: actions/upload-artifact@v7
         with:
           name: tauri-macOS-bundles
           path: |
-            tauri/target/release/bundle/app/**
-            tauri/target/release/bundle/dmg/**
+            tauri/target/release/bundle/macos/*.app.zip
+            tauri/target/release/bundle/dmg/*.dmg
           if-no-files-found: error
 
   desktop-windows:
@@ -315,6 +348,7 @@ jobs:
 
   ios:
     name: iOS (simulator build)
+    if: github.event_name == 'workflow_dispatch' && inputs.build_ios == true
     needs: tests-macos
     runs-on: macos-15
     steps:
@@ -390,7 +424,7 @@ jobs:
   release:
     name: Attach to GitHub release
     if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
-    needs: [desktop-macos, desktop-windows, desktop-linux, flatpak, android, ios]
+    needs: [desktop-macos, desktop-windows, desktop-linux, flatpak, android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -410,7 +444,7 @@ jobs:
       - name: Generate SHA256SUMS.txt
         shell: bash
         run: |
-          (cd artifacts && find . -type f \( -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.exe' -o -name '*.msi' -o -name '*.deb' -o -name '*.AppImage' -o -name '*.flatpak' -o -name '*.apk' -o -name '*.aab' -o -name 'leftafewthingsout-ios-simulator.zip' \) -print0 | sort -z | xargs -0 sha256sum) > artifacts/SHA256SUMS.txt
+          (cd artifacts && find . -type f \( -name '*.dmg' -o -name '*.app.zip' -o -name '*.app.tar.gz' -o -name '*.exe' -o -name '*.msi' -o -name '*.deb' -o -name '*.AppImage' -o -name '*.flatpak' -o -name '*.apk' -o -name '*.aab' \) -print0 | sort -z | xargs -0 sha256sum) > artifacts/SHA256SUMS.txt
           cat artifacts/SHA256SUMS.txt
       - name: Upload release assets
         uses: softprops/action-gh-release@v3
@@ -418,6 +452,7 @@ jobs:
           files: |
             artifacts/SHA256SUMS.txt
             artifacts/**/*.dmg
+            artifacts/**/*.app.zip
             artifacts/**/*.app.tar.gz
             artifacts/**/*.exe
             artifacts/**/*.msi
@@ -426,4 +461,3 @@ jobs:
             artifacts/**/*.flatpak
             artifacts/**/*.apk
             artifacts/**/*.aab
-            artifacts/**/leftafewthingsout-ios-simulator.zip

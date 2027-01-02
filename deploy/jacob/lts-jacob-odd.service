@@ -1,0 +1,19 @@
+[Unit]
+Description=Jacob complementary mixed search
+After=lts-jacob-mixed.service
+Conflicts=lts-jacob-mixed.service
+[Service]
+Nice=15
+MemoryMax=36G
+Environment=LTS_WINDOW=2046
+Environment=LTS_MIXED_OFFSET=1023
+Environment=LTS_RAM_MIB=32768
+Environment=LTS_THREADS=2
+Environment=LTS_EPOCH_END=18
+Environment=LTS_STATE=%h/.local/share/lts-jacob/mixed-odd
+ExecStart=/usr/bin/taskset -c 16-23 %h/.local/share/lts-jacob/bin/lts-worker sextic
+Restart=on-failure
+RestartSec=30
+UMask=0077
+[Install]
+WantedBy=default.target

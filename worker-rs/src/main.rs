@@ -3,6 +3,8 @@ mod macos;
 #[cfg(unix)]
 mod thermal_shared;
 mod governor;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod intel_gpu;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -21,6 +23,8 @@ struct State {
     epoch: u32,
     f: u32,
     window: u32,
+    #[serde(default)]
+    mixed_offset: u32,
     max_f: u32,
     epoch_start: u32,
     epoch_end: u32,
@@ -34,6 +38,7 @@ struct Config {
     span: u64,
     ram: u64,
     window: u32,
+    mixed_offset: u32,
     max_f: u32,
     epoch_start: u32,
     epoch_end: u32,
@@ -754,10 +759,11 @@ fn query_f(
     (true, hits)
 }
 
-fn sextic_epoch_bounds(epoch: u32, window: u32) -> Result<(u32, u32)> {
+fn sextic_epoch_bounds(epoch: u32, window: u32, offset: u32) -> Result<(u32, u32)> {
     let base = epoch
         .checked_mul(window)
-        .ok_or("checkpoint epoch multiplication overflow")?;
+        .and_then(|base| base.checked_add(offset))
+        .ok_or("checkpoint epoch multiplication/offset overflow")?;
     let end = base
         .checked_add(window)
         .ok_or("checkpoint epoch window overflow")?;
@@ -770,18 +776,108 @@ mod sextic_checkpoint_bounds_tests {
 
     #[test]
     fn corrupted_checkpoint_bounds_return_errors_without_wrapping() {
-        assert_eq!(sextic_epoch_bounds(0, 256).unwrap(), (0, 256));
+        assert_eq!(sextic_epoch_bounds(0, 256, 0).unwrap(), (0, 256));
         assert_eq!(
-            sextic_epoch_bounds(39_999, 2046).unwrap(),
+            sextic_epoch_bounds(39_999, 2046, 0).unwrap(),
             (81_837_954, 81_840_000)
         );
         assert_eq!(
-            sextic_epoch_bounds(u32::MAX - 1, 1).unwrap(),
+            sextic_epoch_bounds(u32::MAX - 1, 1, 0).unwrap(),
             (u32::MAX - 1, u32::MAX)
         );
-        assert!(sextic_epoch_bounds(u32::MAX, 1).is_err());
-        assert!(sextic_epoch_bounds(u32::MAX, 2).is_err());
-        assert!(sextic_epoch_bounds(u32::MAX / 2046, 2046).is_err());
+        assert!(sextic_epoch_bounds(u32::MAX, 1, 0).is_err());
+        assert!(sextic_epoch_bounds(u32::MAX, 2, 0).is_err());
+        assert!(sextic_epoch_bounds(u32::MAX / 2046, 2046, 0).is_err());
+    }
+}
+
+#[cfg(test)]
+mod mixed_offset_tests {
+    use super::*;
+
+    #[test]
+    fn offset_is_explicit_and_rejects_invalid_configuration() {
+        assert_eq!(mixed_offset(None, 2046).unwrap(), 0);
+        assert_eq!(mixed_offset(Some("0"), 256).unwrap(), 0);
+        assert_eq!(mixed_offset(Some("1023"), 2046).unwrap(), 1023);
+        for value in ["1", "2046", "-1", "bad", "4294967296", ""] {
+            assert!(mixed_offset(Some(value), 2046).is_err());
+        }
+        assert!(mixed_offset(Some("1023"), 1023).is_err());
+    }
+
+    #[test]
+    fn alternate_pair_bounds_are_shifted_and_checked() {
+        for epoch in 0..19 {
+            let (base, end) = sextic_epoch_bounds(epoch, 2046, 1023).unwrap();
+            assert_eq!((base / 1023, end / 1023 - 1), (2 * epoch + 1, 2 * epoch + 2));
+        }
+        assert_eq!(sextic_epoch_bounds(18, 2046, 1023).unwrap(), (37851, 39897));
+        assert!(sextic_epoch_bounds(u32::MAX / 2046, 2046, 1023).is_err());
+        assert!(sextic_epoch_bounds(1, u32::MAX, 1).is_err());
+    }
+
+    #[test]
+    fn crossing_triples_from_alternate_pairs_are_disjoint() {
+        // Exhaustively model the same half-crossing rule on small windows.
+        let triples = |offset| {
+            let mut out = std::collections::BTreeSet::new();
+            for epoch in 0..4 {
+                let (base, _) = sextic_epoch_bounds(epoch, 6, offset).unwrap();
+                for a in 1..=3 {
+                    for b in a..=6 {
+                        for c in b.max(4)..=6 {
+                            assert!(out.insert((base + a, base + b, base + c)));
+                        }
+                    }
+                }
+            }
+            out
+        };
+        let original = triples(0);
+        let alternate = triples(3);
+        assert!(!original.is_empty());
+        assert_eq!(original.len(), alternate.len());
+        assert!(original.is_disjoint(&alternate));
+    }
+
+    #[test]
+    fn legacy_checkpoint_defaults_to_zero_and_offset_change_cannot_resume() {
+        let mut legacy = serde_json::to_value(State {
+            window: 2046, max_f: 40000, epoch_end: 18, ..State::default()
+        }).unwrap();
+        legacy.as_object_mut().unwrap().remove("mixed_offset");
+        let mut state: State = serde_json::from_value(legacy).unwrap();
+        let mut cfg = Config {
+            hub: String::new(), peer: String::new(), dir: PathBuf::new(),
+            threads: 1, span: 1000, ram: 0, window: 2046, mixed_offset: 0,
+            max_f: 40000, epoch_start: 0, epoch_end: 18,
+        };
+        assert!(sextic_checkpoint_matches(&state, &cfg));
+        cfg.mixed_offset = 1023;
+        assert!(!sextic_checkpoint_matches(&state, &cfg));
+        state.mixed_offset = 1023;
+        let restored: State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+        assert!(sextic_checkpoint_matches(&restored, &cfg));
+        cfg.mixed_offset = 0;
+        assert!(!sextic_checkpoint_matches(&restored, &cfg));
+    }
+}
+
+fn sextic_checkpoint_matches(st: &State, cfg: &Config) -> bool {
+    st.window == cfg.window
+        && st.mixed_offset == cfg.mixed_offset
+        && st.max_f == cfg.max_f
+        && st.epoch_start == cfg.epoch_start
+        && st.epoch_end == cfg.epoch_end
+}
+
+fn mixed_offset(value: Option<&str>, window: u32) -> Result<u32> {
+    let offset = value.unwrap_or("0").parse::<u32>()?;
+    if offset == 0 || (offset == 1023 && window == 2046) {
+        Ok(offset)
+    } else {
+        Err("LTS_MIXED_OFFSET must be 0, or 1023 with LTS_WINDOW=2046".into())
     }
 }
 
@@ -792,6 +888,7 @@ fn sextic(cfg: &Config) -> Result<()> {
     } else {
         State {
             window: cfg.window,
+            mixed_offset: cfg.mixed_offset,
             max_f: cfg.max_f,
             epoch: cfg.epoch_start,
             epoch_start: cfg.epoch_start,
@@ -799,15 +896,8 @@ fn sextic(cfg: &Config) -> Result<()> {
             ..State::default()
         }
     };
-    if st.window != cfg.window
-        || st.max_f != cfg.max_f
-        || st.epoch_start != cfg.epoch_start
-        || st.epoch_end != cfg.epoch_end
-    {
-        return Err(
-            "resume configuration differs: use original window/max-f or a new state directory"
-                .into(),
-        );
+    if !sextic_checkpoint_matches(&st, cfg) {
+        return Err("resume configuration differs: use original window/max-f/epochs/mixed-offset or a new state directory".into());
     }
     let w = cfg.window;
     // Width 2046 joins two adjacent 1023-wide shards. Each sorted
@@ -826,7 +916,7 @@ fn sextic(cfg: &Config) -> Result<()> {
     let p: Vec<u128> = (0..=cfg.max_f).map(|n| (n as u128).pow(6)).collect();
     'epochs: loop {
         backoff();
-        let (base, window_end) = sextic_epoch_bounds(st.epoch, w)?;
+        let (base, window_end) = sextic_epoch_bounds(st.epoch, w, cfg.mixed_offset)?;
         if window_end >= cfg.max_f || st.epoch > cfg.epoch_end {
             println!("all configured epochs complete");
             return Ok(());
@@ -920,11 +1010,37 @@ fn sextic(cfg: &Config) -> Result<()> {
         save(&path, &st)?;
     }
 }
+#[cfg(target_os = "linux")]
+fn sample_gpu_file(path: PathBuf) -> Result<()> {
+    let mut sampler = intel_gpu::Sampler::default();
+    loop {
+        let reading = sampler.sample();
+        let temp = path.with_extension("tmp");
+        fs::write(&temp, serde_json::to_vec(&reading)?)?;
+        fs::rename(&temp, &path)?;
+        thread::sleep(Duration::from_secs(5));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn fresh_gpu_file() -> Option<intel_gpu::Reading> {
+    let file = fs::File::open(env::var_os("LTS_GPU_SAMPLE")?).ok()?;
+    let metadata = file.metadata().ok()?;
+    if metadata.len() > 65536 || metadata.modified().ok()?.elapsed().ok()? > Duration::from_secs(20) {
+        return None;
+    }
+    let reading: intel_gpu::Reading = serde_json::from_reader(file).ok()?;
+    reading.pct.filter(|v| (0.0..=100.0).contains(v))?;
+    Some(reading)
+}
+
 fn start_heartbeat(cfg: Config, mode: String) {
     thread::spawn(move || {
         use std::time::{Instant, SystemTime};
         let mut previous: Option<(u64, u64, Instant)> = None;
         let mut previous_lease: Option<(Value, u64, Instant)> = None;
+        #[cfg(target_os = "linux")]
+        let mut gpu_sampler = intel_gpu::Sampler::default();
         loop {
             let sampled = Instant::now();
             let ticks = governor::cpu_ticks();
@@ -1046,8 +1162,14 @@ fn start_heartbeat(cfg: Config, mode: String) {
                     }
                 }
             }
+            #[cfg(target_os = "linux")]
+            let gpu = fresh_gpu_file().unwrap_or_else(|| gpu_sampler.sample());
+            #[cfg(not(target_os = "linux"))]
+            let gpu = intel_gpu::Reading::default();
             let data = json!({"peer":cfg.peer,"status":if pressure(){"backoff"}else{"iroh_worker"},
                 "mode":mode,"os":env::consts::OS,"cpu_busy_pct":busy,"cpu_sample_seconds":seconds,"cpu_scope":"whole host, all jobs","cpu_source":"proc_stat_delta",
+                "gpu_pct":gpu.pct,"gpu_sample_seconds":gpu.seconds,"gpu_clients":gpu.clients,"gpu_engine_pct":gpu.engines,
+                "gpu_source":"proc_fdinfo_drm_engine_delta","gpu_scope":"accessible Intel DRM clients; busiest engine/class",
                 "cpu_cores":thread::available_parallelism().ok().map(|n|n.get()),
                 "ram_gib":total.map(|kb|kb as f64/1048576.),"ram_used_gib":used,"load_1m":load,
                 "package_celsius":temperatures.into_iter().reduce(f64::max),"package_temperature_source":"hwmon package/Tdie/Tctl maximum",
@@ -1063,9 +1185,13 @@ fn start_heartbeat(cfg: Config, mode: String) {
 }
 
 fn main() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if env::args().nth(1).as_deref() == Some("gpu-sample") {
+        return sample_gpu_file(env::var_os("LTS_GPU_SAMPLE").ok_or("LTS_GPU_SAMPLE required")?.into());
+    }
     let mode = env::args().nth(1).unwrap_or_else(|| "help".into());
     if mode == "help" || mode == "--help" {
-        println!("lts-worker lease|sextic\nEnvironment: LTS_HUB=http://127.0.0.1:7420 LTS_STATE=./worker-state LTS_PEER=rust-worker LTS_THREADS=all CPUs LTS_SPAN=100000000 LTS_RAM_MIB=512 LTS_WINDOW=256 LTS_MAX_F=40000 LTS_EPOCH_START=0 LTS_EPOCH_END=39999\nUses an existing local Iroh tunnel. Candidates and exact equalities are persisted locally; no site submissions.");
+        println!("lts-worker lease|sextic\nEnvironment: LTS_HUB=http://127.0.0.1:7420 LTS_STATE=./worker-state LTS_PEER=rust-worker LTS_THREADS=all CPUs LTS_SPAN=100000000 LTS_RAM_MIB=512 LTS_WINDOW=256 LTS_MAX_F=40000 LTS_EPOCH_START=0 LTS_EPOCH_END=39999 LTS_MIXED_OFFSET=0\nUses an existing local Iroh tunnel. Candidates and exact equalities are persisted locally; no site submissions.");
         return Ok(());
     }
     let hub = env::var("LTS_HUB").unwrap_or_else(|_| "http://127.0.0.1:7420".into());
@@ -1073,7 +1199,7 @@ fn main() -> Result<()> {
         .strip_prefix("http://127.0.0.1:")
         .ok_or("LTS_HUB must be http://127.0.0.1:PORT")?;
     port.parse::<u16>()?;
-    let cfg = Config {
+    let mut cfg = Config {
         hub,
         peer: env::var("LTS_PEER").unwrap_or_else(|_| "rust-worker".into()),
         dir: env::var_os("LTS_STATE")
@@ -1089,10 +1215,12 @@ fn main() -> Result<()> {
             n @ (1..=1023 | 2046) => n as u32,
             _ => return Err("window must be 1..1023 or 2046 for mixed triples".into()),
         },
+        mixed_offset: 0,
         max_f: number("LTS_MAX_F", 40000).clamp(3, 40000) as u32,
         epoch_start: number("LTS_EPOCH_START", 0).min(39999) as u32,
         epoch_end: number("LTS_EPOCH_END", 39999).min(39999) as u32,
     };
+    cfg.mixed_offset = mixed_offset(env::var("LTS_MIXED_OFFSET").ok().as_deref(), cfg.window)?;
     fs::create_dir_all(&cfg.dir)?;
     // Advisory lock is maintained by the open file, released automatically on exit.
     let lock = fs::OpenOptions::new()

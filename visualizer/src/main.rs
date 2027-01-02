@@ -28,6 +28,49 @@ fn hub_url(path: &str) -> String {
     format!("http://127.0.0.1:{}{path}", hub_port(configured.as_deref()))
 }
 
+fn gpu_percent(sample: &Value) -> Option<f64> {
+    let value = sample["gpu_pct"]
+        .as_f64()
+        .filter(|v| v.is_finite() && (0.0..=100.0).contains(v))?;
+    // Kernel snapshot readings need no interval. Delta-derived readings do.
+    let interval_required = sample["gpu_source"] == "proc_fdinfo_drm_engine_delta";
+    if interval_required || !sample["gpu_sample_seconds"].is_null() {
+        sample["gpu_sample_seconds"]
+            .as_f64()
+            .filter(|s| s.is_finite() && *s > 0. && *s <= MAX_SAMPLE_SECONDS)?;
+    }
+    Some(value)
+}
+
+fn hub_gpu(sample: &Value, peers: &serde_json::Map<String, Value>, fresh: bool) -> Value {
+    let own_peer = sample["host"].as_str().and_then(|host| peers.get(host));
+    let selected = if fresh && gpu_percent(sample).is_some() {
+        Some((
+            sample,
+            "hub telemetry",
+            "whole device",
+            "sysfs gpu_busy_percent",
+        ))
+    } else {
+        own_peer
+            .filter(|p| p["online"] == true && gpu_percent(p).is_some())
+            .map(|peer| {
+                (
+                    peer,
+                    "same-host worker heartbeat",
+                    "worker-reported GPU utilization; scope unspecified",
+                    "worker heartbeat",
+                )
+            })
+    };
+    let Some((reading, origin, scope, source)) = selected else {
+        return json!({"gpu_pct":null,"gpu_source":null,"gpu_scope":null,"gpu_sample_seconds":null,"gpu_telemetry_source":null});
+    };
+    json!({"gpu_pct":gpu_percent(reading),"gpu_source":reading["gpu_source"].as_str().unwrap_or(source),
+        "gpu_scope":reading["gpu_scope"].as_str().unwrap_or(scope),"gpu_sample_seconds":reading["gpu_sample_seconds"],
+        "gpu_clients":reading["gpu_clients"],"gpu_engine_pct":reading["gpu_engine_pct"],"gpu_telemetry_source":origin})
+}
+
 // Worker heartbeats arrive every 15 seconds. Preserve their fields (including
 // Jacob's worker mode and host metrics), but never expose old readings as live.
 fn normalized_peers(hub: &Value, at: f64) -> serde_json::Map<String, Value> {
@@ -51,6 +94,15 @@ fn normalized_peers(hub: &Value, at: f64) -> serde_json::Map<String, Value> {
             "telemetry_source".into(),
             json!("worker heartbeat; host metrics are self-reported"),
         );
+        fields.insert(
+            "gpu_pct".into(),
+            json!(if fresh { gpu_percent(raw) } else { None }),
+        );
+        if !fresh || fields["gpu_pct"].is_null() {
+            fields.insert("gpu_sample_seconds".into(), Value::Null);
+            fields.insert("gpu_engine_pct".into(), Value::Null);
+            fields.insert("gpu_clients".into(), Value::Null);
+        }
         let lease_age = raw["lease_age_seconds"]
             .as_f64()
             .filter(|v| v.is_finite() && *v >= 0.)
@@ -180,14 +232,14 @@ fn inventory(
     machines.insert(
         LOCAL_MAC.into(),
         json!({"role":"signer","online":true,
-        "aliases":aliases,"cpu_pct":mac["cpu_busy_pct"],"gpu_pct":mac["gpu_pct"],
+        "aliases":aliases,"cpu_pct":mac["cpu_busy_pct"],"gpu_pct":mac["gpu_pct"],"gpu_source":mac["gpu_source"],"gpu_scope":mac["gpu_scope"],
         "ram_used_pct":mac["ram_used_pct"],"cpu_cores":mac["cpu_cores"]}),
     );
     if let Some(name) = hub_name {
         machines.insert(
             name.into(),
             json!({"role":"hub","online":hub["telemetry_stale"]==false,
-            "cpu_pct":hub["cpu_busy_pct"],"gpu_pct":hub["gpu_pct"],
+            "cpu_pct":hub["cpu_busy_pct"],"gpu_pct":hub["gpu_pct"],"gpu_source":hub["gpu_source"],"gpu_scope":hub["gpu_scope"],
             "ram_used_pct":hub["ram_used_pct"],"cpu_cores":hub["cpu_cores"]}),
         );
     }
@@ -196,7 +248,7 @@ fn inventory(
             name.clone(),
             json!({"role":"worker","online":p["online"]==true,
             "cpu_pct":p["cpu_busy_pct"].as_f64().or_else(||p["cpu_pct"].as_f64()),
-            "gpu_pct":p["gpu_pct"],"ram_used_pct":p["ram_used_pct"],"cpu_cores":p["cpu_cores"]}),
+            "gpu_pct":p["gpu_pct"],"gpu_source":p["gpu_source"],"gpu_scope":p["gpu_scope"],"ram_used_pct":p["ram_used_pct"],"cpu_cores":p["cpu_cores"]}),
         );
     }
     let online = machines.values().filter(|m| m["online"] == true).count();
@@ -718,6 +770,14 @@ impl State {
         let gpu_active = status["gpu"]["stale"] == false;
         let cpu_active = status["cpu"]["stale"] == false;
         let linux = json!({"host":h["host"],"cpu_cores":cores,"cpu_busy_pct":h["cpu_pct"],"telemetry_stale":!hub_fresh,"sample_age_seconds":sample_age,"cpu_scope":"whole host, all jobs","gpu_scope":"whole device, all jobs","gpu_process_scope":"lts-gpu DRM engine-time share; not whole-device utilization","cpu_sample_seconds":h["cpu_sample_seconds"],"cpu_source":h["cpu_source"],"loadavg":load,"load_per_core_pct":load_pct,"ram_total_gib":total,"ram_used_gib":used,"ram_available_gib":avail,"ram_cached_gib":cached,"ram_used_pct":used.zip(total.filter(|t|*t>0.)).map(|(u,t)|round(u/t*100.,1)),"gpu_name":"Intel GPU","gpu_pct":h["gpu_pct"],"gpu_process":h["gpu_process"],"gpu_active":gpu_active,"cpu_worker_active":cpu_active,"ram_worker_active":status["ram"]["active"]==true,"mixed_worker_active":status["mixed"]["active"]==true,"gpu_a000215":null,"gpu_a085053":null,"package_celsius":h["package_celsius"],"mitm_f":if status["ram"]["stale"]==false{workers["ram"]["f"].clone()}else{Value::Null},"engines":engines,"engine_status":h["engine_status"],"rust_workers":workers,"rust_worker_status":status});
+        // Preserve a same-host worker's GPU sensor before inventory removes the duplicate hub peer.
+        let linux = {
+            let mut data = linux;
+            data.as_object_mut()
+                .unwrap()
+                .extend(hub_gpu(h, &peers, hub_fresh).as_object().unwrap().clone());
+            data
+        };
         let expected = std::env::var("SWARM_EXPECTED_MACHINES")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
@@ -994,6 +1054,61 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 #[cfg(test)]
 mod inventory_tests {
     use super::*;
+    #[test]
+    fn gpu_readings_preserve_zero_and_validate_source_intervals() {
+        assert_eq!(gpu_percent(&json!({"gpu_pct":0})), Some(0.));
+        assert_eq!(gpu_percent(&json!({"gpu_pct":100})), Some(100.));
+        for value in [Value::Null, json!(-1), json!(101), json!("42")] {
+            assert_eq!(gpu_percent(&json!({"gpu_pct":value})), None);
+        }
+        let mut estimate = json!({"gpu_pct":37.5,"gpu_source":"proc_fdinfo_drm_engine_delta"});
+        assert_eq!(gpu_percent(&estimate), None);
+        estimate["gpu_sample_seconds"] = json!(15.);
+        assert_eq!(gpu_percent(&estimate), Some(37.5));
+        estimate["gpu_sample_seconds"] = json!(76.);
+        assert_eq!(gpu_percent(&estimate), None);
+    }
+
+    #[test]
+    fn worker_gpu_does_not_require_cpu_sample_and_stale_gpu_is_unavailable() {
+        let raw = json!({"ok":true,"peers":{
+            "fresh":{"last_seen":100.,"gpu_pct":0,"gpu_source":"proc_fdinfo_drm_engine_delta","gpu_sample_seconds":15.,"gpu_scope":"accessible Intel DRM clients; busiest engine/class"},
+            "stale":{"last_seen":1.,"gpu_pct":80.,"gpu_engine_pct":{"render":80.}},
+            "future":{"last_seen":103.,"gpu_pct":70.},
+            "missing":{"last_seen":100.,"gpu_process":{"percent":150.,"sample_seconds":15.}}
+        }});
+        let p = normalized_peers(&raw, 102.);
+        assert_eq!(p["fresh"]["gpu_pct"], 0.);
+        assert!(p["fresh"]["cpu_busy_pct"].is_null());
+        assert!(p["stale"]["gpu_pct"].is_null());
+        assert!(p["stale"]["gpu_engine_pct"].is_null());
+        assert!(p["future"]["gpu_pct"].is_null());
+        assert!(
+            p["missing"]["gpu_pct"].is_null(),
+            "process share is not device utilization"
+        );
+    }
+
+    #[test]
+    fn missing_hub_gpu_uses_only_fresh_exact_same_host_heartbeat() {
+        let raw = json!({"ok":true,"peers":{
+            "hub-host":{"last_seen":100.,"gpu_pct":22.,"gpu_source":"proc_fdinfo_drm_engine_delta","gpu_sample_seconds":15.,"gpu_scope":"accessible Intel DRM clients; busiest engine/class"},
+            "unrelated":{"last_seen":100.,"gpu_pct":99.}
+        }});
+        let mut p = normalized_peers(&raw, 102.);
+        let h = json!({"host":"hub-host","gpu_process":{"percent":175.}});
+        let gpu = hub_gpu(&h, &p, true);
+        assert_eq!(gpu["gpu_pct"], 22.);
+        assert_eq!(gpu["gpu_source"], "proc_fdinfo_drm_engine_delta");
+        assert_eq!(gpu["gpu_telemetry_source"], "same-host worker heartbeat");
+        assert_eq!(
+            hub_gpu(&json!({"host":"hub-host","gpu_pct":0}), &p, true)["gpu_pct"],
+            0.
+        );
+        p.remove("hub-host");
+        assert!(hub_gpu(&h, &p, true)["gpu_pct"].is_null());
+        assert!(hub_gpu(&json!({"host":"hub-host","gpu_pct":41}), &p, false)["gpu_pct"].is_null());
+    }
     #[test]
     fn hub_port_accepts_private_tunnel_and_defaults_invalid_values() {
         assert_eq!(hub_port(Some("7421")), 7421);

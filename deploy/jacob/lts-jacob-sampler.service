@@ -1,0 +1,10 @@
+[Unit]
+Description=Sample accessible Intel DRM engine counters
+[Service]
+Environment=LTS_GPU_SAMPLE=%h/.local/share/lts-jacob/gpu-sample.json
+ExecStart=%h/.local/share/lts-jacob/bin/lts-worker gpu-sample
+UMask=0077
+Restart=on-failure
+RestartSec=10
+[Install]
+WantedBy=default.target

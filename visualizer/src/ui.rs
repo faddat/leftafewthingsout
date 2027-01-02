@@ -21,6 +21,16 @@ fn txt(v: &Value) -> String {
 fn n(v: &Value) -> f64 {
     v.as_f64().unwrap_or(0.0)
 }
+fn gpu_reading(v: &Value) -> String {
+    if !v["gpu_pct"].is_number() {
+        return "Unavailable".into();
+    }
+    if v["gpu_source"] == "proc_fdinfo_drm_engine_delta" {
+        format!("{} · accessible-client estimate", pct(&v["gpu_pct"]))
+    } else {
+        pct(&v["gpu_pct"])
+    }
+}
 fn count(v: &Value) -> String {
     if v.is_null() {
         return "—".into();
@@ -398,7 +408,7 @@ pub fn render_with_refresh(d: &Value, period: &str, live: bool) -> String {
             &mut m,
             &format!("gpu{suffix}Pct"),
             if !v["gpu_pct"].is_null() {
-                pct(&v["gpu_pct"])
+                gpu_reading(v)
             } else if v["gpu_active"].as_bool().unwrap_or(false) {
                 "Utilization unavailable".into()
             } else {
@@ -496,7 +506,7 @@ pub fn render_with_refresh(d: &Value, period: &str, live: bool) -> String {
             let _ = write!(
                 out,
                 "<div><b style=\"color:{color}\">●</b> {} · {} · {status} · CPU {} · GPU {} · RAM {}</div>",
-                esc(name), esc(&txt(&machine["role"])),pct(&machine["cpu_pct"]),pct(&machine["gpu_pct"]),pct(&machine["ram_used_pct"])
+                esc(name), esc(&txt(&machine["role"])),pct(&machine["cpu_pct"]),gpu_reading(machine),pct(&machine["ram_used_pct"])
             );
         }
     }
@@ -568,6 +578,14 @@ pub fn render_with_refresh(d: &Value, period: &str, live: bool) -> String {
     }
     raw(&mut m, "pubLeaderboard", out);
     put(&mut m, "cpu214Busy", pct(&l["cpu_busy_pct"]));
+    put(
+        &mut m,
+        "gpu214Scope",
+        format!(
+            "GPU · {}",
+            l["gpu_scope"].as_str().unwrap_or("scope unavailable")
+        ),
+    );
     bar(&mut m, "cpu214BusyBar", n(&l["cpu_busy_pct"]));
     put(
         &mut m,
@@ -765,7 +783,7 @@ fn topology(d: &Value) -> String {
             txt(&v["cpu_cores"]),
             txt(&v["ram_used_gib"]),
             txt(&v["ram_total_gib"]),
-            pct(&v["gpu_pct"])
+            gpu_reading(v)
         )
     };
     let mut nodes = vec![
@@ -862,7 +880,7 @@ fn topology(d: &Value) -> String {
                     name,
                     txt(&p["ram_used_gib"]),
                     txt(&p["ram_gib"]),
-                    pct(&p["gpu_pct"]),
+                    gpu_reading(p),
                     txt(&p["gpu"])
                 ),
                 color: if p["tier"] == "public" {
@@ -1101,6 +1119,7 @@ fn jacob_worker(d: &Value) -> String {
     out.push_str("<div class=\"peer-metrics\">");
     for (label, value) in [
         ("CPU busy · whole device", busy),
+        ("GPU utilization", gpu_reading(peer)),
         ("CPU package", temperature),
         ("System load", load),
         ("RAM · whole device", ram),
@@ -1115,6 +1134,18 @@ fn jacob_worker(d: &Value) -> String {
         );
     }
     out.push_str("</div>");
+    if let Some(scope) = peer["gpu_scope"].as_str() {
+        let sample = peer["gpu_sample_seconds"]
+            .as_f64()
+            .map(|s| format!(" · sampled {s:.1}s"))
+            .unwrap_or_default();
+        let _ = write!(
+            out,
+            "<p class=\"worker-note\">GPU scope: {}{}.</p>",
+            esc(scope),
+            esc(&sample)
+        );
+    }
     let status =
         serde_json::json!({"stale":peer["lease_stale"],"age_seconds":peer["lease_age_seconds"]});
     out.push_str(&worker_progress("cpu", &peer["lease"], &status));
@@ -1124,4 +1155,50 @@ fn jacob_worker(d: &Value) -> String {
         .unwrap_or_else(|| "unavailable".into());
     let _=write!(out,"<p class=\"worker-note\">CPU sample: {}. Rate compares saved cursors within one lease; it is unavailable until two recent samples. Throttle count is cumulative, not a current throttling signal.</p>",esc(&sample));
     out
+}
+
+#[cfg(test)]
+mod gpu_display_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn jacob_card_shows_gpu_estimate_scope_and_actual_idle() {
+        let data = json!({"peers":{"jacob-asrock-z690mitx":{
+            "peer":"jacob-asrock-z690mitx","gpu_pct":0,
+            "gpu_source":"proc_fdinfo_drm_engine_delta","gpu_sample_seconds":15,
+            "gpu_scope":"accessible Intel DRM clients; busiest engine/class"
+        }}});
+        let html = jacob_worker(&data);
+        assert!(html.contains("GPU utilization"));
+        assert!(html.contains("0% · accessible-client estimate"));
+        assert!(html.contains("accessible Intel DRM clients; busiest engine/class"));
+        assert!(html.contains("sampled 15.0s"));
+        assert!(!html.contains("GPU busy · whole device"));
+    }
+
+    #[test]
+    fn missing_gpu_never_displays_zero_or_process_share() {
+        assert_eq!(
+            gpu_reading(&json!({"gpu_pct":null,"gpu_process":{"percent":150}})),
+            "Unavailable"
+        );
+        assert_eq!(
+            gpu_reading(&json!({"gpu_pct":12.5,"gpu_source":"sysfs gpu_busy_percent"})),
+            "12.5%"
+        );
+    }
+
+    #[test]
+    fn hub_estimate_never_uses_whole_device_label() {
+        let html = render(
+            &json!({"linux214":{
+                "gpu_pct":22,"gpu_source":"proc_fdinfo_drm_engine_delta",
+                "gpu_scope":"accessible Intel DRM clients; busiest engine/class"
+            }}),
+            "all",
+        );
+        assert!(html.contains("GPU · accessible Intel DRM clients; busiest engine/class"));
+        assert!(!html.contains("GPU busy · whole device"));
+    }
 }

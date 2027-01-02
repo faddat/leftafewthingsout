@@ -34,6 +34,7 @@ Configuration via environment:
 | `LTS_SPAN` | 100000000 | Requested lease span |
 | `LTS_RAM_MIB` | 512 | Maximum table bytes in MiB |
 | `LTS_WINDOW` | 256 | Sextic triple window, 1–1023 or 2046 for mixed triples |
+| `LTS_MIXED_OFFSET` | 0 | Mixed pair base offset: 0, or 1023 with window 2046 |
 | `LTS_MAX_F` | 40000 | Sextic maximum f, 3–40000 |
 
 With autotuning, a lease starts with up to two lanes. The worker measures
@@ -53,7 +54,7 @@ bounded screening and do not establish verification or credit.
 Each mode takes a process lock in its state directory. Lease cursors are
 saved every 262144 integers; sextic cursors after each parallel f batch. Atomic synced
 checkpoints allow replay after interruption; a sextic table is rebuilt on
-restart. Do not change window/max-f while reusing its state directory.
+restart. Do not change window/max-f/epoch bounds/mixed offset while reusing its state directory.
 Events are synced to `events.jsonl` before advancing checkpoints, so replay
 can duplicate events but does not silently lose a candidate.
 
@@ -94,6 +95,25 @@ The 32 GiB table holds sorted triples spanning both halves of a pair of
 adjacent 1023-wide windows. It skips triples entirely in either half, which
 are already covered by the smaller workers. Use a separate state directory.
 The mixed search is still restricted to these pairs of windows.
+
+By default the pairs are `(0,1), (2,3), ...` of 1023-wide windows.
+To give Jacob the complementary pairs `(1,2), (3,4), ...`, use a new
+persistent directory and explicitly opt in:
+
+```sh
+LTS_STATE=worker-jacob-mixed-offset1023 LTS_RAM_MIB=32768 LTS_WINDOW=2046 LTS_MIXED_OFFSET=1023 LTS_EPOCH_START=0 LTS_EPOCH_END=18 LTS_THREADS=2 ./lts-worker sextic
+```
+
+The base is `epoch * 2046 + mixed_offset`; epoch 18 with offset 1023
+covers values 37852 through 39897. Only triples crossing the midpoint
+are stored, so these triples do not duplicate the default mixed pairs
+or the individual-window search even though adjacent pair ranges overlap.
+This does not guarantee distinct equality events across different partitions.
+The offset is persisted in `sextic.json` and must match on resume. Older
+checkpoints without the field mean offset zero and remain compatible.
+Other nonzero offsets, malformed values, and offset 1023 with a non-mixed
+window are rejected. Existing Onnig state should retain offset zero.
+
 
 Pressure observations are cached for two seconds. Linux memory PSI full
 avg10 above 2% and macOS kernel memory pressure levels above normal also

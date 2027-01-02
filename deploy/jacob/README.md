@@ -63,3 +63,20 @@ part of the control path because it terminates the Iroh connection.
 The worker accepts only status, start, stop and restart. Check status after
 an uncertain response. A successful start means systemd accepted the
 request. Confirm that the lease cursor advances before reporting work.
+
+## Optional Jacob accelerators
+
+The OpenCL service expects a working Intel compute runtime and compiler.
+Jacob uses a user-local ICD in `intel-v26/vendors` relative to the worker
+directory. For a system installation remove the two runtime path overrides.
+Check `clinfo -l` under the same environment before enabling the service.
+Use a separate GPU state directory and preserve its peer name.
+
+The sampler runs as the logged-in user outside the worker's restricted
+mount namespace. It reads accessible Intel DRM engine counters every five
+seconds. No elevated permissions are needed. The worker ignores samples
+older than 20 seconds. These are engine estimates, not total device busy.
+
+The odd mixed service is specific to Jacob's CPU layout and 62 GiB host.
+It requires 40 GiB available before table construction. It searches pairs
+offset by 1023 from Onnig's mixed search. Do not reuse Onnig's checkpoints.

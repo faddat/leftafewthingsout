@@ -2,7 +2,7 @@ use rand::RngCore;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     env,
     fs::{self, OpenOptions},
     io::{Read, Write},
@@ -157,7 +157,7 @@ fn hostname() -> String {
 struct UtilizationSample {
     at: Option<std::time::Instant>,
     cpu: Option<(u64, u64)>,
-    gpu: BTreeMap<String, (String, u64)>,
+    gpu: BTreeMap<String, GpuCounter>,
     output: Value,
 }
 fn cpu_ticks() -> Option<(u64, u64, usize)> {
@@ -183,88 +183,122 @@ fn cpu_ticks() -> Option<(u64, u64, usize)> {
         .count();
     Some((fields.iter().sum(), fields[3] + fields[4], cores))
 }
-fn intel_gpu_counters() -> (BTreeMap<String, (String, u64)>, usize) {
+#[derive(Clone, Debug)]
+struct GpuCounter {
+    engine: String,
+    group: String,
+    busy: u64,
+    total: Option<u64>,
+    capacity: u64,
+    owners: BTreeSet<String>,
+}
+// Kernel ABI: https://docs.kernel.org/gpu/drm-usage-stats.html
+fn parse_intel_fdinfo(text: &str, owner: &str) -> BTreeMap<String, GpuCounter> {
+    let values: BTreeMap<_, _> = text.lines().filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim(), v.trim())).collect();
+    let mut out = BTreeMap::new();
+    let Some(driver) = values.get("drm-driver").filter(|v| ["i915", "xe"].contains(v)) else { return out; };
+    let (Some(client), Some(device)) = (values.get("drm-client-id"), values.get("drm-pdev")) else { return out; };
+    if client.is_empty() || device.is_empty() { return out; }
+    for (name, value) in &values {
+        let (engine, busy, total, unit) = if let Some(engine) = name.strip_prefix("drm-engine-") {
+            let mut parts = value.split_whitespace();
+            let Some(n) = parts.next().and_then(|v| v.parse::<u64>().ok()) else { continue; };
+            let scale = match parts.next() { Some("ns") => 1, Some("us") => 1_000, Some("ms") => 1_000_000, _ => continue };
+            if parts.next().is_some() { continue; }
+            let Some(ns) = n.checked_mul(scale) else { continue; };
+            (engine, ns, None, "ns")
+        } else if let Some(engine) = name.strip_prefix("drm-cycles-") {
+            // Prefer engine-time when a driver exports both forms for an engine.
+            if values.contains_key(format!("drm-engine-{engine}").as_str()) { continue; }
+            let Some(busy) = value.parse::<u64>().ok() else { continue; };
+            let Some(total) = values.get(format!("drm-total-cycles-{engine}").as_str()).and_then(|v| v.parse::<u64>().ok()) else { continue; };
+            (engine, busy, Some(total), "cycles")
+        } else { continue; };
+        if engine.is_empty() { continue; }
+        let capacity = match values.get(format!("drm-engine-capacity-{engine}").as_str()) {
+            Some(v) => match v.parse::<u64>() { Ok(n) if n > 0 => n, _ => continue },
+            None => 1,
+        };
+        let group = format!("{driver}:{device}:{engine}");
+        out.insert(format!("{driver}:{device}:{client}:{engine}:{unit}"), GpuCounter {
+            engine: engine.into(), group, busy, total, capacity,
+            owners: BTreeSet::from([owner.to_owned()]),
+        });
+    }
+    out
+}
+fn merge_gpu_counters(target: &mut BTreeMap<String, GpuCounter>, incoming: BTreeMap<String, GpuCounter>) {
+    for (key, value) in incoming {
+        target.entry(key).and_modify(|old| {
+            old.busy = old.busy.max(value.busy);
+            old.total = old.total.max(value.total);
+            old.owners.extend(value.owners.iter().cloned());
+        }).or_insert(value);
+    }
+}
+fn intel_gpu_counters() -> (BTreeMap<String, GpuCounter>, usize) {
     let mut counters = BTreeMap::new();
     let mut processes = HashSet::new();
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return (counters, 0);
-    };
+    let Ok(entries) = fs::read_dir("/proc") else { return (counters, 0); };
     for entry in entries.flatten() {
-        if !entry
-            .file_name()
-            .to_string_lossy()
-            .chars()
-            .all(|c| c.is_ascii_digit())
-        {
-            continue;
-        }
+        if !entry.file_name().to_string_lossy().chars().all(|c| c.is_ascii_digit()) { continue; }
         let dir = entry.path();
-        if fs::read_to_string(dir.join("comm"))
-            .unwrap_or_default()
-            .trim()
-            != "lts-gpu"
-        {
-            continue;
-        }
-        // Include process start time to avoid interpreting PID reuse as utilization.
-        let Ok(stat) = fs::read_to_string(dir.join("stat")) else {
-            continue;
-        };
-        let Some(start) = stat
-            .rsplit_once(") ")
-            .and_then(|(_, tail)| tail.split_whitespace().nth(19))
-        else {
-            continue;
-        };
-        let Ok(fds) = fs::read_dir(dir.join("fdinfo")) else {
-            continue;
-        };
+        if fs::read_to_string(dir.join("comm")).unwrap_or_default().trim() != "lts-gpu" { continue; }
+        let Ok(stat) = fs::read_to_string(dir.join("stat")) else { continue; };
+        let Some(start) = stat.rsplit_once(") ").and_then(|(_, tail)| tail.split_whitespace().nth(19)) else { continue; };
+        let owner = format!("{}:{start}", entry.file_name().to_string_lossy());
+        let Ok(fds) = fs::read_dir(dir.join("fdinfo")) else { continue; };
         for fd in fds.flatten() {
-            let Ok(text) = fs::read_to_string(fd.path()) else {
-                continue;
-            };
-            let values: BTreeMap<_, _> = text
-                .lines()
-                .filter_map(|l| l.split_once(':'))
-                .map(|(k, v)| (k.trim(), v.trim()))
-                .collect();
-            if !values
-                .get("drm-driver")
-                .is_some_and(|v| ["i915", "xe"].contains(v))
-            {
-                continue;
-            }
-            let Some(client) = values.get("drm-client-id") else {
-                continue;
-            };
-            let Some(device) = values.get("drm-pdev") else {
-                continue;
-            };
-            for (name, value) in &values {
-                let Some(engine) = name.strip_prefix("drm-engine-") else {
-                    continue;
-                };
-                let parts: Vec<_> = value.split_whitespace().collect();
-                if parts.len() != 2 || parts[1] != "ns" {
-                    continue;
-                }
-                let Ok(ns) = parts[0].parse::<u64>() else {
-                    continue;
-                };
-                // Duplicate descriptors for a DRM client expose the same counters.
-                let key = format!(
-                    "{}:{start}:{device}:{client}:{engine}",
-                    entry.file_name().to_string_lossy()
-                );
-                counters
-                    .entry(key)
-                    .and_modify(|v: &mut (String, u64)| v.1 = v.1.max(ns))
-                    .or_insert((engine.to_string(), ns));
-                processes.insert(entry.file_name());
-            }
+            let Ok(text) = fs::read_to_string(fd.path()) else { continue; };
+            let parsed = parse_intel_fdinfo(&text, &owner);
+            if !parsed.is_empty() { processes.insert(owner.clone()); }
+            // A shared DRM file can appear in several processes as well as dup'd FDs.
+            merge_gpu_counters(&mut counters, parsed);
         }
     }
     (counters, processes.len())
+}
+fn gpu_usage(current: &mut BTreeMap<String, GpuCounter>, previous: &BTreeMap<String, GpuCounter>, seconds: f64, process_count: usize) -> Option<Value> {
+    if !seconds.is_finite() || seconds <= 0. { return None; }
+    let mut engines: BTreeMap<String, f64> = BTreeMap::new();
+    let mut groups: BTreeMap<String, f64> = BTreeMap::new();
+    for (key, counter) in current {
+        let Some(old) = previous.get(key) else { continue; };
+        if old.owners != counter.owners || old.capacity != counter.capacity { continue; }
+        // DRM permits temporary regressions: keep the high-water mark until catch-up.
+        counter.busy = counter.busy.max(old.busy);
+        let delta = counter.busy - old.busy;
+        let denominator = match (counter.total, old.total) {
+            (None, None) => seconds * 1e9,
+            (Some(total), Some(before)) => {
+                counter.total = Some(total.max(before));
+                if total <= before { continue; }
+                (total - before) as f64
+            }
+            _ => continue,
+        };
+        let pct = delta as f64 / denominator * 100.;
+        *engines.entry(counter.engine.clone()).or_default() += pct;
+        *groups.entry(counter.group.clone()).or_default() += pct / counter.capacity as f64;
+    }
+    if engines.is_empty() { return None; }
+    let total = engines.values().sum::<f64>();
+    let busiest = groups.values().copied().fold(0., f64::max).clamp(0., 100.);
+    for pct in engines.values_mut() { *pct = (*pct * 10.).round() / 10.; }
+    Some(json!({"percent":(total*10.).round()/10.,"busiest_engine_percent":(busiest*10.).round()/10.,"engine_percent":engines,"sample_seconds":seconds,"process_count":process_count,"source":"proc_fdinfo","label":"lts-gpu Intel aggregate engine utilization (%)"}))
+}
+fn add_gpu_percent(v: &mut Value, busy: &[f64]) {
+    let valid: Vec<_> = busy.iter().copied().filter(|n| n.is_finite() && (0. ..=100.).contains(n)).collect();
+    if !valid.is_empty() {
+        v["gpu_pct"] = json!((valid.iter().sum::<f64>() / valid.len() as f64 * 10.).round() / 10.);
+        v["gpu_pct_source"] = json!("sysfs_gpu_busy_percent");
+        v["gpu_pct_label"] = json!("Device GPU busy (%)");
+    } else if let Some(pct) = v["gpu_process"]["busiest_engine_percent"].as_f64() {
+        v["gpu_pct"] = json!(pct);
+        v["gpu_pct_source"] = json!("proc_fdinfo_lts_gpu");
+        v["gpu_pct_label"] = json!("lts-gpu busiest engine estimate (%), not device-wide busy");
+    }
 }
 fn utilization() -> Value {
     static CACHE: std::sync::OnceLock<Mutex<UtilizationSample>> = std::sync::OnceLock::new();
@@ -281,7 +315,7 @@ fn utilization() -> Value {
     }
     let ticks = cpu_ticks();
     let cpu = ticks.map(|(total, idle, _)| (total, idle));
-    let (gpu, process_count) = intel_gpu_counters();
+    let (mut gpu, process_count) = intel_gpu_counters();
     let elapsed = cache.at.map(|last| at.duration_since(last).as_secs_f64());
     let mut out = json!({"cpu_pct":null,"cpu_sample_seconds":elapsed,"cpu_source":"proc_stat_delta","cpu_cores":ticks.map(|(_,_,cores)|cores)});
     if let (Some((total, idle)), Some((old_total, old_idle))) = (cpu, cache.cpu) {
@@ -291,23 +325,8 @@ fn utilization() -> Value {
             }
         }
     }
-    if let Some(seconds) = elapsed {
-        let mut engines: BTreeMap<String, f64> = BTreeMap::new();
-        for (key, (engine, ticks)) in &gpu {
-            if let Some((_, old)) = cache.gpu.get(key) {
-                if let Some(delta) = ticks.checked_sub(*old) {
-                    *engines.entry(engine.clone()).or_default() +=
-                        delta as f64 / (seconds * 1e9) * 100.;
-                }
-            }
-        }
-        if !engines.is_empty() {
-            let total = engines.values().sum::<f64>();
-            for pct in engines.values_mut() {
-                *pct = (*pct * 10.).round() / 10.;
-            }
-            out["gpu_process"] = json!({"percent":(total*10.).round()/10.,"engine_percent":engines,"sample_seconds":seconds,"process_count":process_count,"source":"proc_fdinfo","label":"lts-gpu Intel GPU engine time / wall time (%)"});
-        }
+    if let Some(usage) = elapsed.and_then(|seconds| gpu_usage(&mut gpu, &cache.gpu, seconds, process_count)) {
+        out["gpu_process"] = usage;
     }
     cache.at = Some(at);
     cache.cpu = cpu;
@@ -403,12 +422,10 @@ fn telemetry() -> Value {
         .flatten()
         .filter_map(|p| fs::read_to_string(p).ok()?.trim().parse().ok())
         .collect();
-    if !busy.is_empty() {
-        v["gpu_pct"] = json!((busy.iter().sum::<f64>() / busy.len() as f64 * 10.).round() / 10.);
-    }
     v.as_object_mut()
         .unwrap()
         .extend(utilization().as_object().unwrap().clone());
+    add_gpu_percent(&mut v, &busy);
     let temp = glob::glob("/sys/class/thermal/thermal_zone*")
         .unwrap()
         .flatten()
@@ -1440,6 +1457,82 @@ mod tests {
         assert!(repaired.1["ledger_index"].is_u64());
         assert_eq!(restart(&loaded).settled_events().len(), 1);
         assert_eq!(loaded.integrity()["valid"], true);
+    }
+
+
+    fn gpu_fixture(driver: &str, counters: &str, owner: &str) -> BTreeMap<String, GpuCounter> {
+        parse_intel_fdinfo(&format!("drm-driver: {driver}\ndrm-pdev: 0000:00:02.0\ndrm-client-id: 9\n{counters}"), owner)
+    }
+
+    #[test]
+    fn intel_gpu_time_counters_deduplicate_shared_fds_and_processes() {
+        let fixture = "drm-engine-render: 100000000 ns\ndrm-engine-capacity-render: 1\n";
+        let mut before = gpu_fixture("i915", fixture, "10:100");
+        merge_gpu_counters(&mut before, gpu_fixture("i915", fixture, "10:100"));
+        merge_gpu_counters(&mut before, gpu_fixture("i915", fixture, "11:200"));
+        assert_eq!(before.len(), 1);
+        let after = fixture.replace("100000000", "600000000");
+        let mut current = gpu_fixture("i915", &after, "10:100");
+        merge_gpu_counters(&mut current, gpu_fixture("i915", &after, "11:200"));
+        let usage = gpu_usage(&mut current, &before, 1., 2).unwrap();
+        assert_eq!(usage["percent"], 50.);
+        assert_eq!(usage["process_count"], 2);
+        // PID reuse or a changed shared-owner set requires a new baseline.
+        let mut replaced = gpu_fixture("i915", &after, "10:300");
+        assert!(gpu_usage(&mut replaced, &before, 1., 1).is_none());
+    }
+
+    #[test]
+    fn intel_xe_cycles_use_gpu_clock_and_engine_capacity() {
+        let old = "drm-cycles-compute: 100\ndrm-total-cycles-compute: 1000\ndrm-engine-capacity-compute: 2\n";
+        let new = "drm-cycles-compute: 400\ndrm-total-cycles-compute: 1200\ndrm-engine-capacity-compute: 2\n";
+        let before = gpu_fixture("xe", old, "10:100");
+        let mut current = gpu_fixture("xe", new, "10:100");
+        let usage = gpu_usage(&mut current, &before, 12., 1).unwrap();
+        assert_eq!(usage["engine_percent"]["compute"], 150.);
+        assert_eq!(usage["busiest_engine_percent"], 75.);
+        let mut telemetry = json!({"gpu_process":usage});
+        add_gpu_percent(&mut telemetry, &[]);
+        assert_eq!(telemetry["gpu_pct"], 75.);
+        assert_eq!(telemetry["gpu_pct_source"], "proc_fdinfo_lts_gpu");
+        add_gpu_percent(&mut telemetry, &[42.]);
+        assert_eq!(telemetry["gpu_pct"], 42.);
+        assert_eq!(telemetry["gpu_pct_source"], "sysfs_gpu_busy_percent");
+    }
+
+    #[test]
+    fn intel_gpu_counter_regression_retains_high_water_mark() {
+        let before = gpu_fixture("i915", "drm-engine-render: 1000 ms", "10:100");
+        let mut regressed = gpu_fixture("i915", "drm-engine-render: 800 ms", "10:100");
+        assert_eq!(gpu_usage(&mut regressed, &before, 1., 1).unwrap()["percent"], 0.);
+        assert_eq!(regressed.values().next().unwrap().busy, 1_000_000_000);
+        let mut recovered = gpu_fixture("i915", "drm-engine-render: 1100 ms", "10:100");
+        assert_eq!(gpu_usage(&mut recovered, &regressed, 1., 1).unwrap()["percent"], 10.);
+        let before = gpu_fixture("xe", "drm-cycles-render: 100\ndrm-total-cycles-render: 1000", "10:100");
+        let mut regressed = gpu_fixture("xe", "drm-cycles-render: 80\ndrm-total-cycles-render: 900", "10:100");
+        assert!(gpu_usage(&mut regressed, &before, 1., 1).is_none());
+        assert_eq!(regressed.values().next().unwrap().total, Some(1000));
+    }
+
+    #[test]
+    fn intel_gpu_missing_or_invalid_samples_do_not_fabricate_utilization() {
+        for fields in ["drm-cycles-render: 100", "drm-engine-render: 20 ns\ndrm-engine-capacity-render: 0", "drm-engine-render: 100 bananas", "drm-engine-render: 18446744073709551615 ms"] {
+            assert!(gpu_fixture("xe", fields, "10:100").is_empty());
+        }
+        assert!(gpu_fixture("amdgpu", "drm-engine-render: 10 ns", "10:100").is_empty());
+        let mut first = gpu_fixture("i915", "drm-engine-render: 10 ns", "10:100");
+        assert!(gpu_usage(&mut first, &BTreeMap::new(), 1., 1).is_none());
+        let mut telemetry = json!({});
+        add_gpu_percent(&mut telemetry, &[f64::NAN, f64::INFINITY, -1., 101.]);
+        assert!(telemetry.get("gpu_pct").is_none());
+    }
+
+    #[test]
+    fn intel_gpu_time_and_cycle_forms_are_not_double_counted() {
+        let both = "drm-engine-render: 100 ns\ndrm-cycles-render: 10\ndrm-total-cycles-render: 100\n";
+        let counters = gpu_fixture("xe", both, "10:100");
+        assert_eq!(counters.len(), 1);
+        assert!(counters.values().next().unwrap().total.is_none());
     }
 
 }

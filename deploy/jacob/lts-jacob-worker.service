@@ -10,6 +10,7 @@ WorkingDirectory=%h/.local/share/lts-jacob
 Environment="PATH=%h/.local/share/lts-jacob/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
 Environment=LTS_HUB=http://127.0.0.1:7420
 Environment=LTS_HEARTBEAT=1
+Environment=LTS_GPU_SAMPLE=%h/.local/share/lts-jacob/gpu-sample.json
 Environment=LTS_PEER=jacob-asrock-z690mitx
 Environment=LTS_STATE=%h/.local/share/lts-jacob/state
 Environment=LTS_THREADS=24

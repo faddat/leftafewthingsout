@@ -239,6 +239,8 @@ fn linux_thermal() -> (Option<u32>, bool) {
     (temp, hot)
 }
 fn thread_budget(configured: usize) -> usize {
+    #[cfg(target_os = "macos")]
+    let configured = macos::budget(configured);
     match linux_thermal().0 {
         Some(t) if t >= 70000 => (configured.saturating_mul(82000u32.saturating_sub(t) as usize)
             / 12000)
@@ -299,7 +301,10 @@ fn pressure() -> bool {
     let cpus = thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
-    let mut pressured = available_memory() < 512 * 1024 * 1024 || load() > cpus as f64 * 1.4;
+    let high_load = load() > cpus as f64 * 1.4;
+    #[cfg(target_os = "macos")]
+    let high_load = macos::cpu_pressure(cpus, high_load);
+    let mut pressured = available_memory() < 512 * 1024 * 1024 || high_load;
     if cfg!(target_os = "linux") {
         pressured |= linux_thermal().1;
         if let Ok(psi) = fs::read_to_string("/proc/pressure/memory") {

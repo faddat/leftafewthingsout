@@ -1,8 +1,67 @@
 //! Native macOS telemetry; these APIs obey the same sandbox as the process.
 use std::{
     ffi::{c_char, c_int, c_void},
-    sync::OnceLock,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex, OnceLock,
+    },
 };
+
+// Re-evaluate at the existing pressure sampler's cadence. Darwin load average
+// can remain high while a GPU workload leaves much of the CPU idle.
+static BUDGET: AtomicUsize = AtomicUsize::new(usize::MAX);
+pub fn budget(max: usize) -> usize {
+    max.min(BUDGET.load(Ordering::Relaxed))
+}
+
+fn next_budget(current: usize, cpus: usize, busy: f64, high_load: bool) -> usize {
+    if busy < 0.975 {
+        (current + 1).min(cpus)
+    } else if high_load && busy >= 0.999 {
+        current.saturating_sub(1).max(1)
+    } else {
+        current
+    }
+}
+
+pub fn cpu_pressure(cpus: usize, high_load: bool) -> bool {
+    static PREVIOUS: Mutex<Option<[u32; 4]>> = Mutex::new(None);
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    if !*ENABLED.get_or_init(|| std::env::var("LTS_MAC_ADAPTIVE").as_deref() == Ok("1")) {
+        return high_load;
+    }
+    static HOST: OnceLock<u32> = OnceLock::new();
+    let host = *HOST.get_or_init(|| unsafe { mach_host_self() });
+    let mut ticks = [0u32; 4];
+    let mut count = 4;
+    if unsafe { host_statistics(host, 3, ticks.as_mut_ptr().cast(), &mut count) } != 0 || count != 4
+    {
+        BUDGET.store(1, Ordering::Relaxed);
+        return high_load;
+    }
+    let Some(prev) = PREVIOUS.lock().unwrap().replace(ticks) else {
+        BUDGET.store(1, Ordering::Relaxed);
+        return high_load;
+    };
+    let delta: [u64; 4] = std::array::from_fn(|i| ticks[i].wrapping_sub(prev[i]) as u64);
+    let total: u64 = delta.iter().sum();
+    if total == 0 {
+        return high_load;
+    }
+    let busy = 1.0 - delta[2] as f64 / total as f64;
+    let old = budget(cpus);
+    BUDGET.store(next_budget(old, cpus, busy, high_load), Ordering::Relaxed);
+    high_load && busy >= 0.999 && old == 1
+}
+
+#[test]
+fn adaptive_capacity_uses_measured_idle_ticks() {
+    assert_eq!(next_budget(2, 12, 0.4, true), 3);
+    assert_eq!(next_budget(12, 12, 0.8, false), 12);
+    assert_eq!(next_budget(6, 12, 0.99, true), 6);
+    assert_eq!(next_budget(6, 12, 1.0, true), 5);
+    assert_eq!(next_budget(1, 12, 1.0, true), 1);
+}
 unsafe extern "C" {
     fn getloadavg(values: *mut f64, count: c_int) -> c_int;
     fn sysctlbyname(

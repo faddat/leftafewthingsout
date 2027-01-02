@@ -147,3 +147,20 @@ access. If both load sources fail, or the memory-pressure level cannot be
 read, a one-time warning identifies the degraded guard. Available-memory
 and pmset thermal checks remain; failure of both memory-stat sources
 continues to pause work. Native telemetry changes were compiled only.
+
+### Adaptive CPU use on a Mac
+
+Set `LTS_MAC_ADAPTIVE=1` to sample Mach CPU ticks at the existing pressure
+check interval. Start with one lane, then add one at a time below 97.5%
+host CPU use up to the `LTS_THREADS` and hardware limits. Under high load
+and at least 99.9% measured utilization, shed a lane or pause if already
+down to one. Load average alone can stay elevated with idle CPU capacity.
+Missing tick samples fall back to the existing load check. The memory and
+thermal checks always apply. This option does not affect Linux.
+
+For an independent numerical lease alongside a sextic worker, use
+`LTS_STATE=runs/mac-lease-worker` and keep that directory between launches.
+Use a single lease process per state directory. The visualizer can read
+this checkpoint through a link from `runs/mac-worker/lease.json`. Link
+the corresponding lock file too so an accidental second start cannot
+open the same checkpoint under a separate lock.

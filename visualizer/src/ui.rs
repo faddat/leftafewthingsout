@@ -1,8 +1,787 @@
-//! Dashboard markup and SVG are rendered in Rust; the browser needs no scripts.
-use serde_json::Value;
-use std::collections::BTreeMap;
+//! Dashboard markup and SVG are rendered in Rust with progressive SSE live updates
+//! and graceful `<noscript>` refresh fallback when JS/SSE is disabled.
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Heartbeat age threshold (seconds) above which a known peer triggers a dead-man alert.
+pub const DEAD_MAN_PEER_AGE_SECS: f64 = 300.0;
+const STALE_PEER_AGE_SECS: f64 = 75.0;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PeerAlert {
+    pub peer: String,
+    pub age_seconds: Option<f64>,
+    pub status: String,
+    pub dead_man: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DashboardStatusSummary {
+    pub active_cursor_workers: u64,
+    pub stale_peers: Vec<PeerAlert>,
+    pub dead_man_peers: Vec<PeerAlert>,
+    pub unverified_screening_candidates: u64,
+    pub hits_count: u64,
+    pub pending_verifications: u64,
+    pub verified_receipts: u64,
+}
+
+fn now_secs() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64()
+}
+
+fn peer_heartbeat_age(peer: &Value, ref_ts: f64) -> Option<f64> {
+    peer["age_seconds"]
+        .as_f64()
+        .or_else(|| peer["sample_age_seconds"].as_f64())
+        .filter(|a| a.is_finite() && *a >= 0.0)
+        .or_else(|| {
+            peer["last_seen"]
+                .as_f64()
+                .filter(|t| t.is_finite() && *t > 0.0)
+                .map(|t| (ref_ts - t).max(0.0))
+        })
+}
+
+fn format_age_seconds(secs: f64) -> String {
+    let total = secs.max(0.0).round() as u64;
+    if total < 60 {
+        format!("{total}s")
+    } else if total < 3600 {
+        format!("{}m {}s", total / 60, total % 60)
+    } else {
+        format!("{}h {}m", total / 3600, (total % 3600) / 60)
+    }
+}
+
+fn peer_advancing_cursor(peer: &Value, ref_ts: f64) -> bool {
+    let age = peer_heartbeat_age(peer, ref_ts);
+    let online = peer["online"]
+        .as_bool()
+        .unwrap_or_else(|| peer["stale"] != true && age.is_some_and(|a| a <= STALE_PEER_AGE_SECS));
+    if !online {
+        return false;
+    }
+    peer["lease_stale"] == false
+        || peer["lease_rate_per_second"]
+            .as_f64()
+            .is_some_and(|rate| rate.is_finite() && rate > 0.0)
+}
+
+pub fn summarize_status(d: &Value) -> DashboardStatusSummary {
+    let ref_ts = d["ts"]
+        .as_f64()
+        .filter(|t| t.is_finite() && *t > 0.0)
+        .unwrap_or_else(now_secs);
+
+    let mut active_cursor_workers = 0u64;
+    let hub = &d["linux214"];
+    let hub_host = hub["host"].as_str().filter(|s| !s.is_empty());
+    for key in ["cpu", "gpu", "ram", "mixed"] {
+        let status = &hub["rust_worker_status"][key];
+        let active = status["active"]
+            .as_bool()
+            .unwrap_or_else(|| status["stale"] == false && hub["rust_workers"][key].is_object());
+        if active {
+            active_cursor_workers += 1;
+        }
+    }
+    for key in ["cpu", "gpu"] {
+        let engine = &d["mac_worker"][key];
+        if engine["active"] == true && engine["progress"].is_object() {
+            active_cursor_workers += 1;
+        }
+    }
+
+    let mut stale_peers = Vec::new();
+    let mut dead_man_peers = Vec::new();
+    let mut seen_stale = BTreeSet::new();
+
+    if let Some(peers) = d["peers"].as_object() {
+        let mut names: Vec<&String> = peers.keys().collect();
+        names.sort();
+        for name in names {
+            let peer = &peers[name];
+            if name != "macbook-m2-max"
+                && hub_host != Some(name.as_str())
+                && peer_advancing_cursor(peer, ref_ts)
+            {
+                active_cursor_workers += 1;
+            }
+            let age = peer_heartbeat_age(peer, ref_ts);
+            let dead_man = age.is_some_and(|a| a > DEAD_MAN_PEER_AGE_SECS);
+            let is_stale = dead_man
+                || peer["online"] == false
+                || peer["stale"] == true
+                || peer["telemetry_stale"] == true
+                || age.is_some_and(|a| a > STALE_PEER_AGE_SECS);
+            if is_stale {
+                let status_label = peer["status"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(if dead_man { "offline" } else { "stale" })
+                    .to_string();
+                let alert = PeerAlert {
+                    peer: name.clone(),
+                    age_seconds: age,
+                    status: status_label,
+                    dead_man,
+                };
+                if dead_man {
+                    dead_man_peers.push(alert.clone());
+                }
+                stale_peers.push(alert);
+                seen_stale.insert(name.clone());
+            }
+        }
+    }
+
+    if let Some(machines) = d["fleet"]["machines"].as_object() {
+        let mut names: Vec<&String> = machines.keys().collect();
+        names.sort();
+        for name in names {
+            if seen_stale.contains(name) {
+                continue;
+            }
+            let machine = &machines[name];
+            let age = peer_heartbeat_age(machine, ref_ts);
+            let dead_man = age.is_some_and(|a| a > DEAD_MAN_PEER_AGE_SECS);
+            if machine["online"] == false || dead_man {
+                let alert = PeerAlert {
+                    peer: name.clone(),
+                    age_seconds: age,
+                    status: if dead_man { "offline" } else { "stale" }.into(),
+                    dead_man,
+                };
+                if dead_man {
+                    dead_man_peers.push(alert.clone());
+                }
+                stale_peers.push(alert);
+                seen_stale.insert(name.clone());
+            }
+        }
+    }
+
+    let hits_count = d["hits_count"].as_u64().unwrap_or(0);
+    let pending_verifications = d["public_protocol"]["public_pending_verifications"]
+        .as_u64()
+        .unwrap_or(0);
+    let unverified_screening_candidates = hits_count.saturating_add(pending_verifications);
+    let verified_receipts = d["total_receipts"]
+        .as_u64()
+        .unwrap_or_else(|| rows(&d["recent_receipts"]).len() as u64);
+
+    DashboardStatusSummary {
+        active_cursor_workers,
+        stale_peers,
+        dead_man_peers,
+        unverified_screening_candidates,
+        hits_count,
+        pending_verifications,
+        verified_receipts,
+    }
+}
+
+/// Build the structured JSON payload served by `GET /api/status` and streamed by `GET /api/events`.
+pub fn status_json(d: &Value) -> Value {
+    let summary = summarize_status(d);
+    let ref_ts = d["ts"]
+        .as_f64()
+        .filter(|t| t.is_finite() && *t > 0.0)
+        .unwrap_or_else(now_secs);
+    let iroh_ok = d["iroh_ok"].as_bool().unwrap_or(false);
+    let fleet = &d["fleet"];
+    let linux = &d["linux214"];
+    let mac = &d["macbook"];
+    let public = &d["public_protocol"];
+
+    let stale_peer_rows: Vec<Value> = summary
+        .dead_man_peers
+        .iter()
+        .map(|p| {
+            json!({
+                "peer": p.peer,
+                "age_seconds": p.age_seconds.map(|a| (a * 10.0).round() / 10.0),
+                "age_human": p.age_seconds.map(format_age_seconds),
+                "status": p.status,
+                "dead_man": p.dead_man,
+            })
+        })
+        .collect();
+
+    let mut peer_rows = Vec::new();
+    if let Some(peers) = d["peers"].as_object() {
+        let mut names: Vec<&String> = peers.keys().collect();
+        names.sort();
+        for name in names {
+            let p = &peers[name];
+            let age = peer_heartbeat_age(p, ref_ts);
+            let dead_man = age.is_some_and(|a| a > DEAD_MAN_PEER_AGE_SECS);
+            let online = p["online"] == true && !dead_man;
+            peer_rows.push(json!({
+                "peer": name,
+                "online": online,
+                "stale": !online,
+                "dead_man": dead_man,
+                "cursor_advancing": peer_advancing_cursor(p, ref_ts),
+                "age_seconds": age.map(|a| (a * 10.0).round() / 10.0),
+                "status": p["status"],
+                "cpu_busy_pct": p["cpu_busy_pct"].as_f64().or_else(|| p["cpu_pct"].as_f64()),
+                "gpu_pct": p["gpu_pct"],
+                "ram_used_pct": p["ram_used_pct"],
+            }));
+        }
+    }
+
+    let fleet_online = fleet["online"].as_u64().unwrap_or(0);
+    let fleet_expected = fleet["expected"].as_u64();
+    let fleet_summary = match fleet_expected {
+        Some(exp) => format!("{fleet_online} of {exp} machines online"),
+        None => format!("{fleet_online} machines online"),
+    };
+
+    json!({
+        "ok": iroh_ok,
+        "ts": d["ts"].as_u64().unwrap_or(ref_ts as u64),
+        "iroh_ok": iroh_ok,
+        "iroh_rtt_ms": d["iroh_rtt_ms"],
+        "iroh_version": d["iroh_version"].as_str().unwrap_or("2.0"),
+        "dead_man_threshold_seconds": DEAD_MAN_PEER_AGE_SECS as u64,
+        "dead_man_alert": {
+            "active": !summary.dead_man_peers.is_empty(),
+            "threshold_seconds": DEAD_MAN_PEER_AGE_SECS as u64,
+            "stale_peers": stale_peer_rows,
+        },
+        "badges": {
+            "active_workers": summary.active_cursor_workers,
+            "stale_peers": summary.stale_peers.len() as u64,
+            "unverified_screening_candidates": summary.unverified_screening_candidates,
+            "verified_receipts": summary.verified_receipts,
+        },
+        "kpis": {
+            "audit_pts": d["v2_summary"]["liquid_pts"],
+            "audit_roots": d["v2_summary"]["roots"],
+            "total_receipts": summary.verified_receipts,
+            "public_nodes_online": public["public_nodes_online"].as_u64().unwrap_or(0),
+            "leases_issued": d["leases_issued"].as_u64().unwrap_or(0),
+            "hits_count": summary.hits_count,
+            "pending_verifications": summary.pending_verifications,
+        },
+        "fleet": {
+            "online": fleet_online,
+            "expected": fleet_expected,
+            "missing": fleet["missing"],
+            "summary": fleet_summary,
+            "machines": fleet["machines"],
+        },
+        "peers": peer_rows,
+        "machines": {
+            "linux214": {
+                "host": linux["host"],
+                "load_1m": linux["loadavg"][0],
+                "cpu_cores": linux["cpu_cores"],
+                "load_per_core_pct": linux["load_per_core_pct"],
+                "cpu_busy_pct": linux["cpu_busy_pct"],
+                "gpu_pct": linux["gpu_pct"],
+                "gpu_source": linux["gpu_source"],
+                "ram_used_gib": linux["ram_used_gib"],
+                "ram_total_gib": linux["ram_total_gib"],
+                "ram_available_gib": linux["ram_available_gib"],
+                "ram_used_pct": linux["ram_used_pct"],
+                "mitm_f": linux["mitm_f"],
+                "telemetry_stale": linux["telemetry_stale"],
+            },
+            "macbook": {
+                "host": mac["host"],
+                "load_1m": mac["loadavg"][0],
+                "cpu_busy_pct": mac["cpu_busy_pct"],
+                "gpu_pct": mac["gpu_pct"],
+                "ram_used_pct": mac["ram_used_pct"],
+                "ram_total_gib": mac["ram_total_gib"],
+                "nvme_cur": mac["nvme_cur"],
+                "nvme_max": mac["nvme_max"],
+                "mitm_f": mac["mitm_f"],
+            },
+        },
+        "public_protocol": {
+            "public_nodes_online": public["public_nodes_online"].as_u64().unwrap_or(0),
+            "public_nodes_registered": public["public_nodes_registered"].as_u64().unwrap_or(0),
+            "public_queue_depth": public["public_queue_depth"].as_u64().unwrap_or(0),
+            "public_pending_verifications": summary.pending_verifications,
+            "ledger_length": public["ledger_length"].as_u64().unwrap_or(0),
+            "ledger_head_sha256": public["ledger_head_sha256"].as_str().unwrap_or(""),
+        },
+        "recent_receipts": d["recent_receipts"],
+    })
+}
+
+fn dead_man_banner_html(summary: &DashboardStatusSummary) -> String {
+    if summary.dead_man_peers.is_empty() {
+        return "<div class=\"dead-man-banner hidden\" id=\"deadManBanner\" role=\"alert\" aria-live=\"assertive\" hidden></div>".into();
+    }
+    let mut details = String::new();
+    for (i, peer) in summary.dead_man_peers.iter().enumerate() {
+        if i > 0 {
+            details.push_str(" · ");
+        }
+        let age_desc = peer
+            .age_seconds
+            .map(|a| format!("{} ({}s silent)", format_age_seconds(a), a.round() as u64))
+            .unwrap_or_else(|| "age unknown".into());
+        let _ = write!(
+            details,
+            "<code>{}</code> {}",
+            esc(&peer.peer),
+            esc(&age_desc)
+        );
+    }
+    format!(
+        "<div class=\"dead-man-banner\" id=\"deadManBanner\" role=\"alert\" aria-live=\"assertive\">\
+         <span class=\"dead-man-title\">⚠ DEAD-MAN PEER ALERT (&gt;300s heartbeat silence)</span>\
+         <span class=\"dead-man-detail\">{details}</span>\
+         </div>"
+    )
+}
+
+fn badge_strip_html(summary: &DashboardStatusSummary, live: bool) -> String {
+    let stale_count = summary.stale_peers.len() as u64;
+    let live_pill = if live {
+        "<span class=\"status-badge badge-live\" id=\"badgeLiveStream\" title=\"Streaming updates via /api/events SSE with /api/status fallback\">● Live SSE</span>"
+    } else {
+        "<span class=\"status-badge badge-paused\" id=\"badgeLiveStream\">⏸ Updates Paused</span>"
+    };
+    format!(
+        "<div class=\"badge-strip\" id=\"statusBadgeStrip\" role=\"region\" aria-label=\"Swarm telemetry categories\">\
+         <span class=\"status-badge badge-active\" id=\"badgeActiveWorkers\" data-category=\"active-workers\">\
+           <span class=\"badge-dot\"></span>\
+           <strong id=\"badgeActiveWorkersCount\">{}</strong> Active Workers advancing cursors\
+         </span>\
+         <span class=\"status-badge badge-stale{}\" id=\"badgeStalePeers\" data-category=\"stale-peers\">\
+           <span class=\"badge-dot\"></span>\
+           <strong id=\"badgeStalePeersCount\">{}</strong> Stale / Offline Peers\
+         </span>\
+         <span class=\"status-badge badge-candidate\" id=\"badgeCandidates\" data-category=\"unverified-candidates\">\
+           <span class=\"badge-dot\"></span>\
+           <strong id=\"badgeCandidatesCount\">{}</strong> Unverified Screening Candidates\
+         </span>\
+         <span class=\"status-badge badge-verified\" id=\"badgeReceipts\" data-category=\"verified-receipts\">\
+           <span class=\"badge-dot\"></span>\
+           <strong id=\"badgeReceiptsCount\">{}</strong> Verified Left to Solve Receipts\
+         </span>\
+         {live_pill}\
+         </div>",
+        count(&Value::from(summary.active_cursor_workers)),
+        if !summary.dead_man_peers.is_empty() {
+            " badge-deadman"
+        } else {
+            ""
+        },
+        count(&Value::from(stale_count)),
+        count(&Value::from(summary.unverified_screening_candidates)),
+        count(&Value::from(summary.verified_receipts)),
+    )
+}
+
+fn enhanced_css() -> &'static str {
+    r##"<style id="lafto-enhanced-ui">
+  .hud {
+    grid-template-rows: auto auto minmax(146px, auto) minmax(530px, 1fr) minmax(164px, auto);
+  }
+  .status-strip-wrap {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .overview { grid-column: 1 / -1; grid-row: 3; }
+  .left-col, .right-col, .center-stage { grid-row: 4; }
+  .bottom-bar { grid-row: 5; }
+
+  .dead-man-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 14px;
+    padding: 10px 14px;
+    border-radius: 12px;
+    background: rgba(190, 18, 60, 0.22);
+    border: 1.5px solid #fb7185;
+    color: #ffe4e6;
+    font: 600 12px/1.45 system-ui, -apple-system, sans-serif;
+  }
+  .dead-man-banner.hidden { display: none; }
+  .dead-man-title { font-weight: 800; letter-spacing: 0.3px; color: #fda4af; }
+  .dead-man-detail code {
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: rgba(15, 23, 42, 0.45);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  .badge-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .status-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    font: 600 11px/1.3 system-ui, -apple-system, sans-serif;
+    border: 1px solid transparent;
+    white-space: nowrap;
+  }
+  .status-badge.inline-badge {
+    padding: 2px 7px;
+    font-size: 10px;
+    margin-left: 6px;
+    vertical-align: middle;
+  }
+  .badge-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+    flex-shrink: 0;
+  }
+  .badge-active {
+    background: rgba(14, 165, 233, 0.16);
+    border-color: rgba(56, 189, 248, 0.50);
+    color: #7dd3fc;
+  }
+  .badge-stale {
+    background: rgba(148, 163, 184, 0.16);
+    border-color: rgba(148, 163, 184, 0.45);
+    color: #cbd5e1;
+  }
+  .badge-stale.badge-deadman {
+    background: rgba(244, 63, 94, 0.22);
+    border-color: #fb7185;
+    color: #fecdd3;
+  }
+  .badge-candidate {
+    background: rgba(245, 158, 11, 0.16);
+    border-color: rgba(251, 191, 36, 0.50);
+    color: #fde68a;
+  }
+  .badge-verified {
+    background: rgba(16, 185, 129, 0.16);
+    border-color: rgba(52, 211, 153, 0.50);
+    color: #6ee7b7;
+  }
+  .badge-live {
+    margin-left: auto;
+    background: rgba(16, 185, 129, 0.14);
+    border-color: rgba(52, 211, 153, 0.40);
+    color: #6ee7b7;
+  }
+  .badge-paused {
+    margin-left: auto;
+    background: rgba(148, 163, 184, 0.14);
+    border-color: rgba(148, 163, 184, 0.35);
+    color: #cbd5e1;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #05080f;
+      --panel: #0c121e;
+      --panel2: #0f172a;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+    }
+  }
+
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f1f5f9;
+      --panel: #ffffff;
+      --panel2: #f8fafc;
+      --border: rgba(15, 23, 42, 0.14);
+      --cyan: #0369a1;
+      --emerald: #047857;
+      --amber: #b45309;
+      --gold: #b45309;
+      --magenta: #a21caf;
+      --rose: #be123c;
+      --text: #0f172a;
+      --muted: #475569;
+    }
+    html, body {
+      background: linear-gradient(180deg, #f8fafc 0%, #e2e8f0 100%);
+      color: var(--text);
+    }
+    .panel {
+      background: var(--panel);
+      border-color: #cbd5e1;
+      box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
+    }
+    .topbar { background: transparent; border: none; box-shadow: none; }
+    .brand h1, .kpi .val, .prob-tag, .receipt-row .pid, .conn-list b,
+    .pub-row b, .pub-lb-row .handle, .numbers b, .siteStats b, .peer-metrics b {
+      color: #0f172a;
+    }
+    .brand span, .overview footer, .overview header span, .siteStats,
+    .numbers, .numbers span, .conn-list, .pub-row, .stage-legend > span,
+    #zeroTokenStats {
+      color: #334155 !important;
+    }
+    .overview article {
+      background: #ffffff;
+      border-top: 3px solid var(--accent);
+    }
+    .score { --accent: #047857; }
+    .activity { --accent: #0369a1; }
+    .pulse { --accent: #6d28d9; }
+    .siteStats { border-bottom-color: rgba(15, 23, 42, 0.10); }
+    .tabs { background: #e2e8f0; }
+    .period { color: #334155; }
+    .period[aria-current="true"] { background: #047857; color: #ffffff; }
+    .refresh-controls a {
+      background: #ffffff;
+      border-color: #94a3b8;
+      color: #0f172a;
+    }
+    .center-stage {
+      background: radial-gradient(circle at 50% 48%, #ffffff 0%, #e2e8f0 85%);
+    }
+    .stage-pill, .stage-legend {
+      background: rgba(255, 255, 255, 0.92);
+      border-color: #cbd5e1;
+      color: #0f172a;
+    }
+    .worker-item, .peer-metrics > div {
+      background: #f8fafc;
+      border-color: #cbd5e1;
+    }
+    .receipt-row { background: rgba(4, 120, 87, 0.09); }
+    .pub-lb-row { background: rgba(180, 83, 9, 0.09); }
+    .rail { background: #cbd5e1; }
+    .meter-track { background: rgba(15, 23, 42, 0.10); }
+    .meter-track:has([data-missing="true"]) {
+      background: repeating-linear-gradient(135deg, #e2e8f0 0 4px, #cbd5e1 4px 6px);
+    }
+    #netCanvas .node-label { fill: #0f172a; }
+    #netCanvas .node-sub { fill: #475569; }
+    #netCanvas .edge-label { stroke: #f8fafc; }
+    .dead-man-banner {
+      background: #fef2f2;
+      border-color: #dc2626;
+      color: #7f1d1d;
+    }
+    .dead-man-title { color: #b91c1c; }
+    .dead-man-detail code { background: #fee2e2; color: #7f1d1d; }
+    .badge-active { background: #e0f2fe; border-color: #38bdf8; color: #0369a1; }
+    .badge-stale { background: #e2e8f0; border-color: #94a3b8; color: #334155; }
+    .badge-stale.badge-deadman { background: #fee2e2; border-color: #ef4444; color: #991b1b; }
+    .badge-candidate { background: #fef3c7; border-color: #f59e0b; color: #92400e; }
+    .badge-verified { background: #d1fae5; border-color: #10b981; color: #065f46; }
+    .badge-live { background: #d1fae5; border-color: #10b981; color: #065f46; }
+    .badge-paused { background: #e2e8f0; border-color: #94a3b8; color: #334155; }
+  }
+
+  @media (max-width: 1150px) {
+    .hud { grid-template-rows: auto auto auto auto auto auto; }
+    .status-strip-wrap { grid-column: 1 / -1; grid-row: 2; }
+    .overview { grid-column: 1 / -1; grid-row: 3; }
+    .center-stage { grid-column: 1 / -1; grid-row: 4; min-height: 460px; }
+    .left-col, .right-col { grid-row: 5; grid-column: auto; max-height: none; }
+    .bottom-bar { grid-column: 1 / -1; grid-row: 6; }
+  }
+
+  @media (max-width: 768px) {
+    .hud, .overview, .bottom-bar { display: flex; flex-direction: column; }
+    .hud { padding: 8px; gap: 10px; }
+    .topbar { padding: 8px; flex-wrap: wrap; gap: 10px; }
+    .brand h1 { font-size: 20px; }
+    .top-kpis {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      width: 100%;
+      gap: 10px;
+    }
+    .kpi { text-align: left; }
+    .kpi .val { font-size: 16px; }
+    .badge-strip {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 6px;
+    }
+    .status-badge { white-space: normal; }
+    .badge-live, .badge-paused { margin-left: 0; justify-self: start; }
+    .dead-man-banner { flex-direction: column; align-items: flex-start; gap: 6px; }
+    .center-stage { height: auto; min-height: 380px; max-width: 100%; overflow-x: auto; }
+    #netCanvas { min-width: 560px; min-height: 360px; }
+    .stage-header, .stage-legend { min-width: 0; width: calc(100% - 24px); }
+    .peer-metrics { grid-template-columns: 1fr; }
+    .refresh-controls { width: 100%; }
+    .refresh-controls a { flex: 1; text-align: center; }
+  }
+</style>"##
+}
+
+fn live_sse_script() -> &'static str {
+    r##"<script>
+(function () {
+  function byId(id) { return document.getElementById(id); }
+  function setText(id, value) {
+    var el = byId(id);
+    if (el && value !== undefined && value !== null) { el.textContent = String(value); }
+  }
+  function fmtNum(v) {
+    if (v === null || v === undefined) return "\u2014";
+    return Number(v).toLocaleString();
+  }
+  function fmtPct(v) {
+    return (typeof v === "number" && isFinite(v)) ? (v + "%") : "Unavailable";
+  }
+  function setBar(id, value) {
+    var el = byId(id);
+    if (!el) return;
+    var ok = typeof value === "number" && isFinite(value);
+    el.dataset.missing = ok ? "false" : "true";
+    el.style.width = (ok ? Math.max(0, Math.min(100, value)) : 0).toFixed(2) + "%";
+  }
+  function renderDeadMan(alert) {
+    var banner = byId("deadManBanner");
+    var staleBadge = byId("badgeStalePeers");
+    var active = !!(alert && alert.active && Array.isArray(alert.stale_peers) && alert.stale_peers.length > 0);
+    if (staleBadge) {
+      staleBadge.classList.toggle("badge-deadman", active);
+    }
+    if (!banner) return;
+    banner.hidden = !active;
+    banner.classList.toggle("hidden", !active);
+    banner.replaceChildren();
+    if (!active) return;
+    var title = document.createElement("span");
+    title.className = "dead-man-title";
+    title.textContent = "\u26a0 DEAD-MAN PEER ALERT (>300s heartbeat silence)";
+    var detail = document.createElement("span");
+    detail.className = "dead-man-detail";
+    alert.stale_peers.forEach(function (p, idx) {
+      if (idx > 0) detail.appendChild(document.createTextNode(" \u00b7 "));
+      var code = document.createElement("code");
+      code.textContent = p.peer || "unknown";
+      detail.appendChild(code);
+      var ageText = p.age_human ? (" " + p.age_human + " (" + Math.round(p.age_seconds || 0) + "s silent)") : " age unknown";
+      detail.appendChild(document.createTextNode(ageText));
+    });
+    banner.appendChild(title);
+    banner.appendChild(detail);
+  }
+  function renderFleet(s) {
+    var box = byId("connList");
+    if (!box || !s.fleet || !s.fleet.machines) return;
+    var frag = document.createDocumentFragment();
+    var names = Object.keys(s.fleet.machines).sort();
+    names.forEach(function (name) {
+      var m = s.fleet.machines[name] || {};
+      var row = document.createElement("div");
+      var dot = document.createElement("b");
+      dot.style.color = m.online ? "#34d399" : "#fb7185";
+      dot.textContent = "\u25cf ";
+      row.appendChild(dot);
+      row.appendChild(document.createTextNode(
+        name + " \u00b7 " + (m.role || "node") + " \u00b7 CPU " + fmtPct(m.cpu_pct) + " \u00b7 RAM " + fmtPct(m.ram_used_pct)
+      ));
+      var badge = document.createElement("span");
+      badge.className = "status-badge inline-badge " + (m.online ? "badge-active" : "badge-stale");
+      badge.textContent = m.online ? "Online" : "Stale / Offline";
+      row.appendChild(badge);
+      frag.appendChild(row);
+    });
+    if (names.length > 0) box.replaceChildren(frag);
+  }
+  function applyStatus(s) {
+    if (!s || typeof s !== "object") return;
+    setText("subStatus", "Iroh swarm \u00b7 signer M2 Max \u00b7 live SSE updated just now");
+    if (s.kpis) {
+      setText("kpiPts", fmtNum(s.kpis.audit_pts));
+      setText("kpiRoots", fmtNum(s.kpis.audit_roots));
+      setText("kpiReceipts", fmtNum(s.kpis.total_receipts));
+      setText("kpiPublic", fmtNum(s.kpis.public_nodes_online));
+    }
+    if (s.badges) {
+      setText("badgeActiveWorkersCount", fmtNum(s.badges.active_workers));
+      setText("badgeStalePeersCount", fmtNum(s.badges.stale_peers));
+      setText("badgeCandidatesCount", fmtNum(s.badges.unverified_screening_candidates));
+      setText("badgeReceiptsCount", fmtNum(s.badges.verified_receipts));
+    }
+    renderDeadMan(s.dead_man_alert);
+    if (s.fleet && s.fleet.summary) {
+      setText("peerCountBadge", s.fleet.summary);
+      setText("stageNetTitle", "IROH MESH \u00b7 HUB " + (s.iroh_ok ? "REACHABLE" : "UNAVAILABLE") + " \u00b7 " + s.fleet.summary);
+    }
+    setText("stageRtt", (typeof s.iroh_rtt_ms === "number" && s.iroh_rtt_ms > 0) ? ("IROH RTT: " + s.iroh_rtt_ms + " ms") : "RTT unavailable");
+    setText("irohBadge", s.iroh_ok ? ("IROH v" + (s.iroh_version || "2.0") + " LIVE") : "RECONNECTING");
+    if (s.public_protocol) {
+      var pp = s.public_protocol;
+      setText("pubOnlineBadge", fmtNum(pp.public_nodes_online) + " online / " + fmtNum(pp.public_nodes_registered) + " registered");
+      setText("pubQueue", fmtNum(pp.public_queue_depth) + " curated roots");
+      setText("pubLedger", fmtNum(pp.ledger_length) + " blocks");
+      setText("pubHead", (pp.ledger_head_sha256 || "").slice(0, 12));
+      setText("pubPending", fmtNum(pp.public_pending_verifications));
+    }
+    if (s.machines && s.machines.linux214) {
+      var l = s.machines.linux214;
+      setText("load214", "Load " + (l.load_1m !== null && l.load_1m !== undefined ? l.load_1m : "\u2014"));
+      setText("cpu214Pct", (l.load_1m !== null && l.load_1m !== undefined ? l.load_1m : "\u2014") + " / " + (l.cpu_cores || "\u2014"));
+      setBar("cpu214Bar", l.load_per_core_pct);
+      setBar("gpu214Bar", l.gpu_pct);
+      setBar("ram214Bar", l.ram_used_pct);
+      if (typeof l.mitm_f === "number") {
+        setText("mitm214Text", "f=" + fmtNum(l.mitm_f) + "/40k");
+        setBar("mitm214Bar", l.mitm_f / 400.0);
+      }
+    }
+    if (s.machines && s.machines.macbook) {
+      var mac = s.machines.macbook;
+      setText("loadMac", "Load " + (mac.load_1m !== null && mac.load_1m !== undefined ? mac.load_1m : "\u2014"));
+      setText("cpuMacPct", fmtPct(mac.cpu_busy_pct));
+      setBar("cpuMacBar", mac.cpu_busy_pct);
+      setText("gpuMacPct", fmtPct(mac.gpu_pct));
+      setBar("gpuMacBar", mac.gpu_pct);
+      setBar("macRamBar", mac.ram_used_pct);
+    }
+    renderFleet(s);
+    setText("kpiFps", "Live SSE");
+    var livePill = byId("badgeLiveStream");
+    if (livePill) { livePill.textContent = "\u25cf Live SSE"; }
+  }
+  function pollFallback() {
+    fetch("/api/status", { cache: "no-store" })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) { if (data) applyStatus(data); })
+      .catch(function () {});
+  }
+  if (typeof window.EventSource === "function") {
+    var es = new EventSource("/api/events");
+    es.onmessage = function (ev) {
+      try { applyStatus(JSON.parse(ev.data)); } catch (_) {}
+    };
+    es.onerror = function () {
+      setText("kpiFps", "Reconnecting\u2026");
+      var livePill = byId("badgeLiveStream");
+      if (livePill) { livePill.textContent = "\u25cb Reconnecting SSE"; }
+    };
+  } else {
+    pollFallback();
+    setInterval(pollFallback, 10000);
+  }
+})();
+</script>"##
+}
 
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -158,12 +937,13 @@ pub fn render(d: &Value, period: &str) -> String {
 /// Live mode can be paused because document reloads reset keyboard focus and scroll.
 pub fn render_with_refresh(d: &Value, period: &str, live: bool) -> String {
     let period = if period == "week" { "week" } else { "all" };
+    let status_summary = summarize_status(d);
     let mut m = BTreeMap::new();
     raw(
         &mut m,
         "refreshMeta",
         if live {
-            "<meta http-equiv=\"refresh\" content=\"30\" />".into()
+            "<noscript><meta http-equiv=\"refresh\" content=\"30\" /></noscript>".into()
         } else {
             String::new()
         },
@@ -192,9 +972,9 @@ pub fn render_with_refresh(d: &Value, period: &str, live: bool) -> String {
         &mut m,
         "toggleLabel",
         if live {
-            "Pause refresh"
+            "Pause live"
         } else {
-            "Auto-refresh: 30s"
+            "Resume live"
         },
     );
     let l = &d["linux214"];
@@ -223,12 +1003,8 @@ pub fn render_with_refresh(d: &Value, period: &str, live: bool) -> String {
     ] {
         put(&mut m, key, count(value));
     }
-    put(
-        &mut m,
-        "kpiFps",
-        if live { "30s refresh" } else { "Paused" },
-    );
-    put(&mut m, "cascadeBadge", "Local log");
+    put(&mut m, "kpiFps", if live { "Live SSE" } else { "Paused" });
+    put(&mut m, "cascadeBadge", "Verified Receipts");
     let board = &d["feeds"]["board"];
     let site = &d["feeds"]["site"];
     let rank = &board["value"][period];
@@ -454,11 +1230,11 @@ pub fn render_with_refresh(d: &Value, period: &str, live: bool) -> String {
         let _=write!(out,"<div class=\"worker-item {}\"><div><div class=\"prob-tag\">{}</div><div class=\"arm-tag\">{} · {}</div></div><span>{}</span></div>",if w["status"]=="working"{"working"}else{"idle"},esc(&txt(&w["problem"])),esc(&txt(&w["model"])),esc(&txt(&w["id"])),esc(if w["status"]=="working" {"Recent log"} else if w["status"]=="idle" {"No recent log"} else {"Unknown"}));
     }
     raw(&mut m, "workersList", out);
-    raw(&mut m,"zeroTokenStats",format!("<div><b>Metal search:</b> {}</div><div><b>UHD 770 GPU:</b> {}</div><div><b>NVMe:</b> Linux {} · Mac {}</div><div><b>Iroh leases:</b> {} · <b>Hits:</b> {}</div>",if mac["gpu_active"].as_bool().unwrap_or(false){"recent checkpoint / log"}else{"no recent checkpoint / log"},if l["gpu_active"].as_bool().unwrap_or(false){"recent checkpoint / log"}else{"no recent checkpoint / log"},esc(&compact(&l["nvme_cur"])),esc(&compact(&mac["nvme_cur"])),esc(&count(&d["leases_issued"])),esc(&count(&d["hits_count"]))));
+    raw(&mut m,"zeroTokenStats",format!("<div><b>Metal search:</b> {}</div><div><b>UHD 770 GPU:</b> {}</div><div><b>NVMe:</b> Linux {} · Mac {}</div><div><b>Iroh leases:</b> {} · <b>Screening hits:</b> {} <span class=\"status-badge inline-badge badge-candidate\">Unverified Screening</span></div>",if mac["gpu_active"].as_bool().unwrap_or(false){"recent checkpoint / log"}else{"no recent checkpoint / log"},if l["gpu_active"].as_bool().unwrap_or(false){"recent checkpoint / log"}else{"no recent checkpoint / log"},esc(&compact(&l["nvme_cur"])),esc(&compact(&mac["nvme_cur"])),esc(&count(&d["leases_issued"])),esc(&count(&d["hits_count"]))));
     let mut out = String::new();
     for r in receipts {
         let id = txt(&r["id"]);
-        let _=write!(out,"<a class=\"receipt-row\" href=\"https://lefttosolve.com/p/{}\" target=\"_blank\" rel=\"noopener\"><span class=\"pid\">{}</span><time>{}</time><span class=\"seq\">#{}</span></a>",url(&id),esc(&id),age(&r["ts"]),esc(&txt(&r["seq"])));
+        let _=write!(out,"<a class=\"receipt-row\" href=\"https://lefttosolve.com/p/{}\" target=\"_blank\" rel=\"noopener\"><span class=\"pid\">{}</span><span class=\"status-badge inline-badge badge-verified\">Verified</span><time>{}</time><span class=\"seq\">#{}</span></a>",url(&id),esc(&id),age(&r["ts"]),esc(&txt(&r["seq"])));
     }
     raw(&mut m, "receiptList", out);
     let fleet = &d["fleet"];
@@ -495,17 +1271,25 @@ pub fn render_with_refresh(d: &Value, period: &str, live: bool) -> String {
             "RECONNECTING".into()
         },
     );
+    let dead_man_names: BTreeSet<&str> = status_summary
+        .dead_man_peers
+        .iter()
+        .map(|p| p.peer.as_str())
+        .collect();
     let mut out = String::new();
     if let Some(machines) = fleet["machines"].as_object() {
         for (name, machine) in machines {
-            let (color, status) = if machine["online"] == true {
-                ("#34d399", "online")
+            let is_dead_man = dead_man_names.contains(name.as_str());
+            let (color, badge_class, badge_label) = if machine["online"] == true && !is_dead_man {
+                ("#34d399", "badge-active", "Online")
+            } else if is_dead_man {
+                ("#fb7185", "badge-stale badge-deadman", "Dead-man &gt;300s")
             } else {
-                ("#94a3b8", "stale")
+                ("#94a3b8", "badge-stale", "Stale / Offline")
             };
             let _ = write!(
                 out,
-                "<div><b style=\"color:{color}\">●</b> {} · {} · {status} · CPU {} · GPU {} · RAM {}</div>",
+                "<div><b style=\"color:{color}\">●</b> {} · {} · CPU {} · GPU {} · RAM {} <span class=\"status-badge inline-badge {badge_class}\">{badge_label}</span></div>",
                 esc(name), esc(&txt(&machine["role"])),pct(&machine["cpu_pct"]),gpu_reading(machine),pct(&machine["ram_used_pct"])
             );
         }
@@ -645,15 +1429,14 @@ pub fn render_with_refresh(d: &Value, period: &str, live: bool) -> String {
             );
             continue;
         }
-        let fresh = if engine["active"].as_bool() == Some(true) {
-            "recent checkpoint"
+        let (fresh_badge_class, fresh_label) = if engine["active"].as_bool() == Some(true) {
+            ("badge-active", "Active · cursor advancing")
         } else {
-            "checkpoint not recent"
+            ("badge-stale", "Stale checkpoint")
         };
         let _ = write!(
             worker_html,
-            "<div class=\"worker-progress\"><b>Rust {label}</b> · {}<br>",
-            fresh
+            "<div class=\"worker-progress\"><b>Rust {label}</b> <span class=\"status-badge inline-badge {fresh_badge_class}\">{fresh_label}</span><br>"
         );
         if !checkpoint["lease"].is_null() {
             let lease = &checkpoint["lease"];
@@ -759,6 +1542,24 @@ pub fn render_with_refresh(d: &Value, period: &str, live: bool) -> String {
         }
     }
     html.push_str(rest);
+    let status_strip = format!(
+        "<div class=\"status-strip-wrap\">{}{}</div>\n",
+        dead_man_banner_html(&status_summary),
+        badge_strip_html(&status_summary, live),
+    );
+    if let Some(pos) = html.find("</head>") {
+        html.insert_str(pos, enhanced_css());
+    }
+    if let Some(pos) = html.find("<section class=\"overview\">") {
+        html.insert_str(pos, &status_strip);
+    } else if let Some(pos) = html.find("</body>") {
+        html.insert_str(pos, &status_strip);
+    }
+    if live {
+        if let Some(pos) = html.find("</body>") {
+            html.insert_str(pos, live_sse_script());
+        }
+    }
     html
 }
 
@@ -1049,15 +1850,19 @@ fn worker_progress(label: &str, checkpoint: &Value, status: &Value) -> String {
     } else {
         format!("{progress:.1}% complete")
     };
-    let fresh = if status["stale"].as_bool() == Some(true) {
-        "stale checkpoint"
+    let (fresh, badge_class, badge_label) = if status["stale"].as_bool() == Some(true) {
+        ("stale checkpoint", "badge-stale", "Stale")
     } else if status["stale"].as_bool() == Some(false) {
-        "recent checkpoint"
+        (
+            "recent checkpoint",
+            "badge-active",
+            "Active · cursor advancing",
+        )
     } else {
-        "freshness unavailable"
+        ("freshness unavailable", "badge-stale", "Unobserved")
     };
     let depth_note = screen_depth_note(label, &checkpoint["task"]);
-    format!("<div class=\"worker-progress\"><b>{}</b> · {}{depth_note}<br>Cursor {} / {} · {progress_text}<div class=\"meter-track\"><div class=\"meter-fill\" data-missing=\"{missing}\" style=\"width:{progress:.2}%;background:var(--cyan)\"></div></div><span class=\"worker-note\">{} · {}s old</span></div>",esc(&label.to_uppercase()),esc(&txt(&checkpoint["task"])),esc(&count(&checkpoint["next"])),esc(&count(&checkpoint["end"])),fresh,esc(&txt(&status["age_seconds"])))
+    format!("<div class=\"worker-progress\"><b>{}</b> · {} <span class=\"status-badge inline-badge {badge_class}\">{badge_label}</span>{depth_note}<br>Cursor {} / {} · {progress_text}<div class=\"meter-track\"><div class=\"meter-fill\" data-missing=\"{missing}\" style=\"width:{progress:.2}%;background:var(--cyan)\"></div></div><span class=\"worker-note\">{} · {}s old</span></div>",esc(&label.to_uppercase()),esc(&txt(&checkpoint["task"])),esc(&count(&checkpoint["next"])),esc(&count(&checkpoint["end"])),fresh,esc(&txt(&status["age_seconds"])))
 }
 
 fn screen_depth_note(engine: &str, task: &Value) -> String {
@@ -1071,7 +1876,7 @@ fn screen_depth_note(engine: &str, task: &Value) -> String {
     } else {
         return String::new();
     };
-    format!("<div class=\"worker-note\">OEIS A085053 · {} bounded screen · k ≤ {depth}. Candidate screening only; full predicate not verified.</div>",esc(&engine.to_uppercase()))
+    format!("<div class=\"worker-note\"><span class=\"status-badge inline-badge badge-candidate\">Unverified Screening</span> OEIS A085053 · {} bounded screen · k ≤ {depth}. Candidate screening only; full predicate not verified.</div>",esc(&engine.to_uppercase()))
 }
 
 fn jacob_worker(d: &Value) -> String {
@@ -1200,5 +2005,149 @@ mod gpu_display_tests {
         );
         assert!(html.contains("GPU · accessible Intel DRM clients; busiest engine/class"));
         assert!(!html.contains("GPU busy · whole device"));
+    }
+
+    #[test]
+    fn dead_man_peer_alert_triggers_strictly_above_300_seconds() {
+        let boundary = json!({
+            "ts": 1000,
+            "peers": {
+                "edge-ok": {"online": false, "stale": true, "age_seconds": 300.0},
+                "healthy": {"online": true, "stale": false, "age_seconds": 12.0}
+            }
+        });
+        let summary_ok = summarize_status(&boundary);
+        assert!(summary_ok.dead_man_peers.is_empty());
+        assert_eq!(summary_ok.stale_peers.len(), 1);
+        let banner_ok = dead_man_banner_html(&summary_ok);
+        assert!(banner_ok.contains("hidden"));
+        assert!(!banner_ok.contains("DEAD-MAN PEER ALERT"));
+        let html_ok = render(&boundary, "all");
+        assert!(html_ok.contains("id=\"deadManBanner\" role=\"alert\" aria-live=\"assertive\" hidden"));
+        assert!(!html_ok.contains("<span class=\"dead-man-title\">"));
+
+        let silent = json!({
+            "ts": 2000,
+            "peers": {
+                "jacob-asrock-z690mitx": {"online": false, "stale": true, "age_seconds": 301.0},
+                "dormant-box": {"online": false, "stale": true, "last_seen": 1500.0},
+                "healthy": {"online": true, "stale": false, "age_seconds": 8.0}
+            }
+        });
+        let summary_alert = summarize_status(&silent);
+        assert_eq!(summary_alert.dead_man_peers.len(), 2);
+        assert_eq!(summary_alert.dead_man_peers[0].peer, "dormant-box");
+        assert_eq!(summary_alert.dead_man_peers[1].peer, "jacob-asrock-z690mitx");
+        let html_alert = render(&silent, "all");
+        assert!(html_alert.contains("<span class=\"dead-man-title\">⚠ DEAD-MAN PEER ALERT"));
+        assert!(html_alert.contains("jacob-asrock-z690mitx"));
+        assert!(html_alert.contains("dormant-box"));
+        assert!(html_alert.contains("badge-deadman"));
+    }
+
+    #[test]
+    fn renders_four_distinct_status_badges_responsive_css_themes_and_noscript_fallback() {
+        let data = json!({
+            "ts": 1000,
+            "iroh_ok": true,
+            "hits_count": 7,
+            "total_receipts": 42,
+            "recent_receipts": [
+                {"id": "mo-123", "ts": 990, "seq": "42"}
+            ],
+            "linux214": {
+                "host": "onnig",
+                "rust_workers": {
+                    "cpu": {"task": "oeis-a085053", "start": 0, "end": 1000, "next": 250}
+                },
+                "rust_worker_status": {
+                    "cpu": {"active": true, "stale": false, "age_seconds": 4.0}
+                }
+            },
+            "mac_worker": {
+                "gpu": {"active": true, "progress": {"next": 50}}
+            },
+            "peers": {
+                "jacob-asrock-z690mitx": {
+                    "online": true, "stale": false, "age_seconds": 10.0,
+                    "lease_stale": false, "lease_rate_per_second": 120.5
+                },
+                "offline-peer": {
+                    "online": false, "stale": true, "age_seconds": 420.0
+                }
+            },
+            "public_protocol": {
+                "public_pending_verifications": 3
+            }
+        });
+        let html = render(&data, "all");
+        // Four visual badges with exact counts:
+        // Active cursor workers: linux cpu (1) + mac gpu (1) + jacob (1) = 3
+        assert!(html.contains("data-category=\"active-workers\""));
+        assert!(html.contains("<strong id=\"badgeActiveWorkersCount\">3</strong> Active Workers advancing cursors"));
+        assert!(html.contains("data-category=\"stale-peers\""));
+        assert!(html.contains("<strong id=\"badgeStalePeersCount\">1</strong> Stale / Offline Peers"));
+        assert!(html.contains("data-category=\"unverified-candidates\""));
+        assert!(html.contains("<strong id=\"badgeCandidatesCount\">10</strong> Unverified Screening Candidates"));
+        assert!(html.contains("data-category=\"verified-receipts\""));
+        assert!(html.contains("<strong id=\"badgeReceiptsCount\">42</strong> Verified Left to Solve Receipts"));
+
+        // Mobile-responsive CSS & light/dark theme support
+        assert!(html.contains("@media (max-width: 768px)"));
+        assert!(html.contains("@media (prefers-color-scheme: light)"));
+        assert!(html.contains("@media (prefers-color-scheme: dark)"));
+
+        // Live SSE with graceful <noscript> fallback
+        assert!(html.contains("<noscript><meta http-equiv=\"refresh\" content=\"30\" /></noscript>"));
+        assert!(html.contains("new EventSource(\"/api/events\")"));
+
+        // Paused mode disables both <noscript> refresh and EventSource script
+        let paused = render_with_refresh(&data, "all", false);
+        assert!(!paused.contains("http-equiv=\"refresh\""));
+        assert!(!paused.contains("new EventSource(\"/api/events\")"));
+    }
+
+    #[test]
+    fn status_json_serializes_badges_and_dead_man_alert_cleanly() {
+        let data = json!({
+            "ts": 5000,
+            "iroh_ok": true,
+            "iroh_rtt_ms": 2.4,
+            "iroh_version": "2.1",
+            "hits_count": 4,
+            "leases_issued": 11,
+            "total_receipts": 19,
+            "v2_summary": {"liquid_pts": 12345, "roots": 99},
+            "fleet": {"online": 2, "expected": 3, "missing": 1, "machines": {}},
+            "peers": {
+                "stale-worker": {"online": false, "stale": true, "age_seconds": 360.0, "status": "stale"},
+                "active-worker": {"online": true, "stale": false, "age_seconds": 5.0, "lease_stale": false, "status": "computing"}
+            },
+            "public_protocol": {
+                "public_nodes_online": 2,
+                "public_nodes_registered": 5,
+                "public_queue_depth": 14,
+                "public_pending_verifications": 2,
+                "ledger_length": 8,
+                "ledger_head_sha256": "abcdef0123456789"
+            }
+        });
+        let status = status_json(&data);
+        let serialized = serde_json::to_string(&status).expect("valid JSON");
+        let parsed: Value = serde_json::from_str(&serialized).expect("round-trip JSON");
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["iroh_rtt_ms"], 2.4);
+        assert_eq!(parsed["dead_man_threshold_seconds"], 300);
+        assert_eq!(parsed["dead_man_alert"]["active"], true);
+        assert_eq!(parsed["dead_man_alert"]["stale_peers"][0]["peer"], "stale-worker");
+        assert_eq!(parsed["dead_man_alert"]["stale_peers"][0]["age_seconds"], 360.0);
+        assert_eq!(parsed["badges"]["active_workers"], 1);
+        assert_eq!(parsed["badges"]["stale_peers"], 1);
+        assert_eq!(parsed["badges"]["unverified_screening_candidates"], 6);
+        assert_eq!(parsed["badges"]["verified_receipts"], 19);
+        assert_eq!(parsed["kpis"]["total_receipts"], 19);
+        assert_eq!(parsed["kpis"]["hits_count"], 4);
+        assert_eq!(parsed["kpis"]["pending_verifications"], 2);
+        assert_eq!(parsed["fleet"]["summary"], "2 of 3 machines online");
     }
 }

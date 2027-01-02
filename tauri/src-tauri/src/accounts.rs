@@ -43,14 +43,16 @@ pub fn secret_name(account_id: &str) -> String {
 }
 
 pub fn mask_credential(cred: &str) -> String {
-    let t = cred.trim();
-    if t.len() <= 8 {
+    let chars: Vec<char> = cred.trim().chars().collect();
+    if chars.len() <= 8 {
         return "••••••••".into();
     }
-    format!("{}••••{}", &t[..4], &t[t.len() - 4..])
+    let prefix: String = chars[..4].iter().collect();
+    let suffix: String = chars[chars.len() - 4..].iter().collect();
+    format!("{prefix}••••{suffix}")
 }
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct AccountPool {
     accounts: Vec<Account>,
     rr_cursor: usize,
@@ -71,6 +73,11 @@ impl AccountPool {
     pub fn remove(&mut self, account_id: &str) -> bool {
         let before = self.accounts.len();
         self.accounts.retain(|a| a.id != account_id);
+        if self.accounts.is_empty() {
+            self.rr_cursor = 0;
+        } else {
+            self.rr_cursor %= self.accounts.len();
+        }
         self.accounts.len() != before
     }
 
@@ -90,11 +97,18 @@ impl AccountPool {
     /// Filter before selecting an account, without accessing any credential.
     pub fn acquire_next_matching(&mut self, now_ms: u64, mut eligible: impl FnMut(&Account) -> bool) -> Option<usize> {
         let n = self.accounts.len();
+        if n == 0 {
+            self.rr_cursor = 0;
+            return None;
+        }
+        let start = self.rr_cursor % n;
         for i in 0..n {
-            let idx = (self.rr_cursor + i) % n;
-            if is_ready(&self.accounts[idx], now_ms) && eligible(&self.accounts[idx]) {
-                self.rr_cursor = (idx + 1) % n;
-                return Some(idx);
+            let idx = (start + i) % n;
+            if let Some(account) = self.accounts.get(idx) {
+                if is_ready(account, now_ms) && eligible(account) {
+                    self.rr_cursor = (idx + 1) % n;
+                    return Some(idx);
+                }
             }
         }
         None
@@ -102,22 +116,22 @@ impl AccountPool {
 
     pub fn mark_rate_limited(&mut self, account_id: &str, cooldown_ms: u64, now_ms: u64) {
         if let Some(a) = self.accounts.iter_mut().find(|a| a.id == account_id) {
-            a.cooldown_until_ms = now_ms + cooldown_ms;
+            a.cooldown_until_ms = now_ms.saturating_add(cooldown_ms);
         }
     }
 
     pub fn record_attempt(&mut self, account_id: &str, tokens_used: u64, drafted: bool) {
         if let Some(a) = self.accounts.iter_mut().find(|a| a.id == account_id) {
-            a.tokens_used += tokens_used;
+            a.tokens_used = a.tokens_used.saturating_add(tokens_used);
             if drafted {
-                a.drafted_count += 1;
+                a.drafted_count = a.drafted_count.saturating_add(1);
             }
         }
     }
 
     pub fn record_verified(&mut self, account_id: &str) {
         if let Some(a) = self.accounts.iter_mut().find(|a| a.id == account_id) {
-            a.verified_count += 1;
+            a.verified_count = a.verified_count.saturating_add(1);
         }
     }
 
@@ -139,6 +153,22 @@ pub enum SecretStore {
     Os,
     #[cfg(any(test, feature = "test-support"))]
     Memory(std::sync::Arc<Mutex<std::collections::HashMap<String, String>>>),
+}
+
+impl std::fmt::Debug for SecretStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SecretStore::Os => f.write_str("SecretStore::Os"),
+            #[cfg(any(test, feature = "test-support"))]
+            SecretStore::Memory(m) => {
+                let count = m.lock().unwrap_or_else(|e| e.into_inner()).len();
+                f.debug_struct("SecretStore::Memory")
+                    .field("count", &count)
+                    .field("entries", &"[redacted]")
+                    .finish()
+            }
+        }
+    }
 }
 
 impl SecretStore {
@@ -181,7 +211,20 @@ pub struct AccountStore {
     pending_oauth: Mutex<Option<PendingOAuth>>,
 }
 
-#[derive(Clone, Debug)]
+impl std::fmt::Debug for AccountStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let account_count = self.pool.lock().unwrap_or_else(|e| e.into_inner()).list().len();
+        let has_pending_oauth = self.pending_oauth.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        f.debug_struct("AccountStore")
+            .field("path", &self.path)
+            .field("secrets", &self.secrets)
+            .field("account_count", &account_count)
+            .field("pending_oauth", &if has_pending_oauth { Some("[redacted]") } else { None })
+            .finish()
+    }
+}
+
+#[derive(Clone)]
 pub struct PendingOAuth {
     pub session: crate::pkce::PkceSession,
     pub client_id: Option<String>,
@@ -191,8 +234,23 @@ pub struct PendingOAuth {
     pub label: String,
 }
 
+impl std::fmt::Debug for PendingOAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingOAuth")
+            .field("provider_id", &self.session.provider_id)
+            .field("session", &"[redacted]")
+            .field("client_id", &self.client_id.as_ref().map(|_| "[redacted]"))
+            .field("model", &self.model)
+            .field("model_label", &self.model_label)
+            .field("base_url", &self.base_url)
+            .field("label", &self.label)
+            .finish()
+    }
+}
+
 #[derive(Serialize, Deserialize, Default)]
 struct Persisted {
+    #[serde(default)]
     accounts: Vec<Account>,
 }
 
@@ -225,10 +283,17 @@ impl AccountStore {
     pub fn edit<T>(&self, f: impl FnOnce(&mut AccountPool) -> T) -> T {
         let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
         let out = f(&mut pool);
-        let json = serde_json::to_string_pretty(&Persisted { accounts: pool.accounts.clone() }).unwrap_or_default();
-        let tmp = self.path.with_extension("json.tmp");
-        if std::fs::write(&tmp, json).is_ok() && std::fs::rename(&tmp, &self.path).is_err() {
-            let _ = std::fs::copy(&tmp, &self.path);
+        if let Ok(json) = serde_json::to_string_pretty(&Persisted { accounts: pool.accounts.clone() }) {
+            if let Some(parent) = self.path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+            }
+            let tmp = self.path.with_extension("json.tmp");
+            if std::fs::write(&tmp, json).is_ok() && std::fs::rename(&tmp, &self.path).is_err() {
+                let _ = std::fs::copy(&tmp, &self.path);
+                let _ = std::fs::remove_file(&tmp);
+            }
         }
         out
     }
@@ -237,7 +302,8 @@ impl AccountStore {
     /// account-file rewrite. The predicate runs before credentials can be read.
     pub fn acquire_next_matching(&self, now_ms: u64, eligible: impl FnMut(&Account) -> bool) -> Option<Account> {
         let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
-        pool.acquire_next_matching(now_ms, eligible).map(|i| pool.list()[i].clone())
+        pool.acquire_next_matching(now_ms, eligible)
+            .and_then(|i| pool.list().get(i).cloned())
     }
 
     pub fn snapshot(&self) -> Vec<Account> {
@@ -262,8 +328,16 @@ impl AccountStore {
             return Err("credential is required".into());
         }
         let id = existing_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .map(str::to_string)
-            .unwrap_or_else(|| format!("acc_{}", &hex::encode(sha2::Sha256::digest(cred.as_bytes()))[..10]));
+            .unwrap_or_else(|| {
+                let prefix: String = hex::encode(sha2::Sha256::digest(cred.as_bytes()))
+                    .chars()
+                    .take(10)
+                    .collect();
+                format!("acc_{prefix}")
+            });
         let provider_name = crate::llm::legacy_preset(provider_id)
             .map(|p| p.name.to_string())
             .unwrap_or_else(|| crate::catalog::provider_name(provider_id).unwrap_or_else(|| provider_id.to_string()));
@@ -283,7 +357,7 @@ impl AccountStore {
             tokens_used: 0,
             created_at_ms: now_ms(),
         };
-        crate::catalog::validate_model(provider_id, model).map_err(|e| e)?;
+        crate::catalog::validate_model(provider_id, model)?;
         self.secrets.set(&secret_name(&id), cred)?;
         self.edit(|pool| {
             if let Some(old) = pool.get(&id).cloned() {
@@ -427,5 +501,203 @@ mod tests {
         assert!(store.snapshot().is_empty());
         assert!(store.credential(&a.id).is_err());
         assert!(store.add("deepseek", "x", None, None, AuthMethod::ApiKey, "   ", "", None).is_err());
+    }
+
+    #[test]
+    fn debug_redacts_pending_oauth_secrets() {
+        let session = crate::pkce::PkceSession {
+            provider_id: "google".into(),
+            state: "oauth-csrf-state-secret-9999".into(),
+            code_verifier: "pkce-code-verifier-secret-abcdef0123456789".into(),
+            code_challenge: "pkce-code-challenge-secret-xyz".into(),
+            redirect_uri: "leftafewthingsout://oauth/callback".into(),
+            authorize_url: "https://accounts.google.com/o/oauth2/v2/auth?state=oauth-csrf-state-secret-9999&client_id=secret-oauth-client-id".into(),
+        };
+        let pending = PendingOAuth {
+            session,
+            client_id: Some("secret-oauth-client-id".into()),
+            model: "gemini-2.5-pro".into(),
+            model_label: Some("Gemini 2.5 Pro".into()),
+            base_url: None,
+            label: "work-google".into(),
+        };
+
+        for formatted in [format!("{pending:?}"), format!("{pending:#?}")] {
+            assert!(formatted.contains("[redacted]"), "{formatted}");
+            assert!(formatted.contains("google"), "{formatted}");
+            assert!(formatted.contains("gemini-2.5-pro"), "{formatted}");
+            assert!(!formatted.contains("oauth-csrf-state-secret-9999"), "state leaked: {formatted}");
+            assert!(!formatted.contains("pkce-code-verifier-secret"), "code_verifier leaked: {formatted}");
+            assert!(!formatted.contains("pkce-code-challenge-secret"), "code_challenge leaked: {formatted}");
+            assert!(!formatted.contains("secret-oauth-client-id"), "client_id leaked: {formatted}");
+            assert!(!formatted.contains("accounts.google.com"), "authorize_url leaked: {formatted}");
+        }
+
+        let no_client_id = PendingOAuth { client_id: None, ..pending };
+        let formatted = format!("{no_client_id:?}");
+        assert!(formatted.contains("client_id: None"), "{formatted}");
+        assert!(!formatted.contains("pkce-code-verifier-secret"), "{formatted}");
+    }
+
+    #[test]
+    fn debug_redacts_secret_store_and_account_store_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::in_memory(dir.path().join("accounts.json"));
+        let api_key = "sk-super-secret-api-key-9876543210";
+        let oauth_token = "ya29.super-secret-oauth-access-token-abcdef";
+        store
+            .add("deepseek", "deepseek-chat", None, None, AuthMethod::ApiKey, api_key, "ds-key", None)
+            .unwrap();
+        store
+            .add("google", "gemini-2.5-pro", None, None, AuthMethod::OAuthPkce, oauth_token, "goog-oauth", None)
+            .unwrap();
+        store.set_pending_oauth(PendingOAuth {
+            session: crate::pkce::PkceSession {
+                provider_id: "openrouter".into(),
+                state: "pending-state-secret-42".into(),
+                code_verifier: "pending-verifier-secret-42".into(),
+                code_challenge: "pending-challenge-42".into(),
+                redirect_uri: "leftafewthingsout://oauth/callback".into(),
+                authorize_url: "https://openrouter.ai/auth?state=pending-state-secret-42".into(),
+            },
+            client_id: Some("pending-client-secret-42".into()),
+            model: "deepseek-chat".into(),
+            model_label: None,
+            base_url: None,
+            label: "or-pending".into(),
+        });
+
+        for formatted in [format!("{store:?}"), format!("{store:#?}")] {
+            assert!(formatted.contains("[redacted]"), "{formatted}");
+            assert!(!formatted.contains(api_key), "API key leaked: {formatted}");
+            assert!(!formatted.contains(oauth_token), "OAuth token leaked: {formatted}");
+            assert!(!formatted.contains("pending-state-secret-42"), "pending state leaked: {formatted}");
+            assert!(!formatted.contains("pending-verifier-secret-42"), "pending verifier leaked: {formatted}");
+            assert!(!formatted.contains("pending-client-secret-42"), "pending client_id leaked: {formatted}");
+            assert!(!formatted.contains("llm-credential."), "secret key name leaked: {formatted}");
+        }
+
+        let os_debug = format!("{:?}", SecretStore::Os);
+        assert_eq!(os_debug, "SecretStore::Os");
+
+        let mem = std::sync::Arc::new(Mutex::new(std::collections::HashMap::from([(
+            "llm-credential.acc_test".to_string(),
+            "sk-memory-only-secret-xyz".to_string(),
+        )])));
+        let mem_debug = format!("{:?}", SecretStore::Memory(mem));
+        assert!(mem_debug.contains("count: 1"), "{mem_debug}");
+        assert!(mem_debug.contains("[redacted]"), "{mem_debug}");
+        assert!(!mem_debug.contains("sk-memory-only-secret-xyz"), "{mem_debug}");
+        assert!(!mem_debug.contains("llm-credential.acc_test"), "{mem_debug}");
+    }
+
+    #[test]
+    fn rotation_and_cooldown_edge_cases() {
+        // Empty pool behaves cleanly without panicking.
+        let mut pool = AccountPool::default();
+        assert_eq!(pool.active_count(0), 0);
+        assert!(pool.acquire_next(0).is_none());
+        assert!(pool.acquire_next_matching(0, |_| true).is_none());
+        assert!(!pool.remove("missing"));
+        pool.mark_rate_limited("missing", 1_000, 10);
+        pool.record_attempt("missing", 10, true);
+        pool.record_verified("missing");
+        pool.set_enabled("missing", false);
+
+        // Cooldown boundary: cooling at (cooldown_until_ms - 1), ready at exact cooldown_until_ms.
+        pool.upsert(acct("a"));
+        pool.upsert(acct("b"));
+        pool.mark_rate_limited("a", 1_000, 5_000);
+        pool.mark_rate_limited("b", 2_000, 5_000);
+        assert_eq!(pool.active_count(5_999), 0);
+        assert!(pool.acquire_next(5_999).is_none());
+        assert_eq!(pool.active_count(6_000), 1);
+        assert_eq!(pool.acquire_next(6_000).map(|i| pool.list()[i].id.as_str()), Some("a"));
+        assert_eq!(pool.active_count(6_999), 1);
+        assert_eq!(pool.active_count(7_000), 2);
+        assert_eq!(pool.acquire_next(7_000).map(|i| pool.list()[i].id.as_str()), Some("b"));
+
+        // Saturation near u64::MAX must never overflow or panic.
+        pool.mark_rate_limited("a", 1_000, u64::MAX - 10);
+        assert_eq!(pool.get("a").unwrap().cooldown_until_ms, u64::MAX);
+        assert_eq!(pool.active_count(u64::MAX - 1), 1);
+        assert_eq!(pool.active_count(u64::MAX), 2);
+
+        pool.record_attempt("a", u64::MAX - 5, true);
+        pool.record_attempt("a", 100, false);
+        assert_eq!(pool.get("a").unwrap().tokens_used, u64::MAX);
+        assert_eq!(pool.get("a").unwrap().drafted_count, 1);
+        pool.record_verified("a");
+        assert_eq!(pool.get("a").unwrap().verified_count, 1);
+
+        // Removing accounts keeps rr_cursor valid even when shrinking below cursor or to empty.
+        pool.upsert(acct("c"));
+        let _ = pool.acquire_next(u64::MAX);
+        let _ = pool.acquire_next(u64::MAX);
+        assert!(pool.remove("b"));
+        assert!(pool.remove("c"));
+        assert_eq!(pool.acquire_next(u64::MAX).map(|i| pool.list()[i].id.as_str()), Some("a"));
+        assert!(pool.remove("a"));
+        assert!(pool.acquire_next(u64::MAX).is_none());
+        pool.upsert(acct("fresh"));
+        assert_eq!(pool.acquire_next(0).map(|i| pool.list()[i].id.as_str()), Some("fresh"));
+
+        // Unicode and boundary-length credential masking never panics.
+        assert_eq!(mask_credential(""), "••••••••");
+        assert_eq!(mask_credential("12345678"), "••••••••");
+        assert_eq!(mask_credential("  123456789  "), "1234••••6789");
+        let utf8_masked = mask_credential("🔑αβγδεζηθικλμ");
+        assert!(utf8_masked.starts_with("🔑αβγ••••"), "{utf8_masked}");
+        assert!(utf8_masked.ends_with("ικλμ"), "{utf8_masked}");
+        assert!(!utf8_masked.contains("δεζηθ"), "{utf8_masked}");
+    }
+
+    #[test]
+    fn corrupt_and_empty_store_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Missing file loads cleanly as empty.
+        let missing_path = dir.path().join("missing.json");
+        let store = AccountStore::in_memory(&missing_path);
+        assert!(store.snapshot().is_empty());
+
+        // 2. Empty 0-byte file loads cleanly and recovers on subsequent write.
+        let empty_path = dir.path().join("empty.json");
+        std::fs::write(&empty_path, b"").unwrap();
+        let store = AccountStore::in_memory(&empty_path);
+        assert!(store.snapshot().is_empty());
+        let added = store
+            .add("deepseek", "deepseek-chat", None, None, AuthMethod::ApiKey, "sk-recover-empty-1234", "recovered", None)
+            .unwrap();
+        let reloaded = AccountStore::in_memory(&empty_path);
+        assert_eq!(reloaded.snapshot().len(), 1);
+        assert_eq!(reloaded.snapshot()[0].id, added.id);
+
+        // 3. Corrupt / truncated JSON and wrong-schema files recover cleanly without panicking.
+        let corrupt_payloads: &[&[u8]] = &[
+            b"{not valid json",
+            b"\x00\xff\xfe\xfd",
+            br#"{"accounts": "not-an-array"}"#,
+            br#"{"accounts": [{"id": 123}]}"#,
+            b"{}",
+        ];
+        for (idx, payload) in corrupt_payloads.iter().enumerate() {
+            let path = dir.path().join(format!("corrupt_{idx}.json"));
+            std::fs::write(&path, payload).unwrap();
+            let recovered = AccountStore::in_memory(&path);
+            assert!(recovered.snapshot().is_empty(), "case {idx} should load empty");
+            let acc = recovered
+                .add("deepseek", "deepseek-chat", None, None, AuthMethod::ApiKey, "sk-recover-corrupt-9999", "ok", None)
+                .unwrap();
+            let after = AccountStore::in_memory(&path);
+            assert_eq!(after.snapshot().len(), 1, "case {idx} should persist cleanly after recovery");
+            assert_eq!(after.snapshot()[0].id, acc.id);
+        }
+
+        // 4. Directory path instead of file does not panic on load.
+        let dir_as_file = dir.path().join("subdir");
+        std::fs::create_dir_all(&dir_as_file).unwrap();
+        let dir_store = AccountStore::in_memory(&dir_as_file);
+        assert!(dir_store.snapshot().is_empty());
     }
 }

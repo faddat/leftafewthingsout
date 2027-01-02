@@ -4,6 +4,14 @@ on:
     branches: [main]
     paths:
       - 'public-iroh-rs/src/**'
+      - 'public-iroh-rs/tests/**'
+      - 'public-iroh-rs/Cargo.*'
+      - '.github/workflows/public-iroh.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'public-iroh-rs/src/**'
+      - 'public-iroh-rs/tests/**'
       - 'public-iroh-rs/Cargo.*'
       - '.github/workflows/public-iroh.yml'
   workflow_dispatch:
@@ -18,7 +26,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - run: cargo test --locked --manifest-path public-iroh-rs/Cargo.toml
+      - run: rustup component add clippy
+      - run: cargo clippy --locked --all-targets --manifest-path public-iroh-rs/Cargo.toml -- -D warnings
+      - run: cargo test --locked --all-targets --manifest-path public-iroh-rs/Cargo.toml
+      - run: cargo test --locked --doc --manifest-path public-iroh-rs/Cargo.toml
       - run: cargo build --locked --manifest-path public-iroh-rs/Cargo.toml
   mobile:
     strategy:

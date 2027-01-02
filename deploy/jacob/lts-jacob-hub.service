@@ -1,15 +1,22 @@
 [Unit]
 Description=Jacob Iroh tunnel to the shared work hub
 After=network-online.target
-StartLimitIntervalSec=0
+StartLimitIntervalSec=300
+StartLimitBurst=10
 
 [Service]
 Type=exec
 WorkingDirectory=%h/.local/share/lts-jacob
 Environment="PATH=%h/.local/share/lts-jacob/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
-ExecStart=%h/.local/share/lts-jacob/bin/lts-fleet hub %h/.config/leftafewthingsout/hub_ticket.txt 7420
+Environment=LTS_HUB_TICKET=%h/.config/leftafewthingsout/hub_ticket.txt
+Environment=LTS_HUB_PORT=7420
+EnvironmentFile=-%h/.config/leftafewthingsout/jacob.env
+ExecStart=%h/.local/share/lts-jacob/bin/lts-fleet hub ${LTS_HUB_TICKET} ${LTS_HUB_PORT}
+StandardOutput=journal
+StandardError=journal
+MemoryMax=512M
 Restart=always
-RestartSec=10s
+RestartSec=5
 TimeoutStopSec=20s
 KillMode=control-group
 UMask=0077

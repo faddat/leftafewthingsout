@@ -1,111 +1,84 @@
-# Rust intake and public nodes
+# `lts-intake` (`intake-rs`)
 
-Standalone Rust replacements for the five intake/public-node Python commands.
+Standalone Rust intake, catalog/quarantine, public-node, relay-verification, and legacy `watch/` binaries. No Python runtime paths remain.
 
-Build: `cargo build --release --manifest-path lts_harness/intake-rs/Cargo.toml`.
+## Build
 
-Binaries retain the original argument names:
+From `lts_harness/`:
 
-- `live_watcher`: `--oma-dir`, `--receipts`, `--out-dir`, `--max-fetch`.
-- `harvest_latest_commits`: `--oma-dir`, `--out-dir`, `--commits`.
-- `harvest_fresh_mo_mse`: `--oma-dir`, `--out-dir`.
-- `public_node_client`: `--endpoint`, `--handle`, `--payout`, `--provider`, `--model`, `--rounds`, `--info`, `--leaderboard`.
-- `public_relay_verifier`: `--endpoint`, `--queue`, `--once`, `--interval`.
+```sh
+cargo build --release --offline -p lts-intake
+```
 
-Queue filenames and JSON records remain compatible. Harvesting uses a bounded
-24-thread pool, receipt/twin deduplication, statement caching, prefix screening,
-and the original scoring formulas. Catalog loading includes compressed extra3,
-curated utility, formalization and settled-elsewhere metadata. All harvesters
-require an explicit HTTP 404 before treating a proof as open; network errors
-are skipped. GitHub authentication uses GITHUB_TOKEN or the local gh token.
+## Binaries & CLI Flags
 
-The public client stores only its hub registration in
-`~/.config/leftafewthingsout/public_node.json` with mode 0600. Provider API keys
-come from GEMINI_API_KEY, ANTHROPIC_API_KEY or OPENAI_API_KEY and are sent only
-to the configured provider. OPENAI_BASE_URL supports compatible providers.
+### Harvesters & Watchers (read-only / local queue output)
 
-The relay reads IROH_COORDINATOR_SECRET or the existing coordinator_secret.txt.
-Set LTS_REMOTE_CHECK to override the Rust verification executable; its default
-is `lts_harness/receipts-rs/target/release/remote_check_and_submit`.
-Verification has a 620-second deadline and settles rejected proofs with bounded
-feedback. The relay performs site submission only through that coordinator
-executable, preserving the original architecture.
+- `live_watcher`: `--oma-dir PATH`, `--receipts PATH`, `--out-dir PATH`, `--max-fetch N` (default `300`), `--commits N`
+- `harvest_latest_commits`: `--oma-dir PATH`, `--out-dir PATH`, `--receipts PATH`, `--commits N` (default `15`), `--max-fetch N`
+- `harvest_fresh_mo_mse`: `--oma-dir PATH`, `--out-dir PATH`, `--receipts PATH`, `--commits N`, `--max-fetch N`
 
-Compilation was performed; network harvesting, LLM calls, relay submission and
-tests were not run during this migration.
+Harvesters use a bounded 24-thread Rayon pool, receipt/twin deduplication, statement caching, prefix screening, and require an explicit HTTP `404` before treating a proof as open.
 
-## Legacy watch tools
+### Public Node & Relay
 
-Three additional binaries replace the useful local tools formerly under `watch/`:
+- `public_node_client`: `--endpoint URL` (default `http://127.0.0.1:7420`), `--handle NAME`, `--payout ADDR`, `--provider gemini|anthropic|openai`, `--model NAME`, `--rounds N`, `--info`, `--leaderboard`, `--dry`, `--execute`
+- `public_relay_verifier`: `--endpoint URL` (default `http://127.0.0.1:7420`), `--queue PATH`, `--once`, `--interval SECS` (default `20`), `--state-dir PATH` (default `runs/public_relay`), `--receipts-dir PATH`, `--dry`, `--execute`
 
-- `credit_audit --watch-dir PATH --repo PATH [--site URL] [--dry]` resolves
-  adapted-proof attribution from the site's citation line, then falls back only
-  to a dedicated initial proof commit's non-bot author. It preserves
-  `prefiled/*.lean`, `pr_backlog.log`, and `credit_ok.txt` conventions. `--dry`
-  prints corrections without editing proofs or writing the credit export.
-- `site_live --watch-dir PATH --repo PATH [--site URL] [--key PATH] [--once]`
-  polls the submission mode, checks local upstream prerequisites, signs the
-  existing manifest format with ssh-keygen, and sends batches to `/api/submit`.
-  It preserves `.site_live_heartbeat`, `site_live.log`, `site_live_done.txt`, and
-  `site_receipts.tsv`, including shadow versus live receipt distinctions and
-  permanent-duplicate handling. `--dry` lists eligible local proofs and exits
-  without network requests, signing or filesystem writes. Handle/agent/model
-  are configurable; defaults preserve the legacy provenance. Polling and
-  retry/backoff behavior are bounded, including 58 sends per rolling hour.
-- `rivals ID... --watch-dir PATH --repo PATH [--site URL] [--dry]` reads
-  `pr_index.tsv`, incrementally exports `merge_times.json`, and reports
-  prerequisite merge time and PROVED/NOT-MERGED/HELD/RIVAL/CLEAR status. It
-  cross-checks pending site entries against GitHub PR state/files and warns
-  when checks cannot be confirmed. `--dry` suppresses ref fetching and cache
-  writes; read-only site/GitHub checks still run.
+### Legacy Watch Tools
 
-Watch defaults resolve to the repository's `watch` directory. Credit/site-live
-checkout defaults resolve to `open-math-agents`; rivals defaults to the current
-worktree. These programs were compiled only, never launched during migration.
+- `credit_audit`: `--watch-dir PATH`, `--repo PATH`, `--site URL`, `--dry`
+- `site_live`: `--watch-dir PATH`, `--repo PATH`, `--site URL`, `--handle NAME`, `--agent NAME`, `--model NAME`, `--key PATH`, `--once`, `--poll SECS`, `--dry`, `--execute`
+- `rivals ID...`: `--watch-dir PATH`, `--repo PATH`, `--site URL`, `--handle NAME`, `--dry`
 
-### Submission opt-in and recovery
+## Core Features
 
-`site_live`, `public_node_client` and `public_relay_verifier` now default to
-preview-only operation. Pass `--execute` explicitly for registration, paid LLM
-calls, leases, queue synchronization, signing, submission or settlement.
-`--dry` conflicts with `--execute`; it never signs or mutates remote state.
-The public client's `--info` and `--leaderboard` remain read-only queries.
+### Model Catalog Schema & Parity Validation (`src/catalog.rs`)
 
-Site-live and relay hold exclusive local process locks. Before external work,
-site-live persists `site_live_pending.json`; an uncertain send, unexpected mode
-or unresolved rejection halts execution and leaves this journal. Reconcile
-upstream receipts before removing it. Successful receipts and permanent
-duplicates are persisted before clearing the journal.
+- `validate_model_catalog`: validates `aaCatalog.json` structure, deduplicates model slugs, checks route providers/`apiModelId`/`idSource` invariants, and collects structured issues.
+- `validate_aa_config_entry`: validates individual generated harness configs (`configs/aa/*.json`) for required fields (`name`, `aa_slug`, `provider`, `model`, `api_key_env`), valid slug syntax, and positive integer limits.
+- `check_aa_catalog_parity` & `check_repo_aa_parity`: cross-checks `configs/aa/*.json` against `tauri/src/data/aaCatalog.json` to detect schema drift, duplicate config names, orphan config slugs (missing from `aaCatalog.json`), and missing configs for routable catalog models.
+- Problem catalog loading also merges compressed `extra3`, curated `utility.json`, `twins.json`, formalization, and settled-elsewhere metadata.
 
-Relay uses `--state-dir` (default `runs/public_relay`) with per-submission
-intent/result journals. A failed settlement reuses the recorded result without
-rerunning verification/submission. Interrupted, timed-out or failed checkers and
-success without a receipt sequence require manual reconciliation. These
-failures halt the relay instead of retrying potentially completed submissions.
-Watchers and harvesters do not sign or submit. No Python runtime paths remain.
+### Dead-Letter Quarantine (`src/dead_letter.rs`)
 
-Relay receipt verification ignores checker stdout/stderr. It requires one new
-local receipts.tsv row with live mode, receipt status, numeric sequence, and
-exact proof path and SHA256. --receipts-dir overrides LTS_RECEIPTS_DIR/LTS_ROOT
-and is passed to the positional-only checker through LTS_RECEIPTS_DIR; no
-checker --execute argument is used. SKIP_ALREADY_RECEIPTED cannot earn new
-public credit. Journals bind endpoint, path, hash and the archived receipt.
-Settlement writes an intent before POST; uncertain responses require manual
-ledger reconciliation instead of repeating a non-idempotent settlement. This
-supersedes the earlier description of automatic settlement retries.
+Harvesters classify failures via `IntakeFailure` and `FailureDisposition` into two buckets managed by `QuarantineStore`:
 
-### Current credit policy (supersedes settlement behavior above)
+- **`Transient`** (retryable, never permanently quarantined): HTTP `408`, `425`, `429`, `5xx`, `401`/`403`, rate-limit messages, transport/timeout I/O errors, and malformed/truncated upstream payloads.
+- **`Permanent`** (deduplicated and persisted to `<out-dir>/queues/dead_letter.jsonl`): HTTP `400`, `404`, `410`, `422`, `451`, excluded or invalid problem IDs, already-closed problems, and invalid Lean statements (empty, > 12,000 chars, missing `theorem main`, or containing forbidden `sorry`/`admit`/`axiom` before `theorem main`).
 
-The relay no longer calls `/public/settle`. A matching new live receipt is
-archived locally with phase `awaiting_credit_evidence`, exact endpoint,
-submission ID, proof path/hash, receipt row and sequence. It assigns no liquid
-points. Queue revisits validate and skip matching pending records, so they do
-not reverify, resubmit or settle them. Legacy `result_ready` journals migrate
-into this state; already-settled journals are skipped, and ambiguous old
-settlements still require reconciliation.
+### Submission Opt-In, Journals & Credit Policy
 
-Keep the journal and receipt archive. Obtain authoritative upstream awarded
-credit evidence tied to the receipt sequence, proof path/hash and credited
-owner before any future credit settlement implementation is enabled. Submission
-acceptance and queue estimates do not establish earned liquid points. The hub
-may continue listing these items as queued; the local journal prevents replay.
+- `site_live`, `public_node_client`, and `public_relay_verifier` default to **preview-only** mode. Pass `--execute` explicitly for registration, paid LLM calls, leases, signing, submission, or queue synchronization. `--dry` conflicts with `--execute`. `--info` and `--leaderboard` remain read-only.
+- `site_live` and `public_relay_verifier` hold exclusive local file locks (`fs2`) and persist durable journals (`site_live_pending.json`, per-submission `<state-dir>/<submission_id>.json`) before external side effects. Uncertain sends, timed-out checkers (620-second deadline), or missing receipt sequences halt execution for manual reconciliation instead of retrying blindly.
+- **Credit policy**: `public_relay_verifier` does **not** call `/public/settle`. Matching live receipts (verified against a new local `receipts.tsv` row with live mode, receipt status, numeric sequence, exact proof path, and SHA-256) are archived locally with phase `awaiting_credit_evidence` and assign no liquid points. Queue revisits validate and skip already-archived records; legacy `result_ready` journals migrate into `awaiting_credit_evidence`.
+
+## Environment Variables
+
+| Variable | Used by | Description |
+| --- | --- | --- |
+| `GITHUB_TOKEN` | Harvesters | GitHub API token (falls back to local `gh auth token`). |
+| `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | `public_node_client` | Provider API key sent only to the configured provider. |
+| `OPENAI_BASE_URL` | `public_node_client` | Base URL override for OpenAI-compatible endpoints (default `https://api.openai.com/v1`). |
+| `IROH_COORDINATOR_SECRET` | `public_relay_verifier` | Coordinator shared secret (falls back to `coordinator_secret.txt`). |
+| `LTS_REMOTE_CHECK` | `public_relay_verifier` | Override path to verification/submission executable (default `lts_harness/receipts-rs/target/release/remote_check_and_submit`). |
+| `LTS_RECEIPTS_DIR`, `LTS_ROOT` | `public_relay_verifier` | Receipts directory resolution (overridden by `--receipts-dir`; forwarded to the checker via `LTS_RECEIPTS_DIR`). |
+| `OMA_SSH_KEY` | `site_live` | SSH signing key override (overridden by `--key`; default `$HOME/.ssh/id_ed25519`). |
+| `HOME` | `public_node_client`, `public_relay_verifier`, `site_live` | Locates `~/.config/leftafewthingsout/public_node.json` (mode `0600`), fallback secret, and default SSH key. |
+
+## Safety Guarantees
+
+- `#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]` enforced on `public_node_client`, `public_relay_verifier`, `site_live`, `credit_audit`, and `rivals`.
+- Hub registration credentials in `~/.config/leftafewthingsout/public_node.json` are created with mode `0600`.
+- `site_live` enforces bounded polling/backoff and a 58 sends/hour rolling cap; `public_relay_verifier` ignores checker stdout/stderr and requires exact local `receipts.tsv` path + SHA-256 verification.
+- Harvesters and watchers never sign or submit proofs.
+
+## Testing
+
+Run the offline test suite (18 unit tests passing on `main`, no network required) from `lts_harness/`:
+
+```sh
+cargo test --offline -p lts-intake
+```
+
+Covers problem ID/exclusion validation, JSONL resilience, queue filtering/scoring, exclusive locking and durable JSON writes, model catalog schema & `configs/aa/` vs `aaCatalog.json` parity checks, offline problem catalog scoring, and `queues/dead_letter.jsonl` `Transient` vs `Permanent` quarantine behavior.

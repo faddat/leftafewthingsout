@@ -37,13 +37,9 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
-  tests:
-    name: Rust tests
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15, windows-2022]
+  tests-linux:
+    name: Rust tests (ubuntu-24.04)
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -51,39 +47,120 @@ jobs:
         with:
           workspaces: tauri -> target
       - name: Linux webkit dependencies
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libxdo-dev
       - name: Workspace tests (iroh-mesh crate + Tauri backend)
         run: cargo test --workspace --locked
         working-directory: tauri
-      # The GPU tests compile the WGSL on a real device where the runner has one (the macOS
-      # runner does) and skip elsewhere.
       - name: Backend without the GPU feature (CPU-only fallback must keep compiling)
         run: cargo test --locked -p last-math-core -p leftafewthingsout-app --no-default-features --lib
         working-directory: tauri
       - name: Hub builds with the 10% fee default
-        run: cargo build --release --locked
-        working-directory: hub-rs
+        run: cargo build --release --locked -p iroh-cluster-hub
 
-  desktop:
-    name: ${{ matrix.name }}
-    needs: tests
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: macOS (app + dmg)
-            os: macos-15
-            targets: app,dmg
-          - name: Windows (nsis + msi)
-            os: windows-2022
-            targets: nsis,msi
-          - name: Linux (deb + AppImage)
-            os: ubuntu-24.04
-            targets: deb,appimage
-    runs-on: ${{ matrix.os }}
+  tests-macos:
+    name: Rust tests (macos-15)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tauri -> target
+      - name: Workspace tests (iroh-mesh crate + Tauri backend)
+        run: cargo test --workspace --locked
+        working-directory: tauri
+      - name: Backend without the GPU feature (CPU-only fallback must keep compiling)
+        run: cargo test --locked -p last-math-core -p leftafewthingsout-app --no-default-features --lib
+        working-directory: tauri
+      - name: Hub builds with the 10% fee default
+        run: cargo build --release --locked -p iroh-cluster-hub
+
+  tests-windows:
+    name: Rust tests (windows-2022)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tauri -> target
+      - name: Workspace tests (iroh-mesh crate + Tauri backend)
+        run: cargo test --workspace --locked
+        working-directory: tauri
+      - name: Backend without the GPU feature (CPU-only fallback must keep compiling)
+        run: cargo test --locked -p last-math-core -p leftafewthingsout-app --no-default-features --lib
+        working-directory: tauri
+      - name: Hub builds with the 10% fee default
+        run: cargo build --release --locked -p iroh-cluster-hub
+
+  desktop-macos:
+    name: macOS (app + dmg)
+    needs: tests-macos
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tauri -> target
+      - name: Cache tauri-cli
+        id: cache-tauri-cli
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-tauri
+          key: tauri-cli-2.13.1-${{ runner.os }}-${{ runner.arch }}
+      - name: Install Tauri CLI
+        if: steps.cache-tauri-cli.outputs.cache-hit != 'true'
+        run: cargo install tauri-cli --version "=2.13.1" --locked --force
+      - name: Build bundles
+        run: cargo tauri build --bundles app,dmg
+        working-directory: tauri
+      - name: Upload bundles
+        uses: actions/upload-artifact@v4
+        with:
+          name: tauri-macOS-bundles
+          path: |
+            tauri/target/release/bundle/app/**
+            tauri/target/release/bundle/dmg/**
+          if-no-files-found: error
+
+  desktop-windows:
+    name: Windows (nsis + msi)
+    needs: tests-windows
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tauri -> target
+      - name: Cache tauri-cli
+        id: cache-tauri-cli
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-tauri.exe
+          key: tauri-cli-2.13.1-${{ runner.os }}-${{ runner.arch }}
+      - name: Install Tauri CLI
+        if: steps.cache-tauri-cli.outputs.cache-hit != 'true'
+        run: cargo install tauri-cli --version "=2.13.1" --locked --force
+      - name: Build bundles
+        run: cargo tauri build --bundles nsis,msi
+        working-directory: tauri
+      - name: Upload bundles
+        uses: actions/upload-artifact@v4
+        with:
+          name: tauri-Windows-bundles
+          path: |
+            tauri/target/release/bundle/nsis/**
+            tauri/target/release/bundle/msi/**
+          if-no-files-found: error
+
+  desktop-linux:
+    name: Linux (deb + AppImage)
+    needs: tests-linux
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -91,31 +168,33 @@ jobs:
         with:
           workspaces: tauri -> target
       - name: Linux webkit dependencies
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libxdo-dev
+      - name: Cache tauri-cli
+        id: cache-tauri-cli
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-tauri
+          key: tauri-cli-2.13.1-${{ runner.os }}-${{ runner.arch }}
       - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2.13" --locked --force
+        if: steps.cache-tauri-cli.outputs.cache-hit != 'true'
+        run: cargo install tauri-cli --version "=2.13.1" --locked --force
       - name: Build bundles
-        run: cargo tauri build --bundles ${{ matrix.targets }}
+        run: cargo tauri build --bundles deb,appimage
         working-directory: tauri
       - name: Upload bundles
         uses: actions/upload-artifact@v4
         with:
-          name: tauri-${{ runner.os }}-bundles
+          name: tauri-Linux-bundles
           path: |
-            tauri/target/release/bundle/app/**
-            tauri/target/release/bundle/dmg/**
-            tauri/target/release/bundle/nsis/**
-            tauri/target/release/bundle/msi/**
             tauri/target/release/bundle/deb/**
             tauri/target/release/bundle/appimage/**
           if-no-files-found: error
 
   flatpak:
     name: Linux Flatpak
-    needs: tests
+    needs: tests-linux
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -142,7 +221,7 @@ jobs:
 
   android:
     name: Android (APK + AAB)
-    needs: tests
+    needs: tests-linux
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -180,8 +259,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: tauri -> target
+      - name: Cache tauri-cli
+        id: cache-tauri-cli
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-tauri
+          key: tauri-cli-2.13.1-${{ runner.os }}-${{ runner.arch }}
       - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2.13" --locked --force
+        if: steps.cache-tauri-cli.outputs.cache-hit != 'true'
+        run: cargo install tauri-cli --version "=2.13.1" --locked --force
       - name: Initialize Android project
         run: cargo tauri android init --ci --skip-targets-install
         working-directory: tauri
@@ -229,7 +315,7 @@ jobs:
 
   ios:
     name: iOS (simulator build)
-    needs: tests
+    needs: tests-macos
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -239,8 +325,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: tauri -> target
+      - name: Cache tauri-cli
+        id: cache-tauri-cli
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-tauri
+          key: tauri-cli-2.13.1-${{ runner.os }}-${{ runner.arch }}
       - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2.13" --locked --force
+        if: steps.cache-tauri-cli.outputs.cache-hit != 'true'
+        run: cargo install tauri-cli --version "=2.13.1" --locked --force
       - name: Prepare iOS build tools
         run: |
           brew install xcodegen cocoapods
@@ -297,7 +390,7 @@ jobs:
   release:
     name: Attach to GitHub release
     if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
-    needs: [desktop, flatpak, android, ios]
+    needs: [desktop-macos, desktop-windows, desktop-linux, flatpak, android, ios]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -314,10 +407,16 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          (cd artifacts && find . -type f \( -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.exe' -o -name '*.msi' -o -name '*.deb' -o -name '*.AppImage' -o -name '*.flatpak' -o -name '*.apk' -o -name '*.aab' -o -name 'leftafewthingsout-ios-simulator.zip' \) -print0 | sort -z | xargs -0 sha256sum) > artifacts/SHA256SUMS.txt
+          cat artifacts/SHA256SUMS.txt
       - name: Upload release assets
         uses: softprops/action-gh-release@v2
         with:
           files: |
+            artifacts/SHA256SUMS.txt
             artifacts/**/*.dmg
             artifacts/**/*.app.tar.gz
             artifacts/**/*.exe

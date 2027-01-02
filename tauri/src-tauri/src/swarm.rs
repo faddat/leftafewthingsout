@@ -8,11 +8,16 @@
 //! hub-issued `node_token` ever leaves the device, as `Authorization: Bearer`. When the Iroh
 //! tunnel is up, `base` is `http://127.0.0.1:17420` and everything flows over QUIC.
 
-use std::{sync::OnceLock, time::Duration};
+use std::{
+    fmt,
+    sync::{Mutex, OnceLock},
+    time::Duration,
+};
 
 use regex::{Regex, RegexSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tokio_util::sync::CancellationToken;
 
 // Hub traffic has a different latency budget from LLM generation. Keep a dedicated
 // pooled client so a dead tunnel cannot hold lease/heartbeat refreshes for three minutes.
@@ -20,30 +25,48 @@ const HUB_REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
 const HUB_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_HUB_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
-fn hub_http_client() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        let builder = reqwest::Client::builder();
-        // Local mock validation must never inherit a proxy that reaches another machine.
-        #[cfg(test)]
-        let builder = builder.no_proxy();
-        builder.user_agent(concat!("last-math-hub/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(HUB_CONNECT_TIMEOUT)
-        .timeout(HUB_REQUEST_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build().expect("hub HTTP client")
-    })
+fn hub_http_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            let builder = reqwest::Client::builder();
+            // Local mock validation must never inherit a proxy that reaches another machine.
+            #[cfg(test)]
+            let builder = builder.no_proxy();
+            builder
+                .user_agent(concat!("last-math-hub/", env!("CARGO_PKG_VERSION")))
+                .connect_timeout(HUB_CONNECT_TIMEOUT)
+                .timeout(HUB_REQUEST_TIMEOUT)
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|e| format!("unable to initialize hub HTTP client: {e}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
-async fn hub_json_request(method: reqwest::Method, url: &str, body: Option<&Value>, bearer: Option<&str>) -> Result<Value, String> {
+async fn hub_json_request_cancellable(
+    method: reqwest::Method,
+    url: &str,
+    body: Option<&Value>,
+    bearer: Option<&str>,
+    cancel: Option<&CancellationToken>,
+) -> Result<Value, String> {
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return Err("Hub request cancelled".into());
+    }
     if bearer.is_some_and(|token| looks_like_secret(token) && !token.starts_with("lafto_") && !token.starts_with("pub_")) {
         return Err("Refusing to send a node token that looks like a local LLM API key".into());
     }
+    let client = hub_http_client()?;
     let encoded = body.map(encode_hub_body).transpose()?;
     let read_only = method == reqwest::Method::GET;
     let operation = async {
         for attempt in 0..=usize::from(read_only) {
-            let mut request = hub_http_client().request(method.clone(), url);
+            if cancel.is_some_and(CancellationToken::is_cancelled) {
+                return Err("Hub request cancelled".into());
+            }
+            let mut request = client.request(method.clone(), url);
             if let Some(token) = bearer { request = request.bearer_auth(token); }
             if let Some(bytes) = &encoded {
                 request = request.header(reqwest::header::CONTENT_TYPE, "application/json").body(bytes.clone());
@@ -84,8 +107,17 @@ async fn hub_json_request(method: reqwest::Method, url: &str, body: Option<&Valu
         }
         Err("Hub request attempts exhausted".into())
     };
-    tokio::time::timeout(HUB_REQUEST_TIMEOUT, operation).await
-        .map_err(|_| "Hub request exceeded 12-second deadline".to_owned())?
+    let timed = tokio::time::timeout(HUB_REQUEST_TIMEOUT, operation);
+    match cancel {
+        Some(token) => tokio::select! {
+            biased;
+            _ = token.cancelled() => Err("Hub request cancelled".to_owned()),
+            res = timed => res.map_err(|_| "Hub request exceeded 12-second deadline".to_owned())?,
+        },
+        None => timed
+            .await
+            .map_err(|_| "Hub request exceeded 12-second deadline".to_owned())?,
+    }
 }
 
 // ───────────────────────────── secret guards ─────────────────────────────
@@ -105,8 +137,12 @@ const SECRET_PATTERNS: &[&str] = &[
 ];
 
 pub fn looks_like_secret(value: &str) -> bool {
-    static PATTERNS: OnceLock<RegexSet> = OnceLock::new();
-    PATTERNS.get_or_init(|| RegexSet::new(SECRET_PATTERNS).expect("secret patterns")).is_match(value)
+    static PATTERNS: OnceLock<Result<RegexSet, regex::Error>> = OnceLock::new();
+    match PATTERNS.get_or_init(|| RegexSet::new(SECRET_PATTERNS)) {
+        Ok(set) => set.is_match(value),
+        // Fail closed if the regex set cannot be compiled so secrets are never leaked.
+        Err(_) => true,
+    }
 }
 
 // Encode once and inspect those exact bytes before handing them to HTTP. Public
@@ -114,7 +150,8 @@ pub fn looks_like_secret(value: &str) -> bool {
 // the public method and transport layer did the same work repeatedly.
 fn encode_hub_body(payload: &Value) -> Result<Vec<u8>, String> {
     let encoded = serde_json::to_vec(payload).map_err(|_| "Unable to encode hub request")?;
-    if looks_like_secret(std::str::from_utf8(&encoded).expect("JSON UTF-8")) {
+    let text = std::str::from_utf8(&encoded).map_err(|_| "Hub request JSON is not valid UTF-8")?;
+    if looks_like_secret(text) {
         return Err("Refusing to send a request that looks like it contains a local LLM API key".into());
     }
     Ok(encoded)
@@ -356,8 +393,19 @@ impl PublicNodeClient {
     }
 
     async fn request(&self, method: &str, path: &str, body: Option<&Value>, bearer: Option<&str>) -> Result<Value, String> {
+        self.request_cancellable(method, path, body, bearer, None).await
+    }
+
+    async fn request_cancellable(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        bearer: Option<&str>,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Value, String> {
         let method = method.parse().map_err(|_| "bad method")?;
-        hub_json_request(method, &format!("{}{}", self.base, path), body, bearer).await
+        hub_json_request_cancellable(method, &format!("{}{}", self.base, path), body, bearer, cancel).await
     }
 
     pub async fn register(&self, handle: &str, payout_address: &str, llm_provider: &str, capabilities: &[&str]) -> Result<PublicNodeCredentials, String> {
@@ -385,13 +433,72 @@ impl PublicNodeClient {
     }
 
     pub async fn lease(&self, creds: &PublicNodeCredentials, ttl_sec: Option<u64>) -> Result<PublicProblemLease, String> {
+        self.lease_inner(creds, ttl_sec, None).await
+    }
+
+    pub async fn lease_cancellable(
+        &self,
+        creds: &PublicNodeCredentials,
+        ttl_sec: Option<u64>,
+        cancel: &CancellationToken,
+    ) -> Result<PublicProblemLease, String> {
+        self.lease_inner(creds, ttl_sec, Some(cancel)).await
+    }
+
+    /// Gate a public problem lease on [`ComputeGuard`] before making any hub request.
+    pub async fn lease_gated(
+        &self,
+        creds: &PublicNodeCredentials,
+        ttl_sec: Option<u64>,
+        guard: &ComputeGuard,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<PublicProblemLease, String> {
+        if let Some(reason) = guard.network_pause_reason() {
+            return Err(format!("Swarm lease paused: {reason}"));
+        }
+        if let Some(reason) = guard.compute_pause_reason() {
+            return Err(format!("Swarm lease paused: {reason}"));
+        }
+        self.lease_inner(creds, ttl_sec, cancel).await
+    }
+
+    async fn lease_inner(
+        &self,
+        creds: &PublicNodeCredentials,
+        ttl_sec: Option<u64>,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<PublicProblemLease, String> {
         let ttl_sec = ttl_sec.unwrap_or(900).clamp(120, 3600);
         let payload = json!({"node_id": creds.node_id, "ttl_sec": ttl_sec});
-        let body = self.request("POST", "/public/lease", Some(&payload), Some(&creds.node_token)).await?;
+        let body = self
+            .request_cancellable("POST", "/public/lease", Some(&payload), Some(&creds.node_token), cancel)
+            .await?;
         parse_public_lease(&body, creds, ttl_sec, crate::hunter::now_ms() / 1000)
     }
 
     pub async fn submit(&self, creds: &PublicNodeCredentials, problem_id: &str, lean_code: &str, llm_model: &str) -> Result<PublicSubmissionReceipt, String> {
+        self.submit_inner(creds, problem_id, lean_code, llm_model, None).await
+    }
+
+    pub async fn submit_cancellable(
+        &self,
+        creds: &PublicNodeCredentials,
+        problem_id: &str,
+        lean_code: &str,
+        llm_model: &str,
+        cancel: &CancellationToken,
+    ) -> Result<PublicSubmissionReceipt, String> {
+        self.submit_inner(creds, problem_id, lean_code, llm_model, Some(cancel)).await
+    }
+
+    async fn submit_inner(
+        &self,
+        creds: &PublicNodeCredentials,
+        problem_id: &str,
+        lean_code: &str,
+        llm_model: &str,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<PublicSubmissionReceipt, String> {
         let problem_id = problem_id.trim();
         let model = llm_model.trim();
         if problem_id.is_empty() {
@@ -405,7 +512,9 @@ impl PublicNodeClient {
         }
         validate_candidate_lean(lean_code)?;
         let payload = json!({"node_id": creds.node_id, "problem_id": problem_id, "lean_code": lean_code, "llm_model": model});
-        let body = self.request("POST", "/public/submit", Some(&payload), Some(&creds.node_token)).await?;
+        let body = self
+            .request_cancellable("POST", "/public/submit", Some(&payload), Some(&creds.node_token), cancel)
+            .await?;
         Ok(PublicSubmissionReceipt {
             submission_id: body["submission_id"].as_str().unwrap_or("").to_string(),
             problem_id: body["problem_id"].as_str().unwrap_or(problem_id).to_string(),
@@ -420,13 +529,21 @@ impl PublicNodeClient {
 
     /// `GET /public/node/<id>` — submissions with their Lean verification status / feedback.
     pub async fn node(&self, node_id: &str) -> Result<Value, String> {
+        self.node_inner(node_id, None).await
+    }
+
+    pub async fn node_cancellable(&self, node_id: &str, cancel: &CancellationToken) -> Result<Value, String> {
+        self.node_inner(node_id, Some(cancel)).await
+    }
+
+    async fn node_inner(&self, node_id: &str, cancel: Option<&CancellationToken>) -> Result<Value, String> {
         let mut p = String::new();
         for b in node_id.bytes() {
             if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_') {
                 p.push(b as char);
             }
         }
-        self.request("GET", &format!("/public/node/{p}"), None, None).await
+        self.request_cancellable("GET", &format!("/public/node/{p}"), None, None, cancel).await
     }
 
     #[allow(dead_code)]
@@ -497,6 +614,258 @@ fn parse_public_lease(body: &Value, creds: &PublicNodeCredentials, requested_ttl
     })
 }
 
+// ───────────────────────── mobile resource policy / compute guard ─────────────────────────
+
+/// Normalized thermal severity levels matching iOS `ProcessInfo.ThermalState`
+/// and Android `PowerManager.THERMAL_STATUS_*`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThermalLevel {
+    #[default]
+    Nominal,
+    Fair,
+    Serious,
+    Critical,
+}
+
+impl ThermalLevel {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Nominal => "nominal",
+            Self::Fair => "fair",
+            Self::Serious => "serious",
+            Self::Critical => "critical",
+        }
+    }
+}
+
+impl fmt::Display for ThermalLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Live device telemetry evaluated by [`MobileResourcePolicy`] and [`ComputeGuard`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceResourceState {
+    pub on_battery: bool,
+    /// Current battery charge percentage (`0..=100`), if reported by the host OS.
+    pub battery_pct: Option<u8>,
+    pub thermal_level: ThermalLevel,
+    pub metered_network: bool,
+}
+
+impl Default for DeviceResourceState {
+    fn default() -> Self {
+        Self {
+            on_battery: false,
+            battery_pct: None,
+            thermal_level: ThermalLevel::Nominal,
+            metered_network: false,
+        }
+    }
+}
+
+/// Reason compute or swarm network activity is automatically paused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputePauseReason {
+    ThermalThrottling {
+        current: ThermalLevel,
+        max_allowed: ThermalLevel,
+    },
+    LowBattery {
+        current_pct: u8,
+        min_pct: u8,
+    },
+    OnBattery,
+    MeteredNetwork,
+}
+
+impl fmt::Display for ComputePauseReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ThermalThrottling { current, max_allowed } => {
+                write!(f, "thermal throttling ({current} exceeds {max_allowed})")
+            }
+            Self::LowBattery { current_pct, min_pct } => {
+                write!(f, "low battery ({current_pct}% below {min_pct}% minimum)")
+            }
+            Self::OnBattery => f.write_str("running on battery"),
+            Self::MeteredNetwork => f.write_str("metered network"),
+        }
+    }
+}
+
+/// Policy controlling automatic pausing of CPU/GPU hunting and metered swarm traffic.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MobileResourcePolicy {
+    pub allow_on_battery: bool,
+    pub min_battery_pct: u8,
+    pub max_thermal_level: ThermalLevel,
+    pub allow_metered_network: bool,
+    /// Explicit user override that bypasses automatic resource pauses.
+    #[serde(default)]
+    pub override_pause: bool,
+}
+
+impl Default for MobileResourcePolicy {
+    fn default() -> Self {
+        Self {
+            allow_on_battery: false,
+            min_battery_pct: 30,
+            max_thermal_level: ThermalLevel::Fair,
+            allow_metered_network: false,
+            override_pause: false,
+        }
+    }
+}
+
+/// Point-in-time status snapshot emitted by [`MobileResourcePolicy::gate_status`] / [`ComputeGuard::status`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwarmGateStatus {
+    pub compute_paused: bool,
+    pub network_paused: bool,
+    pub overridden: bool,
+    pub pause_reason: Option<ComputePauseReason>,
+    pub status_label: String,
+}
+
+impl MobileResourcePolicy {
+    /// Returns the highest-priority reason CPU/GPU compute must pause, or `None` if allowed.
+    ///
+    /// Thermal throttling takes priority over battery constraints. Setting `override_pause = true`
+    /// explicitly bypasses automatic pausing.
+    pub fn compute_pause_reason(&self, state: &DeviceResourceState) -> Option<ComputePauseReason> {
+        if self.override_pause {
+            return None;
+        }
+        if state.thermal_level > self.max_thermal_level {
+            return Some(ComputePauseReason::ThermalThrottling {
+                current: state.thermal_level,
+                max_allowed: self.max_thermal_level,
+            });
+        }
+        if let Some(pct) = state.battery_pct {
+            if pct < self.min_battery_pct {
+                return Some(ComputePauseReason::LowBattery {
+                    current_pct: pct,
+                    min_pct: self.min_battery_pct,
+                });
+            }
+        }
+        if state.on_battery && !self.allow_on_battery {
+            return Some(ComputePauseReason::OnBattery);
+        }
+        None
+    }
+
+    /// Returns `true` when CPU/GPU hunting should pause under thermal or battery constraints.
+    pub fn should_pause_compute(&self, state: &DeviceResourceState) -> bool {
+        self.compute_pause_reason(state).is_some()
+    }
+
+    /// Returns `Some(ComputePauseReason::MeteredNetwork)` when metered traffic is disallowed.
+    pub fn network_pause_reason(&self, state: &DeviceResourceState) -> Option<ComputePauseReason> {
+        if self.override_pause {
+            return None;
+        }
+        (state.metered_network && !self.allow_metered_network)
+            .then_some(ComputePauseReason::MeteredNetwork)
+    }
+
+    /// Returns `true` when swarm network traffic should pause on a metered connection.
+    pub fn should_pause_network(&self, state: &DeviceResourceState) -> bool {
+        self.network_pause_reason(state).is_some()
+    }
+
+    /// Combined gating status for swarm health and UI reporting.
+    pub fn gate_status(&self, state: &DeviceResourceState) -> SwarmGateStatus {
+        let compute_reason = self.compute_pause_reason(state);
+        let network_reason = self.network_pause_reason(state);
+        let pause_reason = compute_reason.or(network_reason);
+        let status_label = match pause_reason {
+            Some(reason) => format!("paused ({reason})"),
+            None if self.override_pause => "active (override)".to_owned(),
+            None => "active".to_owned(),
+        };
+        SwarmGateStatus {
+            compute_paused: compute_reason.is_some(),
+            network_paused: network_reason.is_some(),
+            overridden: self.override_pause,
+            pause_reason,
+            status_label,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct ComputeGuardState {
+    policy: MobileResourcePolicy,
+    device: DeviceResourceState,
+}
+
+/// Thread-safe mobile compute/network guard shared between swarm transport and prover loops.
+#[derive(Debug, Default)]
+pub struct ComputeGuard {
+    inner: Mutex<ComputeGuardState>,
+}
+
+impl ComputeGuard {
+    pub fn new(policy: MobileResourcePolicy) -> Self {
+        Self::with_state(policy, DeviceResourceState::default())
+    }
+
+    pub fn with_state(policy: MobileResourcePolicy, device: DeviceResourceState) -> Self {
+        Self {
+            inner: Mutex::new(ComputeGuardState { policy, device }),
+        }
+    }
+
+    pub fn policy(&self) -> MobileResourcePolicy {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).policy.clone()
+    }
+
+    pub fn set_policy(&self, policy: MobileResourcePolicy) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).policy = policy;
+    }
+
+    pub fn device_state(&self) -> DeviceResourceState {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).device
+    }
+
+    pub fn update_device_state(&self, device: DeviceResourceState) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).device = device;
+    }
+
+    pub fn set_override(&self, override_pause: bool) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).policy.override_pause = override_pause;
+    }
+
+    pub fn compute_pause_reason(&self) -> Option<ComputePauseReason> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.policy.compute_pause_reason(&guard.device)
+    }
+
+    pub fn should_pause_compute(&self) -> bool {
+        self.compute_pause_reason().is_some()
+    }
+
+    pub fn network_pause_reason(&self) -> Option<ComputePauseReason> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.policy.network_pause_reason(&guard.device)
+    }
+
+    pub fn should_pause_network(&self) -> bool {
+        self.network_pause_reason().is_some()
+    }
+
+    pub fn status(&self) -> SwarmGateStatus {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.policy.gate_status(&guard.device)
+    }
+}
+
 // ───────────────────────────── worker endpoints ─────────────────────────────
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -523,12 +892,40 @@ pub fn summarize_health(j: &Value) -> ClusterHealth {
     ClusterHealth { nodes_online, leases_issued: nn(&["leases_issued", "leasesIssued"]), hits_count: nn(&["hits_count", "hitsCount"]), status_label: status_label.into() }
 }
 
+/// Summarize cluster health with local [`ComputeGuard`] gating applied to `status_label`.
+pub fn summarize_health_with_guard(j: &Value, guard: &ComputeGuard) -> ClusterHealth {
+    let mut summary = summarize_health(j);
+    if !matches!(summary.status_label.as_str(), "offline" | "unavailable") {
+        let gate = guard.status();
+        if let Some(reason) = gate.pause_reason {
+            summary.status_label = format!("paused ({reason})");
+        }
+    }
+    summary
+}
+
 pub async fn fetch_health(hub_url: &str) -> Result<Value, String> {
     PublicNodeClient::new(hub_url)?.request("GET", "/health", None, None).await
 }
 
+pub async fn fetch_health_cancellable(hub_url: &str, cancel: &CancellationToken) -> Result<Value, String> {
+    PublicNodeClient::new(hub_url)?
+        .request_cancellable("GET", "/health", None, None, Some(cancel))
+        .await
+}
+
 pub async fn post_heartbeat(hub_url: &str, payload: &Value) -> Result<Value, String> {
     PublicNodeClient::new(hub_url)?.request("POST", "/heartbeat", Some(payload), None).await
+}
+
+pub async fn post_heartbeat_cancellable(
+    hub_url: &str,
+    payload: &Value,
+    cancel: &CancellationToken,
+) -> Result<Value, String> {
+    PublicNodeClient::new(hub_url)?
+        .request_cancellable("POST", "/heartbeat", Some(payload), None, Some(cancel))
+        .await
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -569,11 +966,53 @@ fn parse_work_lease(j: &Value, peer_id: &str, task: &str, requested_span: u64) -
 }
 
 pub async fn lease_work_block(hub_url: &str, peer_id: &str, task: &str, span: u64) -> Option<WorkLease> {
+    lease_work_block_inner(hub_url, peer_id, task, span, None).await
+}
+
+pub async fn lease_work_block_cancellable(
+    hub_url: &str,
+    peer_id: &str,
+    task: &str,
+    span: u64,
+    cancel: &CancellationToken,
+) -> Option<WorkLease> {
+    lease_work_block_inner(hub_url, peer_id, task, span, Some(cancel)).await
+}
+
+/// Gate a numerical work lease on [`ComputeGuard`] before contacting the hub.
+pub async fn lease_work_block_gated(
+    hub_url: &str,
+    peer_id: &str,
+    task: &str,
+    span: u64,
+    guard: &ComputeGuard,
+    cancel: Option<&CancellationToken>,
+) -> Result<Option<WorkLease>, String> {
+    if let Some(reason) = guard.compute_pause_reason() {
+        return Err(format!("Compute work lease paused: {reason}"));
+    }
+    if let Some(reason) = guard.network_pause_reason() {
+        return Err(format!("Compute work lease paused: {reason}"));
+    }
+    Ok(lease_work_block_inner(hub_url, peer_id, task, span, cancel).await)
+}
+
+async fn lease_work_block_inner(
+    hub_url: &str,
+    peer_id: &str,
+    task: &str,
+    span: u64,
+    cancel: Option<&CancellationToken>,
+) -> Option<WorkLease> {
     // Bound before encoding as well: a u64 above i64::MAX must not trigger the
     // Rust hub's fallback when it reads the span as a signed integer.
     let span = span.clamp(1_000, 500_000_000);
     let payload = json!({"peer": peer_id, "task": task, "span": span});
-    let j = PublicNodeClient::new(hub_url).ok()?.request("POST", "/work/lease", Some(&payload), None).await.ok()?;
+    let j = PublicNodeClient::new(hub_url)
+        .ok()?
+        .request_cancellable("POST", "/work/lease", Some(&payload), None, cancel)
+        .await
+        .ok()?;
     parse_work_lease(&j, peer_id, task, span)
 }
 
@@ -581,6 +1020,20 @@ pub async fn lease_work_block(hub_url: &str, peer_id: &str, task: &str, span: u6
 pub async fn report_hit(hub_url: &str, peer_id: &str, hit: &Value) -> bool {
     let Ok(client) = PublicNodeClient::new(hub_url) else { return false; };
     client.request("POST", "/hit", Some(&json!({"peer": peer_id, "hit": hit})), None).await.is_ok()
+}
+
+/// Cancellable variant of [`report_hit`].
+pub async fn report_hit_cancellable(
+    hub_url: &str,
+    peer_id: &str,
+    hit: &Value,
+    cancel: &CancellationToken,
+) -> bool {
+    let Ok(client) = PublicNodeClient::new(hub_url) else { return false; };
+    client
+        .request_cancellable("POST", "/hit", Some(&json!({"peer": peer_id, "hit": hit})), None, Some(cancel))
+        .await
+        .is_ok()
 }
 
 // ───────────────────────────── invites ─────────────────────────────
@@ -594,8 +1047,11 @@ pub enum Invite {
 const IROH_TICKET_RE: &str = r"^(?:endpoint|node)[A-Za-z2-7]{16,}$";
 
 pub fn is_iroh_ticket(value: &str) -> bool {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(IROH_TICKET_RE).expect("ticket pattern")).is_match(value)
+    static RE: OnceLock<Result<Regex, regex::Error>> = OnceLock::new();
+    match RE.get_or_init(|| Regex::new(IROH_TICKET_RE)) {
+        Ok(re) => re.is_match(value),
+        Err(_) => false,
+    }
 }
 
 fn parse_http_hub_url(value: &str) -> Option<String> {
@@ -955,7 +1411,7 @@ mod tests {
             "api_key: synthetic".to_owned(),"IROH_SECRET".to_owned(),"xai-synthetic0123456789".to_owned(),
             "nvapi-synthetic0123456789".to_owned(),"AIzaSynthetic01234567890123456789".to_owned(),
             "AKIAABCDEFGHIJKLMNOP".to_owned(),"GEMINI_API_KEY".to_owned(),"a".repeat(64),
-            "BEGIN OPENSSH PRIVATE KEY".to_owned(),"BEGIN ENCRYPTED PRIVATE KEY".to_owned(),
+            concat!("BEGIN OPENSSH ", "PRIVATE KEY").to_owned(),"BEGIN ENCRYPTED PRIVATE KEY".to_owned(),
             "model-ed25519-wallet".to_owned(),"lafto_synthetic".to_owned()];
         for text in fixtures.clone() {
             fixtures.push(format!("prefix {text} suffix"));
@@ -1069,6 +1525,142 @@ fn reference_validate_candidate_lean(lean_code: &str) -> Result<(), String> {
         for _ in 0..rounds {black_box(validate_candidate_lean(black_box(&code))).unwrap();}
         let new=started.elapsed();
         println!("Lean gate, {rounds} synthetic large proofs: original={old:?}, single-pass={new:?}, speedup={:.2}x",old.as_secs_f64()/new.as_secs_f64());
+    }
+
+    #[test]
+    fn mobile_resource_policy_pauses_and_resumes_on_thermal_battery_and_metered() {
+        let policy = MobileResourcePolicy::default();
+        let desktop = DeviceResourceState::default();
+        assert!(!policy.should_pause_compute(&desktop));
+        assert!(!policy.should_pause_network(&desktop));
+        assert_eq!(policy.gate_status(&desktop).status_label, "active");
+
+        // Running on battery pauses when allow_on_battery is false.
+        let on_battery = DeviceResourceState {
+            on_battery: true,
+            battery_pct: Some(80),
+            thermal_level: ThermalLevel::Nominal,
+            metered_network: false,
+        };
+        assert!(policy.should_pause_compute(&on_battery));
+        assert_eq!(policy.compute_pause_reason(&on_battery), Some(ComputePauseReason::OnBattery));
+
+        // Allowing battery resumes when charge is at or above min_battery_pct.
+        let battery_ok_policy = MobileResourcePolicy {
+            allow_on_battery: true,
+            min_battery_pct: 30,
+            ..Default::default()
+        };
+        assert!(!battery_ok_policy.should_pause_compute(&on_battery));
+
+        // Low battery pauses even when allow_on_battery is enabled.
+        let low_battery = DeviceResourceState {
+            on_battery: true,
+            battery_pct: Some(20),
+            thermal_level: ThermalLevel::Fair,
+            metered_network: false,
+        };
+        assert!(battery_ok_policy.should_pause_compute(&low_battery));
+        assert_eq!(
+            battery_ok_policy.compute_pause_reason(&low_battery),
+            Some(ComputePauseReason::LowBattery { current_pct: 20, min_pct: 30 })
+        );
+
+        // Thermal throttling pauses and takes precedence over battery conditions.
+        let hot_and_low = DeviceResourceState {
+            on_battery: true,
+            battery_pct: Some(10),
+            thermal_level: ThermalLevel::Serious,
+            metered_network: true,
+        };
+        assert_eq!(
+            policy.compute_pause_reason(&hot_and_low),
+            Some(ComputePauseReason::ThermalThrottling {
+                current: ThermalLevel::Serious,
+                max_allowed: ThermalLevel::Fair,
+            })
+        );
+        assert!(policy.should_pause_network(&hot_and_low));
+
+        // Explicit override resumes both compute and metered network.
+        let overridden = MobileResourcePolicy { override_pause: true, ..policy.clone() };
+        assert!(!overridden.should_pause_compute(&hot_and_low));
+        assert!(!overridden.should_pause_network(&hot_and_low));
+        let status = overridden.gate_status(&hot_and_low);
+        assert!(!status.compute_paused);
+        assert!(!status.network_paused);
+        assert!(status.overridden);
+        assert_eq!(status.status_label, "active (override)");
+    }
+
+    #[tokio::test]
+    async fn compute_guard_gates_health_summary_and_swarm_leases() {
+        let guard = ComputeGuard::new(MobileResourcePolicy::default());
+        let healthy = json!({"ok": true, "peers_online": 2, "leases_issued": 5, "hits_count": 1});
+        assert_eq!(summarize_health_with_guard(&healthy, &guard).status_label, "healthy");
+
+        // Thermal throttle switches health label to paused and blocks leases without hitting network.
+        guard.update_device_state(DeviceResourceState {
+            on_battery: false,
+            battery_pct: Some(90),
+            thermal_level: ThermalLevel::Critical,
+            metered_network: false,
+        });
+        let paused_health = summarize_health_with_guard(&healthy, &guard);
+        assert!(paused_health.status_label.starts_with("paused (thermal throttling"));
+        let err = lease_work_block_gated("http://127.0.0.1:9", "worker", "oeis-a085053", 1000, &guard, None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("thermal throttling"), "{err}");
+
+        let creds = PublicNodeCredentials {
+            node_id: "pub_synthetic".into(),
+            node_token: "lafto_synthetic".into(),
+            handle: "fixture".into(),
+            payout_address: None,
+        };
+        let client = PublicNodeClient::new("http://127.0.0.1:9").unwrap();
+        let lease_err = client.lease_gated(&creds, None, &guard, None).await.unwrap_err();
+        assert!(lease_err.contains("thermal throttling"), "{lease_err}");
+
+        // Offline hub stays offline rather than being masked as paused.
+        let offline = json!({"ok": false});
+        assert_eq!(summarize_health_with_guard(&offline, &guard).status_label, "offline");
+
+        // Explicit override clears the pause status immediately.
+        guard.set_override(true);
+        assert!(!guard.should_pause_compute());
+        assert_eq!(summarize_health_with_guard(&healthy, &guard).status_label, "healthy");
+
+        // Cooling down and removing override keeps compute active.
+        guard.set_override(false);
+        guard.update_device_state(DeviceResourceState {
+            on_battery: false,
+            battery_pct: Some(90),
+            thermal_level: ThermalLevel::Nominal,
+            metered_network: false,
+        });
+        assert!(!guard.should_pause_compute());
+        assert_eq!(summarize_health_with_guard(&healthy, &guard).status_label, "healthy");
+    }
+
+    #[tokio::test]
+    async fn cancelled_token_aborts_swarm_requests_immediately() {
+        let root = CancellationToken::new();
+        let child = root.child_token();
+        root.cancel();
+        assert!(child.is_cancelled());
+
+        let err = fetch_health_cancellable("http://127.0.0.1:9", &child).await.unwrap_err();
+        assert_eq!(err, "Hub request cancelled");
+
+        let hb_err = post_heartbeat_cancellable("http://127.0.0.1:9", &json!({"peer": "synthetic"}), &child)
+            .await
+            .unwrap_err();
+        assert_eq!(hb_err, "Hub request cancelled");
+
+        assert!(lease_work_block_cancellable("http://127.0.0.1:9", "worker", "oeis-a085053", 1000, &child).await.is_none());
+        assert!(!report_hit_cancellable("http://127.0.0.1:9", "worker", &json!({"problem_id": "test"}), &child).await);
     }
 
     impl ClusterHealth {

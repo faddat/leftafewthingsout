@@ -55,6 +55,28 @@ Intentional migration differences:
 Original scripts were copied to `/private/tmp/receipts-ref` for migration reference.
 No live submissions or verifier runs are part of building this crate.
 
+## Batch limits, toolchain pins, retry policy, and dead-letter quarantine
+
+- **Hard batch ceiling (`MAX_SUBMIT_BATCH = 200`)**: Every submission batch is
+  capped at `200` files (`validate_batch_size` rejects larger requests, and
+  batch submitters chunk to `<= 200`).
+- **Toolchain pinning (`configs/lean-toolchain.pins`)**: Loads and validates
+  pinned `LEAN_TOOLCHAIN`, `MATHLIB_REV`, `FORMAL_CONJECTURES_REV`, and optional
+  `MAX_SUBMIT_BATCH` (`1..=200`, defaulting to `200`) from
+  `configs/lean-toolchain.pins`.
+- **Exponential backoff with jitter**: Transient HTTP/transport errors retry via
+  `RetryPolicy` using exponential backoff capped at `max_delay` with randomized
+  jitter (defaults: 4 attempts, `2s` base / `60s` max for single calls; `60s`
+  base / `300s` max for paced batch queues). Permanent client/math rejections do
+  not retry.
+- **Dead-letter quarantine (`submit_queue_quarantine/`)**: Failed queue items
+  are moved out of the active queue into separate buckets under
+  `$OMA_REPO/submit_queue_quarantine/` so permanent proof errors never block or
+  re-submit alongside transient outages:
+  - `math_rejected/` — permanent mathematical/checker/site rejections.
+  - `transient_infra/` — items whose transient HTTP/network retries were
+    exhausted.
+
 Storage and verifier hardening: successful receipt batches replace the TSV atomically
 under the archive lock, with file and directory fsync. Each response first creates an
 immutable `transactions/<timestamp>_<nonce>.json` containing response, signed manifest,

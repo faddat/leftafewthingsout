@@ -7,6 +7,8 @@
 //! * `node…` — legacy iroh 0.x `NodeTicket`. The 0.x and 1.x stacks cannot talk to each
 //!   other, so we refuse these with an actionable message instead of a TLS handshake error.
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -108,10 +110,13 @@ pub fn parse_ticket(input: &str) -> std::result::Result<EndpointTicket, TicketEr
 /// the shape `join.bash` prints so logs on both sides can be correlated).
 pub fn redact(ticket: &str) -> String {
     let t = ticket.trim();
-    if t.len() <= 24 {
+    let char_count = t.chars().count();
+    if char_count <= 24 {
         return "endpoint…".to_string();
     }
-    format!("{}…{}", &t[..14], &t[t.len() - 6..])
+    let prefix: String = t.chars().take(14).collect();
+    let suffix: String = t.chars().skip(char_count - 6).collect();
+    format!("{prefix}…{suffix}")
 }
 
 /// Extract the relay URLs a ticket advertises (useful for diagnostics / UI).
@@ -192,5 +197,35 @@ mod tests {
             ParsedTicket::Endpoint(t) => assert_eq!(ip_addrs(&t), vec![addr]),
             other => panic!("expected Endpoint, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn redact_handles_short_boundary_whitespace_and_utf8() {
+        // Empty and short values (<= 24 chars) collapse to the placeholder without leaking input.
+        assert_eq!(redact(""), "endpoint…");
+        assert_eq!(redact("   \t\n "), "endpoint…");
+        assert_eq!(redact("short-secret"), "endpoint…");
+        let len24 = "a".repeat(24);
+        assert_eq!(redact(&len24), "endpoint…");
+
+        // Boundary at 25 chars keeps first 14 + ellipsis + last 6.
+        let len25 = "endpoint123456MIDDLE78901";
+        assert_eq!(len25.chars().count(), 25);
+        assert_eq!(redact(len25), "endpoint123456…E78901");
+        assert_eq!(redact(&format!("  \n{len25}\t ")), "endpoint123456…E78901");
+
+        // Multi-byte UTF-8 input never panics on char boundaries.
+        let utf8_short = "é".repeat(20); // 40 bytes, 20 chars -> placeholder
+        assert_eq!(redact(&utf8_short), "endpoint…");
+        let utf8_long = format!("endpoint{}suffix", "🔑".repeat(12));
+        let redacted_utf8 = redact(&utf8_long);
+        assert!(redacted_utf8.starts_with("endpoint🔑🔑🔑🔑🔑🔑…"));
+        assert!(redacted_utf8.ends_with("suffix"));
+
+        // Minted ticket redaction hides the interior bytes so raw tickets are never echoed.
+        let raw = minted_ticket().to_string();
+        let redacted = redact(&raw);
+        assert_ne!(redacted, raw);
+        assert!(!redacted.contains(&raw[14..raw.len() - 6]));
     }
 }

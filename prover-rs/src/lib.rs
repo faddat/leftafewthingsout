@@ -1,20 +1,27 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
+pub mod events;
+pub mod lint;
+pub mod toolchain;
+
+pub use events::ProverEvent;
+
 use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
 };
+
 /// Confirm the exact submitted bytes against the receipt helper's durable ledger.
 pub fn confirmed_receipt(target: &str, file: &Path) -> Option<(Option<u64>, String)> {
     let root = std::env::var_os("LTS_ROOT")
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
+        .or_else(|| {
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .parent()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .to_owned()
-        });
+                .and_then(Path::parent)
+                .map(Path::to_owned)
+        })?;
     let dir = std::env::var_os("LTS_RECEIPTS_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join("lts_receipts"));

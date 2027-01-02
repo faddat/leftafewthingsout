@@ -11,7 +11,10 @@ runs/*/proofs/
 target/
 node_modules/
 runs/*.log
+runs/*.jsonl
 runs/*-worker/
 worker-state/
 *.ticket
 *_ticket.txt
+public-iroh-rs/transports/*/Cargo.lock
+public-iroh-rs/transports/*/target/

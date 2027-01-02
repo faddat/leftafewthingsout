@@ -3,9 +3,19 @@ Description=LeftAFewThingsOut proof and work coordinator
 Conflicts=lts-rust-hub-v31.service lts-rust-hub.service
 After=lts-rust-hub-v31.service lts-rust-hub.service
 ConditionPathExists=%h/.config/leftafewthingsout/coordinator_secret.txt
+StartLimitIntervalSec=300
+StartLimitBurst=10
 
 [Service]
-ExecStart=%h/.local/bin/lafto-hub --bind 127.0.0.1 --port 7420
+Environment=LAFTO_HUB_BIND=127.0.0.1
+Environment=LAFTO_HUB_PORT=7420
+Environment=IROH_HUB_DATA_DIR=%h/oma_work
+Environment=IROH_COORDINATOR_SECRET_FILE=%h/.config/leftafewthingsout/coordinator_secret.txt
+EnvironmentFile=-%h/.config/leftafewthingsout/hub.env
+ExecStart=%h/.local/bin/lafto-hub --bind ${LAFTO_HUB_BIND} --port ${LAFTO_HUB_PORT}
+StandardOutput=journal
+StandardError=journal
+MemoryMax=2G
 UMask=0077
 NoNewPrivileges=yes
 Restart=on-failure

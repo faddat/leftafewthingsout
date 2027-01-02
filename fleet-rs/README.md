@@ -1,8 +1,30 @@
-# Private Iroh connections
+# Private Iroh connections and fleet status
 
 Build with `cargo build --release --manifest-path fleet-rs/Cargo.toml`. Put
 `fleet-rs/target/release/lts-fleet` and `dumbpipe` on PATH. Keep the foreground
 process running for the lifetime of the connection. No ticket is stored in Git.
+
+## Unified fleet status
+
+Inspect hub health and connected peers in one terminal table (or machine-readable
+JSON) without SSH:
+
+```sh
+lts-fleet status [--hub http://127.0.0.1:7420] [--json]
+```
+
+- `--hub URL` defaults to `http://127.0.0.1:7420` (loopback HTTP only; credentials
+  and non-loopback URLs are rejected).
+- Queries `/health` and prints hub status (`OK` / `DEGRADED`), version, transport,
+  active vs. stale/offline peer counts, hub-pruned stale peer count, and a
+  per-peer table.
+- **Stale-peer flagging**: Peers are flagged stale/offline when their heartbeat
+  age exceeds `300s`, when the hub marks `stale: true` or `status: "stale"` /
+  `"offline"`, or when included in `stale_peers_pruned`.
+- `--json` emits the sanitized `/health` payload with an attached `fleet_status`
+  summary (`stale_or_offline_peers`, `stale_peers_pruned`,
+  `stale_threshold_seconds: 300`, `stale_peer_names`). Any accidentally leaked
+  Iroh tickets or API tokens are redacted before printing.
 
 ## Worker
 

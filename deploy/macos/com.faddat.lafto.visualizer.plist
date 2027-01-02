@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.faddat.lafto.visualizer</string>
+
+	<key>ProgramArguments</key>
+	<array>
+		<string>__HOME__/.local/bin/swarm-visualizer</string>
+		<string>--port</string>
+		<string>7431</string>
+	</array>
+
+	<key>WorkingDirectory</key>
+	<string>__HOME__/Library/Application Support/leftafewthingsout</string>
+
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>__HOME__</string>
+		<key>LTS_HUB_PORT</key>
+		<string>7420</string>
+		<key>SWARM_VIS_DIR</key>
+		<string>__HOME__/Library/Application Support/leftafewthingsout/visualizer</string>
+		<key>PATH</key>
+		<string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+	</dict>
+
+	<key>RunAtLoad</key>
+	<true/>
+
+	<key>KeepAlive</key>
+	<true/>
+
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+
+	<key>ProcessType</key>
+	<string>Background</string>
+
+	<!-- Octal 0077 (decimal 63): private owner-only files and logs -->
+	<key>Umask</key>
+	<integer>63</integer>
+
+	<key>StandardOutPath</key>
+	<string>__HOME__/Library/Logs/leftafewthingsout/visualizer.out.log</string>
+
+	<key>StandardErrorPath</key>
+	<string>__HOME__/Library/Logs/leftafewthingsout/visualizer.err.log</string>
+</dict>
+</plist>

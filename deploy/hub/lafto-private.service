@@ -4,16 +4,23 @@ Wants=lafto-hub.service
 After=lafto-hub.service network-online.target iroh-private-hub-v2.service
 Conflicts=iroh-private-hub-v2.service
 ConditionPathExists=%h/.config/leftafewthingsout/hub-v2.env
+StartLimitIntervalSec=300
+StartLimitBurst=10
 
 [Service]
+Environment=LAFTO_HUB_BIND=127.0.0.1
+Environment=LAFTO_HUB_PORT=7420
+EnvironmentFile=-%h/.config/leftafewthingsout/hub.env
 EnvironmentFile=%h/.config/leftafewthingsout/hub-v2.env
-ExecStart=%h/.local/bin/dumbpipe listen-tcp --host 127.0.0.1:7420
+ExecStart=%h/.local/bin/dumbpipe listen-tcp --host ${LAFTO_HUB_BIND}:${LAFTO_HUB_PORT}
+# Output stays suppressed because dumbpipe can print the private Iroh ticket on startup.
 StandardOutput=null
 StandardError=null
+MemoryMax=512M
 UMask=0077
 NoNewPrivileges=yes
 Restart=always
-RestartSec=10
+RestartSec=5
 
 [Install]
 WantedBy=default.target

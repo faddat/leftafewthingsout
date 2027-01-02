@@ -11,10 +11,31 @@ Open `http://127.0.0.1:7430/`. The server binds only to loopback; `--port`
 changes the port. Stop it with Ctrl-C. With dependencies already cached, add
 `--offline` to the build command.
 
-The page refreshes every 30 seconds. Use its pause/refresh controls, or append
-`?live=0` to pause automatic page reloads. `?period=week` selects weekly standings;
-the default is all-time. `/api/telemetry` and `/api/state` return the same JSON.
-Pausing the page does not stop workers or the server's public-feed refreshes.
+## Live updates, endpoints, and responsive UI
+
+- **Live SSE updates (`GET /api/events`)**: In live mode, the UI connects via
+  `EventSource("/api/events")` (`text/event-stream`) to stream real-time status
+  and telemetry updates without full-page reloads (with a `<noscript>` fallback
+  and 30-second periodic refresh). Use the pause/refresh controls or append
+  `?live=0` to disable automatic SSE/reloads. `?period=week` selects weekly
+  standings (default: all-time). Pausing the page does not stop workers or the
+  server's public-feed refreshes.
+- **JSON endpoints**:
+  - `GET /api/status` — compact summary JSON containing the four status badge
+    counts (`badges`), `dead_man_threshold_seconds` (`300`), and
+    `dead_man_alert` (`active`, `stale_peers`).
+  - `GET /api/telemetry` and `GET /api/state` — full dashboard telemetry JSON.
+- **Responsive dark/light UI**: Mobile-responsive layout with automatic
+  `@media (prefers-color-scheme: dark)` and `@media (prefers-color-scheme: light)`
+  themes.
+- **Four status badges**: Header badges track distinct counts for:
+  1. **Active Workers** advancing cursors
+  2. **Stale / Offline Peers**
+  3. **Unverified Screening Candidates**
+  4. **Verified Left to Solve Receipts**
+- **Dead-man peer alert banner (`>300s`)**: Whenever any known peer's heartbeat
+  age strictly exceeds `300` seconds, the assertive `DEAD-MAN PEER ALERT` banner
+  (`#deadManBanner`, `role="alert"`) surfaces the silent peer(s) and their age.
 
 ## Paths and overrides
 
@@ -44,7 +65,7 @@ cannot be read. `HOME` selects the local worker transcript root under
 `.gemini/antigravity-cli/brain`. `CARGO_HOME` is Cargo's optional build-cache
 location; it does not change dashboard data paths.
 
-The Iroh HTTP endpoint is currently fixed at `http://127.0.0.1:7420`.
+The Iroh HTTP endpoint uses `http://127.0.0.1:<LTS_HUB_PORT>` (default `7420`).
 The dashboard reads its health and public leaderboard and periodically sends a
 Mac heartbeat while telemetry is requested. Public site standings/statistics are
 fetched independently from `https://lefttosolve.com/` every 180 seconds.

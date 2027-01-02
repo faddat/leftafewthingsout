@@ -3,17 +3,28 @@ Description=Jacob Intel OpenCL screening
 Wants=lts-jacob-hub.service
 After=lts-jacob-hub.service lts-jacob-gpu.service
 Conflicts=lts-jacob-gpu.service
+StartLimitIntervalSec=300
+StartLimitBurst=10
 
 [Service]
-Environment=LD_LIBRARY_PATH=%h/.local/share/lts-jacob/intel-v26/lib
-Environment=OCL_ICD_VENDORS=%h/.local/share/lts-jacob/intel-v26/vendors
-Environment=LTS_PEER=jacob-asrock-z690mitx-gpu
+Environment=LTS_HUB_HOST=127.0.0.1
+Environment=LTS_HUB_PORT=7420
+Environment=LTS_OPENCL_LIB_DIR=%h/.local/share/lts-jacob/intel-v26/lib
+Environment=LTS_OPENCL_ICD_DIR=%h/.local/share/lts-jacob/intel-v26/vendors
+Environment=LTS_GPU_PEER=jacob-asrock-z690mitx-gpu
 Environment=LTS_GPU_BATCH=16384
-Environment=LTS_SPAN=50000000
-Environment=LTS_STATE=%h/.local/share/lts-jacob/gpu-state
-ExecStart=%h/.local/share/lts-jacob/bin/lts-gpu run
+Environment=LTS_GPU_SPAN=50000000
+Environment=LTS_GPU_STATE=%h/.local/share/lts-jacob/gpu-state
+Environment=LTS_HARD_TEMP_C=85
+EnvironmentFile=-%h/.config/leftafewthingsout/jacob.env
+ExecStart=/usr/bin/env LD_LIBRARY_PATH=${LTS_OPENCL_LIB_DIR} OCL_ICD_VENDORS=${LTS_OPENCL_ICD_DIR} LTS_HUB=http://${LTS_HUB_HOST}:${LTS_HUB_PORT} LTS_PEER=${LTS_GPU_PEER} LTS_SPAN=${LTS_GPU_SPAN} LTS_STATE=${LTS_GPU_STATE} %h/.local/share/lts-jacob/bin/lts-gpu run
+StandardOutput=journal
+StandardError=journal
+MemoryMax=4G
 Restart=on-failure
-RestartSec=30
+RestartSec=5
 UMask=0077
+NoNewPrivileges=yes
+
 [Install]
 WantedBy=default.target

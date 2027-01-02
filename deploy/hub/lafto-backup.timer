@@ -1,0 +1,11 @@
+[Unit]
+Description=Scheduled LeftAFewThingsOut hub state backup
+
+[Timer]
+OnCalendar=*-*-* 00/6:00:00
+RandomizedDelaySec=5m
+Persistent=true
+Unit=lafto-backup.service
+
+[Install]
+WantedBy=timers.target

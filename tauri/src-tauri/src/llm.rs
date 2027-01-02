@@ -9,8 +9,8 @@
 //! Security invariant: credentials live in the OS keychain ([`crate::secrets`]) and are only
 //! ever sent to the provider's own endpoint — never to the hub, never into a log line.
 
-use std::collections::HashSet;
-use std::time::Duration;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -226,23 +226,26 @@ pub fn has_sorry_before_main(stmt: &str) -> bool {
 }
 
 fn without_thinking(raw: &str) -> std::borrow::Cow<'_, str> {
-    let Some(first) = raw.find("<think>") else { return std::borrow::Cow::Borrowed(raw); };
-    let mut output = Vec::with_capacity(raw.len());
-    output.extend_from_slice(raw[..first].as_bytes());
-    let mut cursor = first;
-    while cursor < raw.len() {
-        output.push(raw.as_bytes()[cursor]);
-        cursor += 1;
-        if output.ends_with(b"<think>") {
+    let Some(first) = raw.find("<think>") else {
+        return std::borrow::Cow::Borrowed(raw);
+    };
+    let mut output = String::with_capacity(raw.len());
+    output.push_str(&raw[..first]);
+    let mut rest = &raw[first..];
+    while let Some(ch) = rest.chars().next() {
+        output.push(ch);
+        rest = &rest[ch.len_utf8()..];
+        if output.ends_with("<think>") {
             output.truncate(output.len() - "<think>".len());
-            // The ASCII closing delimiter always ends on a UTF-8 boundary.
-            // Checking the output suffix also preserves tags formed across a
+            // Checking the output suffix also catches tags formed across a
             // removed block, e.g. <thi<think>...</think>nk>...</think>.
-            let Some(end) = raw[cursor..].find("</think>") else { break; };
-            cursor += end + "</think>".len();
+            let Some(end) = rest.find("</think>") else {
+                break;
+            };
+            rest = &rest[end + "</think>".len()..];
         }
     }
-    std::borrow::Cow::Owned(String::from_utf8(output).expect("removing ASCII-delimited blocks preserves UTF-8"))
+    std::borrow::Cow::Owned(output)
 }
 
 /// Pull the Lean 4 file out of a model reply, or `None` when the model declined / cheated.
@@ -452,6 +455,275 @@ pub fn resolve_route(
 }
 
 const FREE_OPENROUTER_ENDPOINT: &str = "https://openrouter.ai/api/v1/chat/completions";
+const OPENROUTER_MODELS_ENDPOINT: &str = "https://openrouter.ai/api/v1/models";
+pub const FREE_PRICING_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
+const FREE_PRICING_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_MODELS_CATALOG_BODY_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelPricing {
+    pub prompt: String,
+    pub completion: String,
+    pub request: Option<String>,
+}
+
+impl ModelPricing {
+    pub fn is_free(&self) -> bool {
+        is_zero_price_str(&self.prompt)
+            && is_zero_price_str(&self.completion)
+            && self.request.as_deref().is_none_or(is_zero_price_str)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FreeVerificationOutcome {
+    /// Verified `prompt == "0"` and `completion == "0"` from live OpenRouter metadata.
+    VerifiedLive,
+    /// Verified `prompt == "0"` and `completion == "0"` from the in-memory TTL cache.
+    VerifiedCached,
+    /// Live OpenRouter pricing metadata could not be fetched; fell back to static
+    /// `openrouter/free` / `:free` suffix validation (paired with `max_price: 0`).
+    OfflineFallback,
+}
+
+#[derive(Clone, Debug)]
+struct CachedPricingCatalog {
+    models: HashMap<String, Option<ModelPricing>>,
+    fetched_at: Instant,
+}
+
+struct FreePricingCache {
+    ttl: Duration,
+    inner: std::sync::Mutex<Option<CachedPricingCatalog>>,
+}
+
+impl FreePricingCache {
+    fn new(ttl: Duration) -> Self {
+        Self {
+            ttl,
+            inner: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn check_cached(
+        &self,
+        model: &str,
+        now: Instant,
+    ) -> Option<Result<FreeVerificationOutcome, String>> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = guard.as_ref()?;
+        if !now
+            .checked_duration_since(entry.fetched_at)
+            .is_some_and(|age| age < self.ttl)
+        {
+            return None;
+        }
+        Some(validate_model_against_catalog(
+            model,
+            &entry.models,
+            FreeVerificationOutcome::VerifiedCached,
+        ))
+    }
+
+    fn store(&self, models: HashMap<String, Option<ModelPricing>>, now: Instant) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(CachedPricingCatalog {
+            models,
+            fetched_at: now,
+        });
+    }
+}
+
+fn global_free_pricing_cache() -> &'static FreePricingCache {
+    static CACHE: std::sync::OnceLock<FreePricingCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| FreePricingCache::new(FREE_PRICING_CACHE_TTL))
+}
+
+fn price_field_to_string(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::String(s) => Some(s.trim().to_string()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn is_zero_price_str(s: &str) -> bool {
+    let s = s.trim();
+    let mut saw_zero = false;
+    let mut dots = 0u8;
+    for b in s.bytes() {
+        match b {
+            b'0' => saw_zero = true,
+            b'.' => {
+                dots += 1;
+                if dots > 1 {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    saw_zero
+}
+
+fn parse_openrouter_models_pricing(
+    body: &serde_json::Value,
+) -> Result<HashMap<String, Option<ModelPricing>>, String> {
+    let entries = body["data"]
+        .as_array()
+        .filter(|arr| !arr.is_empty())
+        .ok_or_else(|| "OpenRouter models payload missing non-empty data array".to_string())?;
+    let mut map = HashMap::with_capacity(entries.len());
+    for entry in entries {
+        let Some(id) = entry["id"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let pricing = entry.get("pricing").and_then(|p| {
+            let obj = p.as_object()?;
+            let prompt = price_field_to_string(obj.get("prompt")?)?;
+            let completion = price_field_to_string(obj.get("completion")?)?;
+            let request = match obj.get("request") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some(price_field_to_string(v)?),
+            };
+            Some(ModelPricing {
+                prompt,
+                completion,
+                request,
+            })
+        });
+        map.insert(id.to_string(), pricing);
+    }
+    if map.is_empty() {
+        return Err("OpenRouter models payload contained no model entries".into());
+    }
+    Ok(map)
+}
+
+fn validate_model_against_catalog(
+    model: &str,
+    catalog: &HashMap<String, Option<ModelPricing>>,
+    success: FreeVerificationOutcome,
+) -> Result<FreeVerificationOutcome, String> {
+    if !free_model_id(model) {
+        return Err(format!(
+            "Free mode requires openrouter/free or an exact :free model ID (got `{model}`)"
+        ));
+    }
+    match catalog.get(model) {
+        Some(Some(pricing)) if pricing.is_free() => Ok(success),
+        Some(Some(pricing)) => {
+            let req_note = pricing
+                .request
+                .as_deref()
+                .map(|r| format!(", request={r}"))
+                .unwrap_or_default();
+            Err(format!(
+                "Refusing free-only request for OpenRouter model `{model}`: live pricing is non-zero (prompt={}, completion={}{req_note})",
+                pricing.prompt, pricing.completion
+            ))
+        }
+        Some(None) => Err(format!(
+            "Refusing free-only request for OpenRouter model `{model}`: live pricing metadata is missing or invalid"
+        )),
+        None if model == "openrouter/free" => Ok(success),
+        None => Err(format!(
+            "Refusing free-only request for OpenRouter model `{model}`: model not found in live OpenRouter pricing catalog"
+        )),
+    }
+}
+
+async fn fetch_openrouter_models_pricing(
+    client: &reqwest::Client,
+    models_url: &str,
+) -> Result<HashMap<String, Option<ModelPricing>>, String> {
+    let response = client
+        .get(models_url)
+        .timeout(FREE_PRICING_FETCH_TIMEOUT)
+        .send()
+        .await
+        .map_err(provider_transport_error)?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "OpenRouter models HTTP {}",
+            response.status().as_u16()
+        ));
+    }
+    let bytes = bounded_body(response, MAX_MODELS_CATALOG_BODY_BYTES)
+        .await
+        .map_err(|error| match error {
+            BodyReadError::TooLarge => "OpenRouter models response exceeds 8 MiB limit".into(),
+            BodyReadError::Transport(error) => provider_transport_error(error),
+        })?;
+    let json: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|_| "OpenRouter models returned invalid JSON".to_string())?;
+    parse_openrouter_models_pricing(&json)
+}
+
+async fn verify_free_model_with_fetcher<F, Fut>(
+    model: &str,
+    cache: &FreePricingCache,
+    now: Instant,
+    fetch: F,
+) -> Result<FreeVerificationOutcome, String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<HashMap<String, Option<ModelPricing>>, String>>,
+{
+    if !free_model_id(model) {
+        return Err(format!(
+            "Free mode requires openrouter/free or an exact :free model ID (got `{model}`)"
+        ));
+    }
+    if let Some(cached) = cache.check_cached(model, now) {
+        return cached;
+    }
+    match fetch().await {
+        Ok(catalog) => {
+            let verdict = validate_model_against_catalog(
+                model,
+                &catalog,
+                FreeVerificationOutcome::VerifiedLive,
+            );
+            cache.store(catalog, now);
+            verdict
+        }
+        Err(_) => {
+            // Clean offline fallback: `free_model_id(model)` already verified exact
+            // `openrouter/free` or `owner/name:free` syntax, and `enforce_free_request`
+            // pins `allow_fallbacks: false` and `max_price: 0`.
+            Ok(FreeVerificationOutcome::OfflineFallback)
+        }
+    }
+}
+
+async fn verify_free_model_with_cache(
+    model: &str,
+    cache: &FreePricingCache,
+    client: &reqwest::Client,
+    models_url: &str,
+    now: Instant,
+) -> Result<FreeVerificationOutcome, String> {
+    verify_free_model_with_fetcher(model, cache, now, || {
+        fetch_openrouter_models_pricing(client, models_url)
+    })
+    .await
+}
+
+/// Verify that an OpenRouter free-tier model currently advertises zero prompt and
+/// completion pricing, backed by a 15-minute in-memory TTL cache with offline fallback
+/// to static `openrouter/free` / `:free` validation.
+pub async fn verify_free_model_pricing(model: &str) -> Result<FreeVerificationOutcome, String> {
+    let client = provider_http_client()?;
+    verify_free_model_with_cache(
+        model,
+        global_free_pricing_cache(),
+        client,
+        OPENROUTER_MODELS_ENDPOINT,
+        Instant::now(),
+    )
+    .await
+}
 
 fn free_model_id(model: &str) -> bool {
     if model == "openrouter/free" {
@@ -613,23 +885,40 @@ pub struct LlmAttemptResult {
     pub model: String,
 }
 
+pub fn try_http_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .user_agent(concat!("leftafewthingsout-tauri/", env!("CARGO_PKG_VERSION")))
+                .timeout(Duration::from_secs(180))
+                .build()
+                .map_err(|_| "Failed to initialize HTTP client".to_string())
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
 pub fn http_client() -> &'static reqwest::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .user_agent(concat!("leftafewthingsout-tauri/", env!("CARGO_PKG_VERSION")))
-            .timeout(Duration::from_secs(180))
-            .build()
-            .expect("reqwest client")
+    try_http_client().unwrap_or_else(|_| {
+        static FALLBACK: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+        FALLBACK.get_or_init(reqwest::Client::default)
     })
 }
 
 // Credential-bearing requests use a separate shared pool: redirects must not
 // carry custom API-key headers to a different endpoint. Public intake keeps
 // its existing redirect behavior through http_client().
-fn provider_http_client() -> &'static reqwest::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    CLIENT.get_or_init(|| provider_client_builder().build().expect("provider HTTP client"))
+fn provider_http_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            provider_client_builder()
+                .build()
+                .map_err(|_| "Failed to initialize provider HTTP client".to_string())
+        })
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 fn provider_client_builder() -> reqwest::ClientBuilder {
@@ -777,11 +1066,34 @@ pub async fn run_free_smoke(
     credential: &str,
 ) -> Result<SmokeResult, String> {
     let route = free_route(account, credential)?;
-    smoke_with_client(&route, true, provider_http_client()).await
+    let client = provider_http_client()?;
+    verify_free_model_with_cache(
+        &route.model,
+        global_free_pricing_cache(),
+        client,
+        OPENROUTER_MODELS_ENDPOINT,
+        Instant::now(),
+    )
+    .await?;
+    smoke_with_client(&route, true, client).await
 }
 
 pub async fn run_llm_smoke(route: &LlmRoute, allow_spend: bool) -> Result<SmokeResult, String> {
-    smoke_with_client(route, allow_spend, provider_http_client()).await
+    if !allow_spend {
+        return Err("Smoke requires explicit --allow-spend; provider charges may apply".into());
+    }
+    let client = provider_http_client()?;
+    if is_free_route(route) {
+        verify_free_model_with_cache(
+            &route.model,
+            global_free_pricing_cache(),
+            client,
+            OPENROUTER_MODELS_ENDPOINT,
+            Instant::now(),
+        )
+        .await?;
+    }
+    smoke_with_client(route, allow_spend, client).await
 }
 
 async fn smoke_with_client(
@@ -822,9 +1134,47 @@ pub async fn run_llm_attempt(
     problem: &ProblemCandidate,
     repair: Option<&RepairContext>,
 ) -> LlmAttemptResult {
+    let client = match provider_http_client() {
+        Ok(client) => client,
+        Err(error) => {
+            let label = format!("{}/{}", route.provider_id, route.model);
+            return LlmAttemptResult {
+                problem_id: problem.id.clone(),
+                liquid_points: problem.liquid_points,
+                status: AttemptStatus::Error,
+                lean_proof: None,
+                tokens_used: 0,
+                summary: format!("LLM error ({label}) on {}: {error}", problem.id),
+                provider_id: route.provider_id.clone(),
+                model: route.model.clone(),
+            };
+        }
+    };
+    let free_guard = is_free_route(route)
+        .then_some((global_free_pricing_cache(), OPENROUTER_MODELS_ENDPOINT));
+    run_llm_attempt_with_client(route, problem, repair, client, free_guard).await
+}
+
+async fn run_llm_attempt_with_client(
+    route: &LlmRoute,
+    problem: &ProblemCandidate,
+    repair: Option<&RepairContext>,
+    client: &reqwest::Client,
+    free_guard: Option<(&FreePricingCache, &str)>,
+) -> LlmAttemptResult {
     let user_prompt = build_prover_user_prompt(problem, repair);
     let label = format!("{}/{}", route.provider_id, route.model);
     let result = async {
+        if let Some((cache, models_url)) = free_guard {
+            verify_free_model_with_cache(
+                &route.model,
+                cache,
+                client,
+                models_url,
+                Instant::now(),
+            )
+            .await?;
+        }
         let mut body = match route.wire {
             Wire::Anthropic =>
                 serde_json::json!({
@@ -849,7 +1199,7 @@ pub async fn run_llm_attempt(
                 }),
         };
         enforce_free_request(route, &mut body);
-        let mut req = provider_http_client().post(&route.endpoint).json(&body);
+        let mut req = client.post(&route.endpoint).json(&body);
         for (k, v) in &route.headers {
             if !k.eq_ignore_ascii_case("content-type") {
                 req = req.header(k.as_str(), v.as_str());
@@ -943,8 +1293,9 @@ const PROOFS_BASE: &str = "https://raw.githubusercontent.com/lefttosolve2/open-m
 
 /// Next fresh (404-verified) compact open root, or `None` when the lists are exhausted.
 pub async fn fetch_next_compact_root(skip: &mut HashSet<String>) -> Option<ProblemCandidate> {
+    let Ok(client) = try_http_client() else { return None };
     for url in ROOT_QUERIES {
-        let Ok(resp) = http_client().get(*url).header("User-Agent", "leftafewthingsout-tauri/2.0").send().await else { continue };
+        let Ok(resp) = client.get(*url).header("User-Agent", "leftafewthingsout-tauri/2.0").send().await else { continue };
         if !resp.status().is_success() {
             continue;
         }
@@ -959,7 +1310,7 @@ pub async fn fetch_next_compact_root(skip: &mut HashSet<String>) -> Option<Probl
             if !(pid.starts_with("mo-") || pid.starts_with("mse-") || pid.starts_with("arxiv-") || pid.starts_with("oeis-")) {
                 continue;
             }
-            let Ok(head) = http_client().head(format!("{PROOFS_BASE}/{pid}.lean")).send().await else { return None };
+            let Ok(head) = client.head(format!("{PROOFS_BASE}/{pid}.lean")).send().await else { return None };
             if head.status().as_u16() != 404 {
                 // A transient 429/5xx or permission failure does not establish
                 // that this problem already has a proof. Leave it retryable
@@ -970,7 +1321,7 @@ pub async fn fetch_next_compact_root(skip: &mut HashSet<String>) -> Option<Probl
                 }
                 return None;
             }
-            let Ok(stmt_resp) = http_client().get(format!("{STATEMENTS_BASE}/{pid}.lean")).send().await else { continue };
+            let Ok(stmt_resp) = client.get(format!("{STATEMENTS_BASE}/{pid}.lean")).send().await else { continue };
             if !stmt_resp.status().is_success() {
                 continue;
             }
@@ -1542,6 +1893,292 @@ mod tests {
             }
         }
         assert!(n >= 340, "only {n} catalog routes resolved ({placeholders} placeholders)");
+    }
+
+    #[test]
+    fn free_pricing_validation_accepts_zero_and_rejects_nonzero_or_missing() {
+        let payload = serde_json::json!({
+            "data": [
+                {"id": "qwen/qwen3-4b:free", "pricing": {"prompt": "0", "completion": "0"}},
+                {"id": "deepseek/deepseek-r1:free", "pricing": {"prompt": "0.0", "completion": "0.00", "request": "0"}},
+                {"id": "meta/llama-3:free", "pricing": {"prompt": 0, "completion": 0, "request": null}},
+                {"id": "vendor/paid-prompt:free", "pricing": {"prompt": "0.000001", "completion": "0"}},
+                {"id": "vendor/paid-completion:free", "pricing": {"prompt": "0", "completion": "0.000002"}},
+                {"id": "vendor/paid-request:free", "pricing": {"prompt": "0", "completion": "0", "request": "0.01"}},
+                {"id": "vendor/dynamic-sentinel:free", "pricing": {"prompt": "-1", "completion": "-1"}},
+                {"id": "vendor/tiny-nonzero:free", "pricing": {"prompt": "0.0000000000000000000000000000000000001", "completion": "0"}},
+                {"id": "vendor/missing-pricing:free"},
+                {"id": "vendor/missing-completion:free", "pricing": {"prompt": "0"}},
+                {"id": "paid/model", "pricing": {"prompt": "0", "completion": "0"}}
+            ]
+        });
+        let catalog = parse_openrouter_models_pricing(&payload).unwrap();
+
+        for free_id in [
+            "qwen/qwen3-4b:free",
+            "deepseek/deepseek-r1:free",
+            "meta/llama-3:free",
+            // Meta-router alias absent from `data` still passes (backed by max_price: 0).
+            "openrouter/free",
+        ] {
+            assert_eq!(
+                validate_model_against_catalog(
+                    free_id,
+                    &catalog,
+                    FreeVerificationOutcome::VerifiedLive,
+                ),
+                Ok(FreeVerificationOutcome::VerifiedLive),
+                "expected free model `{free_id}` to pass",
+            );
+        }
+
+        for rejected_id in [
+            "vendor/paid-prompt:free",
+            "vendor/paid-completion:free",
+            "vendor/paid-request:free",
+            "vendor/dynamic-sentinel:free",
+            "vendor/tiny-nonzero:free",
+            "vendor/missing-pricing:free",
+            "vendor/missing-completion:free",
+            "vendor/not-in-catalog:free",
+            "paid/model",
+            "openrouter/auto",
+        ] {
+            assert!(
+                validate_model_against_catalog(
+                    rejected_id,
+                    &catalog,
+                    FreeVerificationOutcome::VerifiedLive,
+                )
+                .is_err(),
+                "expected model `{rejected_id}` to be rejected",
+            );
+        }
+
+        // If openrouter/free IS present in the catalog with non-zero pricing, reject it.
+        let paid_router = serde_json::json!({
+            "data": [
+                {"id": "openrouter/free", "pricing": {"prompt": "0.0001", "completion": "0"}}
+            ]
+        });
+        let paid_router_catalog = parse_openrouter_models_pricing(&paid_router).unwrap();
+        assert!(validate_model_against_catalog(
+            "openrouter/free",
+            &paid_router_catalog,
+            FreeVerificationOutcome::VerifiedLive,
+        )
+        .is_err());
+
+        // Empty or malformed catalog payloads fail parsing cleanly.
+        assert!(parse_openrouter_models_pricing(&serde_json::json!({"data": []})).is_err());
+        assert!(parse_openrouter_models_pricing(&serde_json::json!({})).is_err());
+    }
+
+    #[tokio::test]
+    async fn free_pricing_ttl_cache_hits_then_expires_and_revalidates() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let cache = FreePricingCache::new(FREE_PRICING_CACHE_TTL);
+        let fetches = AtomicUsize::new(0);
+        let t0 = Instant::now();
+
+        let initial_payload = serde_json::json!({
+            "data": [
+                {"id": "qwen/qwen3-4b:free", "pricing": {"prompt": "0", "completion": "0"}},
+                {"id": "vendor/paid:free", "pricing": {"prompt": "0.000001", "completion": "0"}}
+            ]
+        });
+        let updated_payload = serde_json::json!({
+            "data": [
+                {"id": "qwen/qwen3-4b:free", "pricing": {"prompt": "0.000002", "completion": "0.000006"}},
+                {"id": "vendor/paid:free", "pricing": {"prompt": "0", "completion": "0"}}
+            ]
+        });
+
+        // Cold cache: live fetch succeeds and caches pricing.
+        let first = verify_free_model_with_fetcher("qwen/qwen3-4b:free", &cache, t0, || async {
+            fetches.fetch_add(1, Ordering::SeqCst);
+            parse_openrouter_models_pricing(&initial_payload)
+        })
+        .await;
+        assert_eq!(first, Ok(FreeVerificationOutcome::VerifiedLive));
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+
+        // Within TTL (14m < 15m): cache hit, zero extra fetches.
+        let t_hit = t0 + Duration::from_secs(14 * 60);
+        let second = verify_free_model_with_fetcher("qwen/qwen3-4b:free", &cache, t_hit, || async {
+            fetches.fetch_add(1, Ordering::SeqCst);
+            Err("fetcher must not be called on cache hit".into())
+        })
+        .await;
+        assert_eq!(second, Ok(FreeVerificationOutcome::VerifiedCached));
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+
+        // Paid model in the same cached catalog is rejected without re-fetching.
+        let cached_paid = verify_free_model_with_fetcher("vendor/paid:free", &cache, t_hit, || async {
+            fetches.fetch_add(1, Ordering::SeqCst);
+            Err("fetcher must not be called on cache hit".into())
+        })
+        .await;
+        assert!(cached_paid.is_err());
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+
+        // At TTL boundary (15m): cache expired, refetches and catches price flip to paid.
+        let t_expired = t0 + FREE_PRICING_CACHE_TTL;
+        let after_expiry =
+            verify_free_model_with_fetcher("qwen/qwen3-4b:free", &cache, t_expired, || async {
+                fetches.fetch_add(1, Ordering::SeqCst);
+                parse_openrouter_models_pricing(&updated_payload)
+            })
+            .await;
+        let err = after_expiry.unwrap_err();
+        assert!(err.contains("non-zero"), "unexpected error: {err}");
+        assert_eq!(fetches.load(Ordering::SeqCst), 2);
+
+        // Refreshed catalog is now cached for the next 15m window.
+        let t_post_refresh = t_expired + Duration::from_secs(60);
+        let now_free =
+            verify_free_model_with_fetcher("vendor/paid:free", &cache, t_post_refresh, || async {
+                fetches.fetch_add(1, Ordering::SeqCst);
+                Err("fetcher must not be called after refresh".into())
+            })
+            .await;
+        assert_eq!(now_free, Ok(FreeVerificationOutcome::VerifiedCached));
+        assert_eq!(fetches.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn free_pricing_offline_fallback_respects_static_free_model_rules() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let cache = FreePricingCache::new(FREE_PRICING_CACHE_TTL);
+        let now = Instant::now();
+        let fetches = AtomicUsize::new(0);
+
+        for model in ["openrouter/free", "qwen/qwen3-4b:free"] {
+            let outcome = verify_free_model_with_fetcher(model, &cache, now, || async {
+                fetches.fetch_add(1, Ordering::SeqCst);
+                Err("offline".into())
+            })
+            .await;
+            assert_eq!(outcome, Ok(FreeVerificationOutcome::OfflineFallback));
+        }
+        assert_eq!(fetches.load(Ordering::SeqCst), 2);
+
+        // Non-free model IDs are rejected immediately without even calling the fetcher.
+        for model in ["openai/gpt-4o", "openrouter/auto", "qwen/qwen3:FREE"] {
+            let outcome = verify_free_model_with_fetcher(model, &cache, now, || async {
+                fetches.fetch_add(1, Ordering::SeqCst);
+                Ok(HashMap::new())
+            })
+            .await;
+            assert!(outcome.is_err());
+        }
+        assert_eq!(fetches.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn free_pricing_live_http_guard_blocks_paid_and_allows_free_attempts() {
+        let client = provider_client_builder().no_proxy().build().unwrap();
+        let problem = ProblemCandidate {
+            id: "mo-free-guard".into(),
+            liquid_points: 10.0,
+            statement: "theorem main : True := by sorry".into(),
+            code_lines: 1,
+        };
+
+        // 1) Paid pricing payload blocks request before touching completions endpoint.
+        let paid_models_body = serde_json::json!({
+            "data": [
+                {"id": "qwen/qwen3-4b:free", "pricing": {"prompt": "0.000005", "completion": "0"}}
+            ]
+        })
+        .to_string();
+        let (models_url, models_server) = loopback_response(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{paid_models_body}",
+                paid_models_body.len()
+            )
+            .into_bytes(),
+        );
+        let unused_completions = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        unused_completions.set_nonblocking(true).unwrap();
+        let paid_route = LlmRoute {
+            provider_id: "openrouter".into(),
+            provider_name: "OpenRouter".into(),
+            wire: Wire::OpenAiCompat,
+            model: "qwen/qwen3-4b:free".into(),
+            endpoint: format!("http://{}", unused_completions.local_addr().unwrap()),
+            headers: vec![("content-type".into(), "application/json".into())],
+        };
+        let paid_cache = FreePricingCache::new(FREE_PRICING_CACHE_TTL);
+        let paid_res = run_llm_attempt_with_client(
+            &paid_route,
+            &problem,
+            None,
+            &client,
+            Some((&paid_cache, &models_url)),
+        )
+        .await;
+        models_server.join().unwrap();
+        assert_eq!(paid_res.status, AttemptStatus::Error);
+        assert!(paid_res.summary.contains("non-zero"), "summary: {}", paid_res.summary);
+        assert_eq!(
+            unused_completions.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+
+        // 2) Zero pricing payload allows attempt and caches result across a second call.
+        let free_models_body = serde_json::json!({
+            "data": [
+                {"id": "qwen/qwen3-4b:free", "pricing": {"prompt": "0", "completion": "0"}}
+            ]
+        })
+        .to_string();
+        let (free_models_url, free_models_server) = loopback_response(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{free_models_body}",
+                free_models_body.len()
+            )
+            .into_bytes(),
+        );
+        let completion_body = serde_json::json!({
+            "choices": [{"message": {"content": "```lean\ntheorem main : True := by trivial\n```"}}],
+            "usage": {"total_tokens": 12}
+        })
+        .to_string();
+        let (comp_url, comp_server) = loopback_response(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{completion_body}",
+                completion_body.len()
+            )
+            .into_bytes(),
+        );
+        let free_cache = FreePricingCache::new(FREE_PRICING_CACHE_TTL);
+        let ok_route = LlmRoute {
+            provider_id: "openrouter".into(),
+            provider_name: "OpenRouter".into(),
+            wire: Wire::OpenAiCompat,
+            model: "qwen/qwen3-4b:free".into(),
+            endpoint: comp_url,
+            headers: vec![("content-type".into(), "application/json".into())],
+        };
+        let ok_res = run_llm_attempt_with_client(
+            &ok_route,
+            &problem,
+            None,
+            &client,
+            Some((&free_cache, &free_models_url)),
+        )
+        .await;
+        free_models_server.join().unwrap();
+        comp_server.join().unwrap();
+        assert_eq!(ok_res.status, AttemptStatus::Drafted);
+        assert_eq!(
+            ok_res.lean_proof.as_deref(),
+            Some("theorem main : True := by trivial")
+        );
+        assert_eq!(ok_res.tokens_used, 12);
     }
 
     fn header(r: &LlmRoute, name: &str) -> String {

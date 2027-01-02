@@ -1,0 +1,29 @@
+# Example systemd-journald drop-in for LeftAFewThingsOut hub and worker hosts.
+# Caps journal storage so unattended long-running services cannot fill NVMe disks.
+#
+# Install on the host (root-owned, mode 0644) and restart journald:
+#   sudo install -D -m 0644 journald-lafto.conf.example /etc/systemd/journald.conf.d/99-lafto.conf
+#   sudo systemctl restart systemd-journald
+#
+# Verify effective configuration and disk usage:
+#   systemd-analyze cat-config systemd/journald.conf
+#   journalctl --disk-usage
+
+[Journal]
+# Persist compressed journals with hard disk-space and retention caps.
+Storage=persistent
+Compress=yes
+SystemMaxUse=1G
+SystemKeepFree=4G
+SystemMaxFileSize=128M
+MaxFileSec=1week
+MaxRetentionSec=30day
+
+# Also cap volatile (/run/log/journal) storage if persistent storage is disabled.
+RuntimeMaxUse=256M
+RuntimeKeepFree=1G
+RuntimeMaxFileSize=64M
+
+# Limit bursty log storms to protect NVMe endurance while keeping crash diagnostics.
+RateLimitIntervalSec=30s
+RateLimitBurst=2000

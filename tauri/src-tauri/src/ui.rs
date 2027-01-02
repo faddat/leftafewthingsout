@@ -20,11 +20,20 @@ pub const SCHEME_BASE: &str = if cfg!(any(target_os = "windows", target_os = "an
 const FORM_METHOD: &str = if cfg!(target_os = "android") { "get" } else { "post" };
 const CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
+fn plain_response(status: tauri::http::StatusCode, body: &'static [u8]) -> Response<Vec<u8>> {
+    let mut resp = Response::new(body.to_vec());
+    *resp.status_mut() = status;
+    resp
+}
+
 /// Entry point registered for the `lts://` scheme. GET renders, POST handles forms.
 /// Generic over the runtime so the mock runtime can drive the handler in tests.
 pub fn respond<R: tauri::Runtime>(app: &tauri::AppHandle<R>, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
     let Some(state) = app.try_state::<Arc<AppState>>() else {
-        return Response::builder().status(503).body(b"Starting application; reload shortly.".to_vec()).unwrap();
+        return plain_response(
+            tauri::http::StatusCode::SERVICE_UNAVAILABLE,
+            b"Starting application; reload shortly.",
+        );
     };
     let method = request.method().as_str().to_ascii_uppercase();
     let uri = request.uri().clone();
@@ -40,7 +49,10 @@ pub fn respond<R: tauri::Runtime>(app: &tauri::AppHandle<R>, request: Request<Ve
         }
     }
     if !matches!(method.as_str(), "GET" | "POST" | "HEAD") {
-        return Response::builder().status(405).body(b"Method not allowed".to_vec()).unwrap();
+        return plain_response(
+            tauri::http::StatusCode::METHOD_NOT_ALLOWED,
+            b"Method not allowed",
+        );
     }
     // Desktop joins require a form POST; Android's custom protocol uses explicit GET forms.
     // HEAD and navigation/reload requests must never start gateway discovery.
@@ -50,13 +62,21 @@ pub fn respond<R: tauri::Runtime>(app: &tauri::AppHandle<R>, request: Request<Ve
     log::info!("ui {method} {path}");
     let page = if blocked_join { redirect("/iroh/join-status") }
         else { route(state.inner(), app, &path, &fields) };
+    let status = tauri::http::StatusCode::from_u16(page.status)
+        .unwrap_or(tauri::http::StatusCode::INTERNAL_SERVER_ERROR);
     Response::builder()
-        .status(page.status)
+        .status(status)
         .header("Content-Type", "text/html; charset=utf-8")
         .header("Content-Security-Policy", CSP)
         .header("Cache-Control", "no-store")
         .body(page.html.into_bytes())
-        .unwrap()
+        .unwrap_or_else(|err| {
+            log::error!("ui response build failed: {err}");
+            plain_response(
+                tauri::http::StatusCode::INTERNAL_SERVER_ERROR,
+                b"Internal UI response error",
+            )
+        })
 }
 
 /// Minimal multipart/form-data parser (text fields only; the UI never uploads files).
@@ -131,6 +151,7 @@ fn layout(title: &str, body: &str, active: &str, refresh: Option<u32>) -> String
     let nav = [("status", "Status"), ("accounts", "Accounts"), ("models", "Models"), ("iroh", "Iroh"), ("hub", "Hub"), ("logs", "Logs"), ("fees", "Fees")];
     let links: Vec<String> = nav.iter().map(|(id, label)| format!("<a href=\"/{id}\"{}>{label}</a>", if *id == active { " class=\"active\"" } else { "" })).collect();
     let refresh_tag = refresh.map(|s| format!("<meta http-equiv=\"refresh\" content=\"{s}\">")).unwrap_or_default();
+    let title = escape(title);
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title} · LeftAFewThingsOut</title>{refresh_tag}<style>{STYLE}</style></head><body><main>\
 <h1>LeftAFewThingsOut</h1><p class=\"muted small\">Native Rust app · version {} · {} {} · {} Artificial Analysis models</p>\
@@ -190,6 +211,9 @@ pub fn fmt_u64(v: u64) -> String {
 /// Points as the hub settles them: integers plain, otherwise up to 4 decimals without trailing
 /// zeros (the fee is rounded half-even to 4 decimals, so `12.345` must not display as `12.3`).
 fn fmt_pts(v: f64) -> String {
+    if !v.is_finite() {
+        return "0".to_string();
+    }
     if (v - v.round()).abs() < 1e-9 {
         return format!("{}", v.round() as i64);
     }
@@ -242,7 +266,7 @@ fn route<R: tauri::Runtime>(state: &Arc<AppState>, app: &tauri::AppHandle<R>, pa
         "/accounts/add/do" => account_add_do(state, &f),
         "/accounts/toggle" => {
             let id = f.trimmed("id");
-            let _ = state.accounts.edit(|p| {
+            state.accounts.edit(|p| {
                 if let Some(a) = p.get(&id) {
                     let e = !a.enabled;
                     p.set_enabled(&id, e);
@@ -253,7 +277,7 @@ fn route<R: tauri::Runtime>(state: &Arc<AppState>, app: &tauri::AppHandle<R>, pa
         "/accounts/remove" => {
             let id = f.trimmed("id");
             let name = state.accounts.snapshot().iter().find(|a| a.id == id).map(|a| a.label.clone()).unwrap_or_default();
-            html(200, "Remove account", format!("<h2>Remove {name}?</h2><p>The credential is deleted from the OS keychain.</p><p><a class=\"btn danger\" href=\"/accounts/remove/do?id={}\">Yes, remove</a> <a class=\"btn ghost\" href=\"/accounts\">Cancel</a></p>", enc(&id)), "accounts", None)
+            html(200, "Remove account", format!("<h2>Remove {}?</h2><p>The credential is deleted from the OS keychain.</p><p><a class=\"btn danger\" href=\"/accounts/remove/do?id={}\">Yes, remove</a> <a class=\"btn ghost\" href=\"/accounts\">Cancel</a></p>", escape(&name), enc(&id)), "accounts", None)
         }
         "/accounts/remove/do" => match state.accounts.remove(&f.trimmed("id")) {
             Ok(()) => redirect("/accounts?msg=Account+removed."),
@@ -273,7 +297,7 @@ fn route<R: tauri::Runtime>(state: &Arc<AppState>, app: &tauri::AppHandle<R>, pa
         "/models" => models_page(&f),
         "/iroh" => iroh_page(state, &f),
         "/iroh/join-public" => public_join(state, &f),
-        "/iroh/join-status" => public_join_page(state, &f),
+        "/iroh/join-status" | "/progress" => public_join_page(state, &f),
         "/iroh/connect" => iroh_connect(state, &f),
         "/iroh/disconnect" => {
             state.mesh.stop_tunnel();
@@ -314,7 +338,7 @@ fn status_page(state: &Arc<AppState>, f: &Fields) -> Page {
     body.push_str(&public_join_card(state));
     body.push_str("<div class=\"grid\">");
     body.push_str(&kpi(if running { "RUNNING" } else { "idle" }, "contribution"));
-    body.push_str(&kpi(stats.as_ref().map(|s| s.scale.clone().unwrap_or_default()).unwrap_or_else(|| "—".into()), "scale"));
+    body.push_str(&kpi(escape(&stats.as_ref().map(|s| s.scale.clone().unwrap_or_default()).unwrap_or_else(|| "—".into())), "scale"));
     body.push_str(&kpi(active, "accounts ready"));
     body.push_str(&kpi(crate::catalog::model_count(), "AA leaderboard models"));
     body.push_str(&kpi(format!("{} / {}", yes_no(mesh.connected), yes_no(mesh.online)), "Iroh tunnel / hub online"));
@@ -527,7 +551,7 @@ fn account_models_page(f: &Fields) -> Page {
         return redirect("/accounts?err=Unknown+provider.");
     }
     let name = cat_provider.as_ref().and_then(|p| p["name"].as_str()).or_else(|| legacy.map(|l| l.name)).unwrap_or(&provider).to_string();
-    let mut body = format!("<h2>Models for {name}</h2>{}", flash(f));
+    let mut body = format!("<h2>Models for {}</h2>{}", escape(&name), flash(f));
     if let Some(key_url) = cat_provider.as_ref().and_then(|p| p["consoleKeyUrl"].as_str()).or_else(|| legacy.map(|l| l.console_key_url)).filter(|u| !u.is_empty()) {
         body.push_str(&format!("<p class=\"small\">Get a key: <a href=\"{}\">{}</a></p>", escape(key_url), escape(key_url)));
     }
@@ -564,7 +588,7 @@ fn account_models_page(f: &Fields) -> Page {
     if let Some(l) = legacy {
         body.push_str("<h3>Recommended</h3><p>");
         for m in l.recommended_models {
-            body.push_str(&format!("<a class=\"btn ghost\" href=\"/accounts/add?provider={}&model={}\">{m}</a> ", l.id, enc(m)));
+            body.push_str(&format!("<a class=\"btn ghost\" href=\"/accounts/add?provider={}&model={}\">{}</a> ", l.id, enc(m), escape(m)));
         }
         body.push_str("</p>");
     }
@@ -602,6 +626,7 @@ fn account_add_page(state: &Arc<AppState>, f: &Fields) -> Page {
 <p><button type=\"submit\">Save account</button> <a class=\"btn ghost\" href=\"/accounts\">Cancel</a></p></form></section>",
         flash = flash_with(state, f),
         title = if existing.is_some() { "Edit account" } else { "Add account" },
+        name = escape(&name),
         form = form_open("/accounts/add/do"),
         provider = enc(&provider),
         id = enc(&existing.as_ref().map(|a| a.id.clone()).unwrap_or_default()),
@@ -693,7 +718,7 @@ fn models_page(f: &Fields) -> Page {
     body.push_str(&format!(
         "{}<div class=\"row\"><div><label>Creator</label><select name=\"creator\"><option value=\"\">All creators</option>{}</select></div><div><label>Search</label><input type=\"text\" name=\"q\" value=\"{}\"></div><div><button type=\"submit\">Filter</button></div></div></form>",
         form_open("/models"),
-        creators.iter().map(|c| format!("<option value=\"{}\"{}>{c}</option>", enc(c), if c == &creator { " selected" } else { "" })).collect::<String>(),
+        creators.iter().map(|c| format!("<option value=\"{}\"{}>{}</option>", enc(c), if c == &creator { " selected" } else { "" }, escape(c))).collect::<String>(),
         escape(&q)
     ));
     let mut shown = 0;
@@ -1290,5 +1315,260 @@ mod handler_tests {
         assert!(accounts[0].base_url.is_none());
         let (_, html) = get(&app, "/accounts");
         assert!(!html.contains("sk-or-test-key"));
+    }
+
+    #[test]
+    fn smoke_test_all_primary_routes_render_valid_html() {
+        let app = app();
+        let state = app.state::<Arc<AppState>>();
+        let routes = [
+            "/",
+            "/status",
+            "/start",
+            "/iroh",
+            "/iroh/join-status",
+            "/progress",
+            "/hub",
+            "/models",
+            "/accounts",
+            "/logs",
+            "/fees",
+        ];
+        for path in routes {
+            let req = Request::builder()
+                .uri(format!("{SCHEME_BASE}{path}"))
+                .body(Vec::new())
+                .unwrap();
+            let resp = respond(app.handle(), req);
+            assert_eq!(resp.status().as_u16(), 200, "route {path} must return HTTP 200");
+            assert_eq!(
+                resp.headers().get("content-type").and_then(|v| v.to_str().ok()),
+                Some("text/html; charset=utf-8"),
+                "route {path} must return text/html"
+            );
+            assert_eq!(
+                resp.headers().get("content-security-policy").and_then(|v| v.to_str().ok()),
+                Some(CSP),
+                "route {path} must carry strict CSP"
+            );
+            assert_eq!(
+                resp.headers().get("cache-control").and_then(|v| v.to_str().ok()),
+                Some("no-store"),
+                "route {path} must disable caching"
+            );
+            let html = String::from_utf8(resp.body().to_vec()).unwrap();
+            assert!(html.starts_with("<!doctype html><html lang=\"en\">"), "route {path} missing doctype");
+            assert!(html.contains("<main>") && html.contains("</main>"), "route {path} missing main container");
+            assert!(html.contains("<footer>") && html.contains("</footer>"), "route {path} missing footer");
+            assert!(html.ends_with("</html>"), "route {path} missing closing html tag");
+            assert!(!html.contains("<script"), "route {path} must remain script-free");
+        }
+        // Rendering any page must never start background workloads or joins.
+        assert!(state.contribution().is_none());
+        assert_eq!(crate::network::public_join_status(&state), crate::network::PublicJoinStatus::Idle);
+
+        // Unsupported HTTP methods return 405 without panicking.
+        let delete_req = Request::builder()
+            .method("DELETE")
+            .uri(format!("{SCHEME_BASE}/status"))
+            .body(Vec::new())
+            .unwrap();
+        let delete_resp = respond(app.handle(), delete_req);
+        assert_eq!(delete_resp.status().as_u16(), 405);
+
+        // Missing AppState returns 503 without panicking.
+        let bare_app = mock_builder().build(mock_context(noop_assets())).expect("bare mock app");
+        let req = Request::builder()
+            .uri(format!("{SCHEME_BASE}/"))
+            .body(Vec::new())
+            .unwrap();
+        let resp = respond(bare_app.handle(), req);
+        assert_eq!(resp.status().as_u16(), 503);
+    }
+
+    #[test]
+    fn onboarding_and_free_only_openrouter_cost_safeguards() {
+        let app = app();
+
+        // Initial onboarding on `/` offers explicit public join and start CTA without auto-starting.
+        let (status, status_html) = get(&app, "/");
+        assert_eq!(status, 200);
+        assert!(status_html.contains("Join the public network"));
+        assert!(status_html.contains("href=\"/start\">Start contributing"));
+
+        // `/accounts` highlights the $0 OpenRouter onboarding path with explicit prompt disclosure.
+        let (status, accounts_html) = get(&app, "/accounts");
+        assert_eq!(status, 200);
+        assert!(accounts_html.contains("href=\"/accounts/add?provider=openrouter&amp;model=openrouter%2Ffree\">Add $0 OpenRouter account</a>"));
+        assert!(accounts_html.contains("Uses openrouter/free at https://openrouter.ai/api/v1"));
+        assert!(accounts_html.contains("The provider receives your proof prompt"));
+        assert!(accounts_html.contains("Enable $0 online mode on Start to restrict drafting to free routes"));
+
+        // `/accounts/add` for `openrouter/free` pins canonical endpoint and hides URL overrides.
+        let (status, add_html) = get(&app, "/accounts/add?provider=openrouter&model=openrouter%2Ffree");
+        assert_eq!(status, 200);
+        assert!(add_html.contains("$0 route: <code>openrouter/free</code> at <code>https://openrouter.ai/api/v1</code> (no URL overrides)"));
+        assert!(add_html.contains("The provider receives your proof prompt"));
+        assert!(!add_html.contains("name=\"base_url\""));
+
+        // `/start` surfaces clear cost-safeguard notices distinguishing $0 mode from paid lanes.
+        let (status, start_html) = get(&app, "/start");
+        assert_eq!(status, 200);
+        assert!(start_html.contains("$0 online mode — free LLM proof drafting only"));
+        assert!(start_html.contains("this mode never falls back to a paid route"));
+        assert!(start_html.contains("Allow paid LLM prover lanes — connected accounts may incur provider charges"));
+        assert!(start_html.contains("Choose either $0 online mode or paid lanes, never both"));
+        assert!(start_html.contains("Nothing starts until you press Start"));
+    }
+
+    #[test]
+    fn hub_connect_and_ten_percent_fee_preview_render_accurately() {
+        let app = app();
+
+        // Footer across primary views must accurately disclose the 10% protocol fee to @faddat.
+        for path in ["/", "/iroh", "/hub", "/fees"] {
+            let (status, html) = get(&app, path);
+            assert_eq!(status, 200, "{path} should render 200");
+            assert!(html.contains("Protocol fee: 10% of every verified proof's liquid points goes to the coordinator account <code>faddat</code> (@faddat); you keep 90%."), "{path} missing 10% fee footer");
+        }
+
+        // `/fees` renders the 10.00% (1000 bps) headline, recipient, waiver note, and split table.
+        let (status, fees_html) = get(&app, "/fees");
+        assert_eq!(status, 200);
+        assert!(fees_html.contains("<b>10.00% (1000 bps) goes to the coordinator account <code>@faddat</code> (faddat)</b>; the contributor is credited the remaining <b>90%</b>"));
+        assert!(fees_html.contains("<td class=\"num\">10</td><td class=\"num\">1</td><td class=\"num\">9</td>"));
+        assert!(fees_html.contains("<td class=\"num\">46</td><td class=\"num\">4.6</td><td class=\"num\">41.4</td>"));
+        assert!(fees_html.contains("<td class=\"num\">100</td><td class=\"num\">10</td><td class=\"num\">90</td>"));
+        assert!(fees_html.contains("<td class=\"num\">1000</td><td class=\"num\">100</td><td class=\"num\">900</td>"));
+        assert!(fees_html.contains("--fee-bps 0"));
+        assert!(fees_html.contains("default is 1000 bps"));
+
+        // `/iroh` exposes the hub ticket connect flow.
+        let (status, iroh_html) = get(&app, "/iroh");
+        assert_eq!(status, 200);
+        assert!(iroh_html.contains("Connect to a hub ticket"));
+        assert!(iroh_html.contains("action=\"/iroh/connect\""));
+
+        // Saving a hub URL and receiving a 1000 bps snapshot renders the connected hub and fee preview.
+        let (status, save_redirect) = post(
+            &app,
+            "/hub/save",
+            "hub_url=https%3A%2F%2Fhub.example&handle=smoke_tester&payout_address=ed25519%3Atestwallet",
+        );
+        assert_eq!(status, 200);
+        assert!(save_redirect.contains("url=/hub?msg=Saved."));
+
+        let state = app.state::<Arc<AppState>>();
+        let economics = serde_json::json!({
+            "current_fee_bps": 1000,
+            "planned_steady_fee_bps": 1000,
+            "epoch": "genesis-v1",
+            "settlement_model": "sha256-hash-chained-proof-of-useful-math",
+            "fee_recipient": {"handle": "@faddat", "account": "faddat"}
+        });
+        state.hub.set_snapshot(crate::state::HubSnapshot {
+            economics: Some(crate::swarm::parse_economics(&economics)),
+            coordinator: Some(serde_json::json!({
+                "handle": "@faddat",
+                "account": "faddat",
+                "verified_proofs": 1,
+                "protocol_fee_points": 10.0
+            })),
+            rows: vec![crate::swarm::LeaderboardEntry {
+                handle: "smoke_tester".into(),
+                payout_address: "ed25519:testwallet".into(),
+                verified_proofs: 1,
+                gross_liquid_points: 100.0,
+                protocol_fee_points: 10.0,
+                net_contributor_credit: 90.0,
+                last_receipt_seq: Some(serde_json::json!(1)),
+            }],
+            ..Default::default()
+        });
+        let (status, hub_html) = get(&app, "/hub");
+        assert_eq!(status, 200);
+        assert!(hub_html.contains("value=\"https://hub.example\""));
+        assert!(hub_html.contains("10.00% of every verified proof&#39;s points → @faddat (faddat)"));
+        assert!(hub_html.contains("Coordinator fee account <b>@faddat</b>: 1 verified proofs, <b>10</b> liquid points accrued as protocol fee."));
+        assert!(hub_html.contains("<td class=\"num\">100</td><td class=\"num\">10 (10.0%)</td><td class=\"num\">90</td>"));
+    }
+
+    #[test]
+    fn escapes_untrusted_html_and_script_payloads_across_views() {
+        let app = app();
+        let state = app.state::<Arc<AppState>>();
+        let xss = "\"><script>alert('xss')</script><img src=x onerror=alert(1)>";
+        let xss_enc = enc(xss);
+
+        let assert_escaped = |label: &str, html: &str| {
+            assert!(!html.contains("<script"), "{label}: raw <script tag leaked");
+            assert!(!html.contains("<img "), "{label}: raw <img tag leaked");
+            assert!(!html.contains(xss), "{label}: raw payload leaked");
+            assert!(
+                html.contains("&quot;&gt;&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;&lt;img src=x onerror=alert(1)&gt;"),
+                "{label}: expected full HTML-escaped payload in output"
+            );
+        };
+
+        // 1. Flash notices on status, hub, and logs.
+        let (_, html) = get(&app, &format!("/?msg={xss_enc}"));
+        assert_escaped("status msg", &html);
+        let (_, html) = get(&app, &format!("/hub?err={xss_enc}"));
+        assert_escaped("hub err", &html);
+        let (_, html) = get(&app, &format!("/logs?msg={xss_enc}"));
+        assert_escaped("logs msg", &html);
+
+        // 2. Search query on `/models`.
+        let (_, html) = get(&app, &format!("/models?q={xss_enc}"));
+        assert_escaped("models query", &html);
+
+        // 3. Untrusted provider/model/label/base_url on `/accounts/models` and `/accounts/add`.
+        let (_, html) = get(&app, &format!("/accounts/models?provider={xss_enc}&base_url=http%3A%2F%2F127.0.0.1%3A8000%2Fv1"));
+        assert_escaped("accounts/models provider", &html);
+        let (_, html) = get(
+            &app,
+            &format!("/accounts/add?provider={xss_enc}&model={xss_enc}&label={xss_enc}&base_url={xss_enc}"),
+        );
+        assert_escaped("accounts/add fields", &html);
+
+        // 4. Malicious account label across `/accounts`, `/`, and `/accounts/remove`.
+        let (status, _) = post(
+            &app,
+            "/accounts/add/do",
+            &format!("provider=huggingface&model=openai%2Fgpt-oss-120b&credential=hf_xssTestSecret12345&label={xss_enc}"),
+        );
+        assert_eq!(status, 200);
+        let accounts = state.accounts.snapshot();
+        assert_eq!(accounts.len(), 1);
+        let acct_id = enc(&accounts[0].id);
+
+        let (_, html) = get(&app, "/accounts");
+        assert_escaped("accounts list", &html);
+        assert!(!html.contains("hf_xssTestSecret12345"), "credential must never be rendered");
+        let (_, html) = get(&app, "/");
+        assert_escaped("status accounts table", &html);
+        let (_, html) = get(&app, &format!("/accounts/remove?id={acct_id}"));
+        assert_escaped("accounts/remove confirmation", &html);
+
+        // 5. Untrusted hub config & snapshot fields on `/hub`.
+        let mut cfg = state.hub_config();
+        cfg.payout_address = Some(xss.to_string());
+        state.set_hub_config(cfg).unwrap();
+        state.hub.set_snapshot(crate::state::HubSnapshot {
+            ledger_head: xss.to_string(),
+            last_error: Some(xss.to_string()),
+            rows: vec![crate::swarm::LeaderboardEntry {
+                handle: xss.to_string(),
+                payout_address: String::new(),
+                verified_proofs: 1,
+                gross_liquid_points: 10.0,
+                protocol_fee_points: 1.0,
+                net_contributor_credit: 9.0,
+                last_receipt_seq: None,
+            }],
+            ..Default::default()
+        });
+        let (_, html) = get(&app, "/hub");
+        assert_escaped("hub snapshot & config", &html);
     }
 }

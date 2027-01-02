@@ -17,10 +17,9 @@ use std::{
 
 fn private_file(file: &File) -> io::Result<()> {
     let metadata = file.metadata()?;
-    if !metadata.is_file()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.mode() & 0o077 != 0
-    {
+    // SAFETY: `libc::geteuid` has no preconditions or pointer arguments and always succeeds.
+    let euid = unsafe { libc::geteuid() };
+    if !metadata.is_file() || metadata.uid() != euid || metadata.mode() & 0o077 != 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "thermal state files must be regular, owned by this user, and private (0600)",
@@ -47,10 +46,9 @@ fn coordinate(
         Err(e) => return Err(e),
     }
     let metadata = fs::symlink_metadata(dir)?;
-    if !metadata.is_dir()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.mode() & 0o077 != 0
-    {
+    // SAFETY: `libc::geteuid` has no preconditions or pointer arguments and always succeeds.
+    let euid = unsafe { libc::geteuid() };
+    if !metadata.is_dir() || metadata.uid() != euid || metadata.mode() & 0o077 != 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "thermal directory must be a real directory owned by this user with mode 0700",
@@ -67,6 +65,7 @@ fn coordinate(
         .open(dir.join("cooldown.lock"))?;
     private_file(&lock)?;
     // Avoid blocking checkpoints behind a stuck peer; caller falls back locally.
+    // SAFETY: `lock` is an open, owned `File` whose descriptor remains valid for this call.
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err(io::Error::last_os_error());
     }

@@ -110,7 +110,7 @@ impl Governor {
     fn decide(&mut self, used: usize, safe_budget: usize, measured: f64) -> &'static str {
         if let Some((previous_lanes, previous_rate)) = self.baseline.take() {
             // At 20+ lanes even ideal scaling can fall short of a fixed 5% hurdle.
-            let gain = 0.05_f64.min(0.5 / previous_lanes as f64);
+            let gain = 0.05_f64.min(0.5 / previous_lanes.max(1) as f64);
             if used > previous_lanes && measured <= previous_rate * (1.0 + gain) {
                 self.desired = previous_lanes;
                 self.hold = 12;
@@ -189,7 +189,7 @@ impl Governor {
                 if self.samples == 0 {
                     self.window_start = cpu_ticks();
                 }
-                self.window_items += items;
+                self.window_items = self.window_items.saturating_add(items);
                 self.window_seconds += seconds;
                 self.samples += 1;
                 action = "measure";
@@ -214,16 +214,57 @@ impl Governor {
 
 pub fn publish(directory: &std::path::Path, event: &Value) -> std::io::Result<()> {
     use std::io::Write;
+    let payload = serde_json::to_vec(event)?;
     let temporary = directory.join("governor.tmp");
-    let mut file = fs::File::create(&temporary)?;
-    file.write_all(&serde_json::to_vec(event)?)?;
-    file.sync_all()?;
-    fs::rename(temporary, directory.join("governor.json"))
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = fs::File::create(&temporary)?;
+        file.write_all(&payload)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_result {
+        let _ = fs::remove_file(&temporary);
+        return Err(err);
+    }
+    fs::rename(&temporary, directory.join("governor.json"))
+}
+
+/// Reads the last atomically published governor event, returning `None` if the
+/// file is missing, unreadable, truncated, or corrupted.
+#[allow(dead_code)]
+pub fn load_published(directory: &std::path::Path) -> Option<Value> {
+    let raw = fs::read_to_string(directory.join("governor.json")).ok()?;
+    let value: Value = serde_json::from_str(&raw).ok()?;
+    value.is_object().then_some(value)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct TempDir(std::path::PathBuf);
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "lts-governor-{label}-{}-{nanos}-{seq}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn probe_below_target_and_revert_regression_even_at_target() {
@@ -264,5 +305,231 @@ mod tests {
         assert_eq!(step(now, false, 5), 5);
         assert_eq!(step(now, true, 5), 2);
         assert_eq!(step(now + Duration::from_secs(2), false, 5), 1);
+    }
+
+    #[test]
+    fn publish_recovers_from_leftover_tmp_file() {
+        let dir = TempDir::new("leftover-tmp");
+        let existing = json!({"event": "lease_throughput", "threads_next": 4});
+        publish(&dir.0, &existing).unwrap();
+
+        // Simulate a crash mid-write leaving a truncated/corrupted governor.tmp behind.
+        let tmp_path = dir.0.join("governor.tmp");
+        fs::write(&tmp_path, b"{\"event\":\"lease_throughput\",\"partial\":").unwrap();
+        assert!(tmp_path.exists());
+
+        // Reading persisted state must ignore the leftover .tmp and return the last valid snapshot.
+        assert_eq!(load_published(&dir.0), Some(existing));
+
+        // A subsequent publish atomically replaces governor.json and removes governor.tmp.
+        let recovered = json!({"event": "lease_throughput", "threads_next": 6, "governor_action": "probe_one_more_lane"});
+        publish(&dir.0, &recovered).unwrap();
+        assert!(!tmp_path.exists());
+        assert_eq!(load_published(&dir.0), Some(recovered));
+    }
+
+    #[test]
+    fn publish_and_load_recover_from_corrupted_or_truncated_governor_json() {
+        let dir = TempDir::new("corrupt-json");
+        let json_path = dir.0.join("governor.json");
+
+        assert_eq!(load_published(&dir.0), None);
+
+        for broken in [
+            &b""[..],
+            &b"{\"event\":\"lease_throughput\",\"threads_ne"[..],
+            &b"\xff\xfe\x00not-utf8"[..],
+            &b"[1, 2, 3]"[..],
+            &b"42"[..],
+        ] {
+            fs::write(&json_path, broken).unwrap();
+            assert_eq!(load_published(&dir.0), None);
+        }
+
+        let valid = json!({"event": "lease_throughput", "threads_next": 3, "governor_action": "hold_cooldown"});
+        publish(&dir.0, &valid).unwrap();
+        assert!(!dir.0.join("governor.tmp").exists());
+        assert_eq!(load_published(&dir.0), Some(valid));
+
+        // Publishing to a nonexistent directory returns an error cleanly without panicking.
+        let missing = dir.0.join("does-not-exist");
+        assert!(publish(&missing, &json!({"event": "lease_throughput"})).is_err());
+        assert_eq!(load_published(&missing), None);
+    }
+
+    #[test]
+    fn rapid_thermal_spike_and_cooldown_hysteresis_recovery() {
+        let mut g = Governor::new(16);
+        g.enabled = true;
+        g.desired = 16;
+        let t0 = std::time::Instant::now();
+
+        // 1. Rapid spike to 80C cuts lanes in half and starts a 6-chunk cooldown.
+        let ev = g.finish(
+            1_000,
+            Duration::from_secs(1),
+            g.threads(16),
+            16,
+            Some(80_000),
+            t0,
+            false,
+            None,
+            None,
+        );
+        assert_eq!(ev["governor_action"], "backoff_pressure_or_throttle");
+        assert_eq!(ev["threads_next"], 8);
+        assert_eq!(g.hold, 6);
+
+        // 2. Another chunk finishing within the same cached 80C sample must not double-cut.
+        let ev = g.finish(
+            1_000,
+            Duration::from_secs(1),
+            g.threads(16),
+            16,
+            Some(80_000),
+            t0,
+            false,
+            None,
+            None,
+        );
+        assert_eq!(ev["governor_action"], "hold_telemetry_or_temperature");
+        assert_eq!(ev["threads_next"], 8);
+        assert_eq!(g.hold, 6);
+
+        // 3. Second rapid spike on a fresh sensor reading (82C) cuts again to 4 lanes.
+        let t1 = t0 + Duration::from_secs(2);
+        let ev = g.finish(
+            1_000,
+            Duration::from_secs(1),
+            g.threads(16),
+            16,
+            Some(82_000),
+            t1,
+            false,
+            None,
+            None,
+        );
+        assert_eq!(ev["governor_action"], "backoff_pressure_or_throttle");
+        assert_eq!(ev["threads_next"], 4);
+        assert_eq!(g.hold, 6);
+
+        // 4. Cooling into the warm hysteresis band (72C >= 70C) holds without decrementing cooldown.
+        let t2 = t1 + Duration::from_secs(2);
+        let ev = g.finish(
+            1_000,
+            Duration::from_secs(1),
+            g.threads(16),
+            16,
+            Some(72_000),
+            t2,
+            false,
+            None,
+            None,
+        );
+        assert_eq!(ev["governor_action"], "hold_telemetry_or_temperature");
+        assert_eq!(ev["threads_next"], 4);
+        assert_eq!(g.hold, 6);
+
+        // 5. Cool below 70C (64C): 4 chunks drain hold from 6 -> 2.
+        let t3 = t2 + Duration::from_secs(2);
+        for expected_hold in [5, 4, 3, 2] {
+            let ev = g.finish(
+                1_000,
+                Duration::from_secs(1),
+                g.threads(16),
+                16,
+                Some(64_000),
+                t3,
+                false,
+                None,
+                None,
+            );
+            assert_eq!(ev["governor_action"], "hold_cooldown");
+            assert_eq!(ev["threads_next"], 4);
+            assert_eq!(g.hold, expected_hold);
+        }
+
+        // 6. Brief bounce back into the warm band (71C) raises hold back to the 3-chunk hysteresis floor.
+        let t4 = t3 + Duration::from_secs(2);
+        let ev = g.finish(
+            1_000,
+            Duration::from_secs(1),
+            g.threads(16),
+            16,
+            Some(71_000),
+            t4,
+            false,
+            None,
+            None,
+        );
+        assert_eq!(ev["governor_action"], "hold_telemetry_or_temperature");
+        assert_eq!(g.hold, 3);
+
+        // 7. Cool below 70C (62C) again: 3 cooldown chunks drain hold to 0.
+        let t5 = t4 + Duration::from_secs(2);
+        for expected_hold in [2, 1, 0] {
+            let ev = g.finish(
+                1_000,
+                Duration::from_secs(1),
+                g.threads(16),
+                16,
+                Some(62_000),
+                t5,
+                false,
+                None,
+                None,
+            );
+            assert_eq!(ev["governor_action"], "hold_cooldown");
+            assert_eq!(g.hold, expected_hold);
+        }
+
+        // 8. Three clean chunks spanning >=2s recover by probing one extra lane (4 -> 5).
+        for step in 0..2 {
+            let ev = g.finish(
+                1_000,
+                Duration::from_secs(1),
+                g.threads(16),
+                16,
+                Some(62_000),
+                t5 + Duration::from_secs(step),
+                false,
+                None,
+                None,
+            );
+            assert_eq!(ev["governor_action"], "measure");
+            assert_eq!(ev["threads_next"], 4);
+        }
+        let ev = g.finish(
+            1_000,
+            Duration::from_secs(1),
+            g.threads(16),
+            16,
+            Some(62_000),
+            t5 + Duration::from_secs(2),
+            false,
+            None,
+            None,
+        );
+        assert_eq!(ev["governor_action"], "probe_one_more_lane");
+        assert_eq!(ev["threads_next"], 5);
+        assert_eq!(g.threads(16), 5);
+
+        // 9. Package throttle counter increment triggers immediate backoff even at cool temp.
+        let before = Counters::from([("0".to_string(), 10)]);
+        let after = Counters::from([("0".to_string(), 11)]);
+        let ev = g.finish(
+            1_000,
+            Duration::from_secs(1),
+            g.threads(16),
+            16,
+            Some(60_000),
+            t5 + Duration::from_secs(4),
+            false,
+            Some(before),
+            Some(after),
+        );
+        assert_eq!(ev["governor_action"], "backoff_pressure_or_throttle");
+        assert_eq!(ev["package_throttle_delta"], 1);
+        assert_eq!(ev["threads_next"], 2);
     }
 }

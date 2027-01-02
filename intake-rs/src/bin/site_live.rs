@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 use anyhow::{bail, Result};
 use clap::Parser;
 use serde_json::{json, Value};
@@ -276,17 +278,16 @@ fn run() -> Result<()> {
                             if let Some(id) = id(r) {
                                 if !live {
                                     shadow.insert(id);
-                                } else if receipts.contains(r)
+                                } else if (receipts.contains(r)
                                     || [
                                         "already_received",
                                         "identical_to_an_earlier_receipt",
                                         "identical_to_a_queued_receipt",
                                     ]
-                                    .contains(&lts_intake::s(r, "reason"))
+                                    .contains(&lts_intake::s(r, "reason")))
+                                    && done.insert(id.clone())
                                 {
-                                    if done.insert(id.clone()) {
-                                        append(&a, "site_live_done.txt", &id)?;
-                                    }
+                                    append(&a, "site_live_done.txt", &id)?;
                                 }
                             }
                         }

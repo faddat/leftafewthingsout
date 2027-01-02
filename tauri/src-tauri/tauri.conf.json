@@ -24,7 +24,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost data: https://artificialanalysis.ai; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; form-action 'none'",
+      "csp": "default-src 'self' lts:; script-src 'none'; style-src 'self' lts: 'unsafe-inline'; img-src 'self' lts: data:; font-src 'self' lts: data:; connect-src 'self' lts: http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'none'; form-action 'self' lts: http://lts.localhost",
       "freezePrototype": false
     }
   },

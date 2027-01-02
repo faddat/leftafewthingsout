@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.faddat.lafto.hub-tunnel</string>
+
+	<!--
+		Uses lts-fleet (wrapping dumbpipe) rather than invoking dumbpipe directly so
+		ticket permissions (0600) are enforced and raw dumbpipe stderr is never logged.
+	-->
+	<key>ProgramArguments</key>
+	<array>
+		<string>__HOME__/.local/bin/lts-fleet</string>
+		<string>hub</string>
+		<string>__HOME__/.config/leftafewthingsout/hub_ticket.txt</string>
+		<string>7420</string>
+	</array>
+
+	<key>WorkingDirectory</key>
+	<string>__HOME__/Library/Application Support/leftafewthingsout</string>
+
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>__HOME__</string>
+		<key>PATH</key>
+		<string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+	</dict>
+
+	<key>RunAtLoad</key>
+	<true/>
+
+	<key>KeepAlive</key>
+	<true/>
+
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+
+	<key>ProcessType</key>
+	<string>Background</string>
+
+	<!-- Octal 0077 (decimal 63): private owner-only files and logs -->
+	<key>Umask</key>
+	<integer>63</integer>
+
+	<key>StandardOutPath</key>
+	<string>__HOME__/Library/Logs/leftafewthingsout/hub-tunnel.out.log</string>
+
+	<key>StandardErrorPath</key>
+	<string>__HOME__/Library/Logs/leftafewthingsout/hub-tunnel.err.log</string>
+</dict>
+</plist>

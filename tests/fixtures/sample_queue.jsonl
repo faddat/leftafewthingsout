@@ -1,0 +1,2 @@
+{"id":"fixture-prob-1","statement":"theorem fixture_add_comm (a b : Nat) : a + b = b + a := by omega","points":46.0,"source":"fixture"}
+{"id":"fixture-prob-2","statement":"theorem fixture_mul_one (n : Nat) : n * 1 = n := by omega","points":20.0,"source":"fixture"}

@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value as V};
@@ -66,6 +68,20 @@ enum Mode {
         #[arg(long)]
         json: bool,
     },
+    /// Statically lint a Lean 4 proof file in pure Rust (zero Python/bash).
+    Lint {
+        /// Path to the Lean 4 proof file.
+        file: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Validate the target Lean/Mathlib checkout against `configs/lean-toolchain.pins`.
+    CheckToolchain {
+        #[arg(long,default_value=OMA)]
+        oma_dir: PathBuf,
+        #[arg(long)]
+        pins: Option<PathBuf>,
+    },
     #[command(alias = "audit-agy-arms")]
     Audit {
         #[arg(long)]
@@ -93,6 +109,30 @@ fn main() -> Result<()> {
         ),
         Mode::Pricing { path } => runner::pricing(&path)?,
         Mode::Report { runs_dir, json } => report::report(&runs_dir, json)?,
+        Mode::Lint { file, json } => {
+            let report = lts_prover::lint::lint_file(&file)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report.to_json())?);
+            } else {
+                println!("{}: {}", file.display(), report.summary());
+            }
+            anyhow::ensure!(report.ok, "Lean static lint failed: {}", report.summary());
+        }
+        Mode::CheckToolchain { oma_dir, pins } => {
+            let pins_path = pins.unwrap_or_else(lts_prover::toolchain::default_pins_path);
+            let loaded = lts_prover::toolchain::ToolchainPins::from_file(&pins_path)?;
+            let report = lts_prover::toolchain::validate_checkout(&oma_dir, &loaded)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "ok": true,
+                    "checkout_dir": report.checkout_dir,
+                    "lean_toolchain": report.observed_lean_toolchain,
+                    "mathlib_rev": report.observed_mathlib_rev,
+                    "formal_conjectures_rev": report.observed_formal_conjectures_rev,
+                }))?
+            );
+        }
         Mode::Audit {
             manifest,
             oma_dir,

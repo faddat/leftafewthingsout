@@ -1,0 +1,89 @@
+openapi: 3.1.0
+info:
+  title: LeftAFewThingsOut Hub API
+  version: 1.0.0
+  description: |
+    HTTP API served by `hub-rs` (`iroh-cluster-hub`) over private or public Iroh tunnels.
+    Every endpoint is available at its canonical path and its `/v1` prefixed alias.
+    Protocol epoch `genesis-v1` enforces a 10% (`1000 bps`) fee to coordinator `@faddat`.
+servers:
+  - url: http://127.0.0.1:7420
+    description: Local Iroh/dumbpipe tunnel to hub-rs
+paths:
+  /health:
+    get:
+      summary: Hub health, queue depths, active peers, and economics summary
+      responses:
+        '200':
+          description: Hub health snapshot
+  /metrics:
+    get:
+      summary: Prometheus text exposition metrics
+      responses:
+        '200':
+          description: Prometheus metrics text
+          content:
+            text/plain:
+              schema:
+                type: string
+  /work/lease:
+    post:
+      summary: Acquire a private numerical search range lease (e.g. oeis-a085053)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                task: { type: string, example: oeis-a085053 }
+                span: { type: integer, minimum: 1000, maximum: 500000000 }
+                peer: { type: string }
+      responses:
+        '200': { description: Assigned range lease }
+  /public/info:
+    get:
+      summary: Public gateway discovery, queue depth, and current fee schedule
+      responses:
+        '200': { description: Public hub info }
+  /public/register:
+    post:
+      summary: Register a public contributor handle (optional Ed25519 payout PoP)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [handle]
+              properties:
+                handle: { type: string }
+                payout_address: { type: string }
+                payout_signature: { type: string }
+      responses:
+        '200': { description: Issued node_id and bearer token }
+  /public/lease:
+    post:
+      summary: Lease an open public proof problem
+      responses:
+        '200': { description: Problem lease }
+  /public/submit:
+    post:
+      summary: Submit a Lean proof for verification and coordinator settlement
+      responses:
+        '200': { description: Submission accepted into verification queue }
+  /public/settle:
+    post:
+      summary: Coordinator-only settlement of a verified proof (applies 10% protocol fee)
+      responses:
+        '200': { description: Hash-chained ledger entry }
+  /public/leaderboard:
+    get:
+      summary: Verified public contributor standings
+      responses:
+        '200': { description: Leaderboard }
+  /public/ledger:
+    get:
+      summary: Append-only SHA-256 hash-chained settlement ledger
+      responses:
+        '200': { description: Ledger entries }

@@ -29,9 +29,12 @@
 //! Offline, only cached data is read. `--fetch-endpoints` downloads the per-model listings into
 //! `scripts/.cache/openrouter_endpoints/` (git-ignored) and contacts nobody but `openrouter.ai`.
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// `build_aa_catalog` leaves the OpenRouter model index here (git-ignored, optional).
@@ -114,19 +117,20 @@ impl Prices {
         let endpoints = self.endpoints.get(openrouter_id)?["endpoints"].as_array()?;
         // (alias rank, flex, tag depth, input price): false sorts before true, so standard
         // tags win over `flex` variants.
-        let mut best: Option<(usize, bool, usize, f64, Map<String, Value>, String)> = None;
+        type EndpointRank = (usize, bool, usize, f64);
+        let mut best: Option<(EndpointRank, Map<String, Value>, String)> = None;
         for e in endpoints {
             let name = e["provider_name"].as_str().unwrap_or("");
             let Some(rank) = aliases.iter().position(|a| a.eq_ignore_ascii_case(name)) else { continue };
             let Some(block) = block_from_openrouter(&e["pricing"]) else { continue };
             let tag = e["tag"].as_str().unwrap_or("");
             let flex = tag.split('/').any(|leg| leg.eq_ignore_ascii_case("flex"));
-            let candidate = (rank, flex, tag.matches('/').count(), block["input"].as_f64().unwrap_or(0.0));
-            if best.as_ref().is_none_or(|b| candidate < (b.0, b.1, b.2, b.3)) {
-                best = Some((candidate.0, candidate.1, candidate.2, candidate.3, block, tag.to_owned()));
+            let candidate: EndpointRank = (rank, flex, tag.matches('/').count(), block["input"].as_f64().unwrap_or(0.0));
+            if best.as_ref().is_none_or(|b| candidate < b.0) {
+                best = Some((candidate, block, tag.to_owned()));
             }
         }
-        best.map(|(_, _, _, _, block, tag)| (block, tag))
+        best.map(|(_, block, tag)| (block, tag))
     }
 }
 
@@ -199,10 +203,10 @@ fn pricing_for(provider_id: &str, model_id: &str, model: &Value, prices: &Prices
     Some(Priced { block: keyed(model_id, block), source: SOURCE_AA, endpoint: None })
 }
 
-/// Set (or drop) `pricing` + `aa_price_*` on a config; `true` when something changed.
-fn apply_pricing(cfg: &mut Value, pricing: Option<Priced>) -> bool {
+/// Set (or drop) `pricing` + `aa_price_*` on a config; `Ok(true)` when something changed.
+fn apply_pricing(cfg: &mut Value, pricing: Option<Priced>) -> Result<bool, String> {
     const KEYS: [&str; 3] = ["pricing", "aa_price_source", "aa_price_endpoint"];
-    let obj = cfg.as_object_mut().expect("config is a JSON object");
+    let obj = cfg.as_object_mut().ok_or_else(|| "config is not a JSON object".to_owned())?;
     let before: Vec<Option<Value>> = KEYS.iter().map(|k| obj.get(*k).cloned()).collect();
     for k in KEYS {
         obj.remove(k);
@@ -214,7 +218,7 @@ fn apply_pricing(cfg: &mut Value, pricing: Option<Priced>) -> bool {
             obj.insert("aa_price_endpoint".into(), json!(tag));
         }
     }
-    before != KEYS.iter().map(|k| obj.get(*k).cloned()).collect::<Vec<_>>()
+    Ok(before != KEYS.iter().map(|k| obj.get(*k).cloned()).collect::<Vec<_>>())
 }
 
 /// Everything in a config's pricing that `prover-rs` would not use.
@@ -259,7 +263,10 @@ fn config_files(dir: &Path) -> Vec<PathBuf> {
 fn check_configs(dir: &Path) -> Vec<String> {
     let mut faults = Vec::new();
     for path in config_files(dir) {
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
         match std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
             Some(cfg) => faults.extend(pricing_faults(&name, &cfg)),
             None => faults.push(format!("{name}: not valid JSON")),
@@ -357,7 +364,17 @@ fn describe(pricing: Option<&Priced>) -> String {
     }
 }
 
-fn main() {
+fn main() -> ExitCode {
+    match run() {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("aa_harness_configs: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<ExitCode, String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
     let (dry_run, reprice, check, fetch, refresh) = (has("--dry-run"), has("--reprice"), has("--check"), has("--fetch-endpoints"), has("--refresh"));
@@ -370,7 +387,7 @@ fn main() {
             eprintln!("{f}");
         }
         println!("{} configs checked, {} pricing fault(s)", config_files(&configs_dir).len(), faults.len());
-        std::process::exit(if faults.is_empty() { 0 } else { 1 });
+        return Ok(if faults.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE });
     }
 
     let catalog = leftafewthingsout_lib::catalog::catalog();
@@ -378,16 +395,21 @@ fn main() {
 
     if fetch {
         let dir = root.join(ENDPOINTS_CACHE);
-        std::fs::create_dir_all(&dir).expect("create the endpoints cache directory");
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("create endpoints cache directory {}: {e}", dir.display()))?;
         let client = reqwest::Client::builder()
             .user_agent(concat!("leftafewthingsout-aa-harness-configs/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(20))
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .expect("reqwest client");
+            .map_err(|e| format!("build reqwest client: {e}"))?;
         let ids: BTreeSet<&str> = all_routes.iter().filter_map(|(_, _, m)| m["openrouterId"].as_str()).collect();
         let (mut fetched, mut cached, mut failed) = (0, 0, 0);
-        tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime").block_on(async {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| format!("build tokio runtime: {e}"))?;
+        rt.block_on(async {
             for id in ids {
                 let path = endpoints_path(&dir, id);
                 if path.exists() && !refresh {
@@ -396,10 +418,13 @@ fn main() {
                 }
                 match fetch_endpoints(&client, id).await {
                     Ok(v) => {
-                        fetched += 1;
                         if !dry_run {
-                            std::fs::write(&path, serde_json::to_string_pretty(&v).expect("serialize") + "\n").expect("write endpoints cache");
+                            let serialized = serde_json::to_string_pretty(&v)
+                                .map_err(|e| format!("serialize endpoints for {id}: {e}"))?;
+                            std::fs::write(&path, format!("{serialized}\n"))
+                                .map_err(|e| format!("write endpoints cache {}: {e}", path.display()))?;
                         }
+                        fetched += 1;
                     }
                     Err(e) => {
                         failed += 1;
@@ -408,7 +433,8 @@ fn main() {
                 }
                 tokio::time::sleep(Duration::from_millis(150)).await;
             }
-        });
+            Ok::<(), String>(())
+        })?;
         println!("OpenRouter endpoint listings: {fetched} fetched, {cached} cached, {failed} unavailable");
     }
 
@@ -425,7 +451,7 @@ fn main() {
             let hit = m["openrouterId"].as_str().is_some_and(|id| prices.endpoint(id, pid).is_some());
             let c = coverage.entry(pid.as_str()).or_insert((0, 0));
             c.1 += 1;
-            c.0 += hit as usize;
+            c.0 += usize::from(hit);
         }
     }
     let gaps: Vec<String> = coverage.iter().filter(|(_, (hit, total))| hit < total).map(|(pid, (hit, total))| format!("{pid} {hit}/{total}")).collect();
@@ -436,7 +462,8 @@ fn main() {
         if gaps.is_empty() { String::new() } else { format!("; without one: {}", gaps.join(", ")) }
     );
 
-    std::fs::create_dir_all(&configs_dir).expect("configs/aa");
+    std::fs::create_dir_all(&configs_dir)
+        .map_err(|e| format!("create configs directory {}: {e}", configs_dir.display()))?;
     let (mut written, mut repriced, mut unchanged, mut unpriced) = (0, 0, 0, 0);
     for (pid, mid, m) in &all_routes {
         let Some(provider) = catalog["providers"].get(pid) else { continue };
@@ -448,13 +475,19 @@ fn main() {
             if !reprice {
                 continue;
             }
-            let mut cfg: Value = serde_json::from_slice(&std::fs::read(&path).expect("read config")).expect("parse config");
+            let bytes = std::fs::read(&path)
+                .map_err(|e| format!("read config {}: {e}", path.display()))?;
+            let mut cfg: Value = serde_json::from_slice(&bytes)
+                .map_err(|e| format!("parse config {}: {e}", path.display()))?;
             let note = describe(pricing.as_ref());
-            if apply_pricing(&mut cfg, pricing) {
+            if apply_pricing(&mut cfg, pricing).map_err(|e| format!("{name}: {e}"))? {
                 repriced += 1;
                 println!("{} {name}: pricing -> {note}", if dry_run { "would reprice" } else { "repriced" });
                 if !dry_run {
-                    std::fs::write(&path, serde_json::to_string_pretty(&cfg).expect("serialize") + "\n").expect("write config");
+                    let serialized = serde_json::to_string_pretty(&cfg)
+                        .map_err(|e| format!("serialize config {name}: {e}"))?;
+                    std::fs::write(&path, format!("{serialized}\n"))
+                        .map_err(|e| format!("write config {}: {e}", path.display()))?;
                 }
             } else {
                 unchanged += 1;
@@ -487,10 +520,13 @@ fn main() {
             "base_url": base,
         });
         let known = pricing.is_some();
-        apply_pricing(&mut cfg, pricing);
-        unpriced += !known as usize;
+        apply_pricing(&mut cfg, pricing).map_err(|e| format!("{name}: {e}"))?;
+        unpriced += usize::from(!known);
         if !dry_run {
-            std::fs::write(&path, serde_json::to_string_pretty(&cfg).expect("serialize") + "\n").expect("write config");
+            let serialized = serde_json::to_string_pretty(&cfg)
+                .map_err(|e| format!("serialize config {name}: {e}"))?;
+            std::fs::write(&path, format!("{serialized}\n"))
+                .map_err(|e| format!("write config {}: {e}", path.display()))?;
         }
         written += 1;
     }
@@ -505,8 +541,9 @@ fn main() {
         for f in &faults {
             eprintln!("{f}");
         }
-        std::process::exit(1);
+        return Ok(ExitCode::FAILURE);
     }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Why this route's model id is what it is (`openrouter-exact`, `huggingface`, …).
@@ -638,17 +675,19 @@ mod tests {
     fn apply_pricing_is_keyed_by_the_config_model_and_reports_changes() {
         let mut cfg = json!({"model": "m", "pricing": {"input": 1, "output": 3}});
         let priced = Priced { block: json!({"m": {"input": 1, "output": 3}}), source: SOURCE_AA, endpoint: None };
-        assert!(apply_pricing(&mut cfg, Some(priced.clone())));
+        assert_eq!(apply_pricing(&mut cfg, Some(priced.clone())), Ok(true));
         assert_eq!(cfg["pricing"], json!({"m": {"input": 1, "output": 3}}));
         assert_eq!(cfg["aa_price_source"], SOURCE_AA);
         assert!(cfg.get("aa_price_endpoint").is_none());
         // Same values again: no change, so --reprice leaves the file alone.
-        assert!(!apply_pricing(&mut cfg, Some(priced.clone())));
+        assert_eq!(apply_pricing(&mut cfg, Some(priced.clone())), Ok(false));
         let with_endpoint = Priced { endpoint: Some("deepinfra".into()), ..priced };
-        assert!(apply_pricing(&mut cfg, Some(with_endpoint)));
+        assert_eq!(apply_pricing(&mut cfg, Some(with_endpoint)), Ok(true));
         assert_eq!(cfg["aa_price_endpoint"], "deepinfra");
-        assert!(apply_pricing(&mut cfg, None));
+        assert_eq!(apply_pricing(&mut cfg, None), Ok(true));
         assert!(cfg.get("pricing").is_none() && cfg.get("aa_price_source").is_none() && cfg.get("aa_price_endpoint").is_none());
+        let mut non_obj = json!(["not", "an", "object"]);
+        assert!(apply_pricing(&mut non_obj, None).is_err());
     }
 
     #[test]

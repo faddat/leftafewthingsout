@@ -9,13 +9,112 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 
-use iroh::{endpoint::presets, Endpoint, EndpointAddr, SecretKey};
-use iroh_base::EndpointId;
+use iroh::{
+    endpoint::{presets, Connection, TransportAddrUsage},
+    Endpoint, EndpointAddr, SecretKey,
+};
+use iroh_base::{EndpointId, TransportAddr};
 use iroh_tickets::endpoint::EndpointTicket;
+use serde::{Deserialize, Serialize};
 use tracing::{debug, info};
 
 use crate::ticket::ONLINE_TIMEOUT;
-use crate::{GATEWAY_ALPNS, Result};
+use crate::{Result, GATEWAY_ALPNS};
+
+/// Transport path classification for an Iroh connection.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransportKind {
+    /// Direct IP/UDP path to the remote peer.
+    Direct,
+    /// Relayed path through an Iroh relay server.
+    Relay,
+    /// Custom transport path.
+    Custom,
+    /// No active transport path observed yet (or disconnected).
+    #[default]
+    Unknown,
+}
+
+impl From<&TransportAddr> for TransportKind {
+    fn from(addr: &TransportAddr) -> Self {
+        if addr.is_ip() {
+            Self::Direct
+        } else if addr.is_relay() {
+            Self::Relay
+        } else {
+            Self::Custom
+        }
+    }
+}
+
+/// Structured connection diagnostics exposed for telemetry, UI status, and troubleshooting.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransportDiagnostics {
+    /// Selected path transport classification (`direct` vs `relay`).
+    pub transport: TransportKind,
+    /// Convenience flag: `true` when traffic is flowing over a direct IP path.
+    pub is_direct: bool,
+    /// Convenience flag: `true` when traffic is flowing via a relay server.
+    pub is_relay: bool,
+    /// Round-trip time estimate for the selected path in milliseconds, if connected.
+    pub rtt_ms: Option<u64>,
+    /// Selected remote transport address (IP socket address or `relay:<url>`), if known.
+    pub remote_addr: Option<String>,
+    /// Remote peer's lowercase hex endpoint ID, if known.
+    pub remote_id: Option<String>,
+    /// Cumulative number of reconnect attempts recorded for this peer/tunnel.
+    pub reconnect_count: u64,
+}
+
+impl TransportDiagnostics {
+    /// Snapshot structured transport diagnostics from a live Iroh [`Connection`].
+    pub fn from_connection(conn: &Connection, reconnect_count: u64) -> Self {
+        let paths = conn.paths();
+        let selected = paths
+            .iter()
+            .find(|p| p.is_selected())
+            .or_else(|| paths.iter().find(|p| p.is_ip()))
+            .or_else(|| paths.iter().next());
+
+        let (transport, rtt_ms, remote_addr) = match selected {
+            Some(path) => {
+                let kind = TransportKind::from(path.remote_addr());
+                let rtt = path.rtt().as_millis().min(u64::MAX as u128) as u64;
+                (kind, Some(rtt), Some(path.remote_addr().to_string()))
+            }
+            None => (TransportKind::Unknown, None, None),
+        };
+
+        Self {
+            transport,
+            is_direct: transport == TransportKind::Direct,
+            is_relay: transport == TransportKind::Relay,
+            rtt_ms,
+            remote_addr,
+            remote_id: Some(data_encoding::HEXLOWER.encode(conn.remote_id().as_bytes())),
+            reconnect_count,
+        }
+    }
+
+    /// Build diagnostics for a disconnected or not-yet-connected remote peer.
+    pub fn disconnected(remote_id: Option<EndpointId>, reconnect_count: u64) -> Self {
+        Self {
+            transport: TransportKind::Unknown,
+            is_direct: false,
+            is_relay: false,
+            rtt_ms: None,
+            remote_addr: None,
+            remote_id: remote_id.map(|id| data_encoding::HEXLOWER.encode(id.as_bytes())),
+            reconnect_count,
+        }
+    }
+}
+
+/// Convenience helper matching [`TransportDiagnostics::from_connection`].
+pub fn diagnostics_from_connection(conn: &Connection, reconnect_count: u64) -> TransportDiagnostics {
+    TransportDiagnostics::from_connection(conn, reconnect_count)
+}
 
 /// Where a persistent identity is stored when nothing else is configured.
 pub fn default_secret_path() -> PathBuf {
@@ -155,6 +254,53 @@ impl MeshNode {
         .is_ok()
     }
 
+    /// Snapshot live connection diagnostics (direct vs relay, RTT ms, remote addr, reconnect count).
+    pub fn connection_diagnostics(
+        &self,
+        conn: &Connection,
+        reconnect_count: u64,
+    ) -> TransportDiagnostics {
+        TransportDiagnostics::from_connection(conn, reconnect_count)
+    }
+
+    /// Snapshot best-known transport diagnostics for a remote peer from the endpoint's
+    /// address table (without needing a handle to a live [`Connection`]).
+    pub async fn remote_diagnostics(
+        &self,
+        id: EndpointId,
+        reconnect_count: u64,
+    ) -> TransportDiagnostics {
+        let Some(info) = self.endpoint.remote_info(id).await else {
+            return TransportDiagnostics::disconnected(Some(id), reconnect_count);
+        };
+        let selected = info
+            .addrs()
+            .find(|a| matches!(a.usage(), TransportAddrUsage::Active) && a.addr().is_ip())
+            .or_else(|| {
+                info.addrs()
+                    .find(|a| matches!(a.usage(), TransportAddrUsage::Active))
+            })
+            .or_else(|| info.addrs().find(|a| a.addr().is_ip()))
+            .or_else(|| info.addrs().next());
+
+        let (transport, remote_addr) = match selected {
+            Some(addr_info) => (
+                TransportKind::from(addr_info.addr()),
+                Some(addr_info.addr().to_string()),
+            ),
+            None => (TransportKind::Unknown, None),
+        };
+        TransportDiagnostics {
+            transport,
+            is_direct: transport == TransportKind::Direct,
+            is_relay: transport == TransportKind::Relay,
+            rtt_ms: None,
+            remote_addr,
+            remote_id: Some(data_encoding::HEXLOWER.encode(id.as_bytes())),
+            reconnect_count,
+        }
+    }
+
     pub async fn close(&self) {
         self.endpoint.close().await;
     }
@@ -179,5 +325,32 @@ mod tests {
         let b = load_or_create_secret(Some(&path)).unwrap();
         assert_eq!(a.public(), b.public(), "identity must be stable across loads");
         assert!(matches!(secret_from_env_or_file("LAFTO_TEST_UNSET_VAR_xyz"), Ok(None)));
+    }
+
+    #[test]
+    fn transport_diagnostics_classifies_direct_relay_and_serializes() {
+        let ip_addr: std::net::SocketAddr = "127.0.0.1:4433".parse().unwrap();
+        assert_eq!(
+            TransportKind::from(&TransportAddr::Ip(ip_addr)),
+            TransportKind::Direct
+        );
+        let relay = iroh_base::RelayUrl::from_str("https://relay.example/").unwrap();
+        assert_eq!(
+            TransportKind::from(&TransportAddr::Relay(relay)),
+            TransportKind::Relay
+        );
+
+        let key = SecretKey::generate();
+        let diag = TransportDiagnostics::disconnected(Some(key.public()), 3);
+        assert_eq!(diag.transport, TransportKind::Unknown);
+        assert!(!diag.is_direct && !diag.is_relay);
+        assert_eq!(diag.rtt_ms, None);
+        assert_eq!(diag.remote_addr, None);
+        assert_eq!(diag.reconnect_count, 3);
+        assert!(diag.remote_id.as_deref().is_some_and(|s| s.len() == 64));
+
+        let json = serde_json::to_string(&diag).unwrap();
+        let back: TransportDiagnostics = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, diag);
     }
 }

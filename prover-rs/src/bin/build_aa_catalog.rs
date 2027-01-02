@@ -1,4 +1,6 @@
 //! Build the Artificial Analysis/OpenRouter catalog as JSON. Never changes harness configs.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 use anyhow::{Context, Result};
 use clap::Parser;
 use regex::Regex;
@@ -7,8 +9,31 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
+    sync::LazyLock,
     time::Duration,
 };
+
+static HTML_ENTITY_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"&#(x[0-9a-fA-F]+|[0-9]+);").ok());
+static WHITESPACE_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\s+").ok());
+static HTML_TAG_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"<[^>]+>").ok());
+static NEXT_CHUNK_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"(?s)self\.__next_f\.push\(\[1,"((?:[^"\\]|\\.)*)"\]\)"#).ok());
+static MODEL_START_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"\{"id":"[0-9a-f-]{36}","release":\{"slug""#).ok());
+static TR_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?s)<tr[^>]*>(.*?)</tr>").ok());
+static CELL_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?s)<t[dh][^>]*>(.*?)</t[dh]>").ok());
+static IMG_ALT_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"<img alt="([^"]*)""#).ok());
+static MODEL_HREF_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"href="(/models/[^"]+)""#).ok());
+static NON_ALNUM_DOT_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"[^a-z0-9.]+").ok());
+static TRAILING_ZERO_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\.0+$").ok());
+static PAREN_VARIANT_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"\s*\(.*\)\s*$").ok());
 const LB: &str = "https://artificialanalysis.ai/leaderboards/models";
 const OR: &str = "https://openrouter.ai/api/v1/models";
 #[derive(Parser)]
@@ -60,9 +85,6 @@ fn cached(
     fs::write(path, &text)?;
     Ok(text)
 }
-fn re(p: &str) -> Regex {
-    Regex::new(p).expect("static regex")
-}
 fn decode_html(s: &str) -> String {
     let mut out = s
         .replace("&quot;", "\"")
@@ -71,33 +93,42 @@ fn decode_html(s: &str) -> String {
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&nbsp;", " ");
-    out = re(r"&#(x[0-9a-fA-F]+|[0-9]+);")
-        .replace_all(&out, |c: &regex::Captures| {
-            let value = if let Some(x) = c[1].strip_prefix('x') {
-                u32::from_str_radix(x, 16).ok()
-            } else {
-                c[1].parse().ok()
-            };
-            value
-                .and_then(char::from_u32)
-                .map(|c| c.to_string())
-                .unwrap_or_else(|| c[0].into())
-        })
-        .into_owned();
+    if let Some(re) = HTML_ENTITY_RE.as_ref() {
+        out = re
+            .replace_all(&out, |c: &regex::Captures| {
+                let value = if let Some(x) = c[1].strip_prefix('x') {
+                    u32::from_str_radix(x, 16).ok()
+                } else {
+                    c[1].parse().ok()
+                };
+                value
+                    .and_then(char::from_u32)
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| c[0].into())
+            })
+            .into_owned();
+    }
     out.replace("&amp;", "&")
 }
 fn text(html: &str) -> String {
-    decode_html(&re(r"\s+").replace_all(&re(r"<[^>]+>").replace_all(html, " "), " "))
-        .trim()
-        .into()
+    let no_tags = match HTML_TAG_RE.as_ref() {
+        Some(re) => re.replace_all(html, " "),
+        None => std::borrow::Cow::Borrowed(html),
+    };
+    let collapsed = match WHITESPACE_RE.as_ref() {
+        Some(re) => re.replace_all(&no_tags, " "),
+        None => no_tags,
+    };
+    decode_html(&collapsed).trim().into()
 }
 fn parse_leaderboard(html: &str) -> Vec<V> {
-    let chunks = re(r#"(?s)self\.__next_f\.push\(\[1,"((?:[^"\\]|\\.)*)"\]\)"#);
+    let (Some(chunks), Some(starts)) = (NEXT_CHUNK_RE.as_ref(), MODEL_START_RE.as_ref()) else {
+        return vec![];
+    };
     let payload = chunks
         .captures_iter(html)
         .filter_map(|c| serde_json::from_str::<String>(&format!("\"{}\"", &c[1])).ok())
         .collect::<String>();
-    let starts = re(r#"\{"id":"[0-9a-f-]{36}","release":\{"slug""#);
     let mut models = vec![];
     for m in starts.find_iter(&payload) {
         let mut stream = serde_json::Deserializer::from_str(&payload[m.start()..]).into_iter::<V>();
@@ -108,10 +139,14 @@ fn parse_leaderboard(html: &str) -> Vec<V> {
     models
 }
 fn parse_table(html: &str) -> Vec<V> {
-    let row = re(r"(?s)<tr[^>]*>(.*?)</tr>");
-    let cells = re(r"(?s)<t[dh][^>]*>(.*?)</t[dh]>");
-    let image = re(r#"<img alt="([^"]*)""#);
-    let href = re(r#"href="(/models/[^"]+)""#);
+    let (Some(row), Some(cells), Some(image), Some(href)) = (
+        TR_RE.as_ref(),
+        CELL_RE.as_ref(),
+        IMG_ALT_RE.as_ref(),
+        MODEL_HREF_RE.as_ref(),
+    ) else {
+        return vec![];
+    };
     let mut models = vec![];
     for r in row.captures_iter(html) {
         let cs: Vec<_> = cells
@@ -207,10 +242,18 @@ fn loose(s: &str) -> BTreeSet<String> {
         "v2",
         "0",
     ];
-    re(r"[^a-z0-9.]+")
-        .split(&s.to_lowercase())
+    let lower = s.to_lowercase();
+    let parts: Vec<&str> = match NON_ALNUM_DOT_RE.as_ref() {
+        Some(re) => re.split(&lower).collect(),
+        None => vec![lower.as_str()],
+    };
+    parts
+        .into_iter()
         .filter(|s| !s.is_empty())
-        .map(|s| re(r"\.0+$").replace(s, "").into_owned())
+        .map(|s| match TRAILING_ZERO_RE.as_ref() {
+            Some(re) => re.replace(s, "").into_owned(),
+            None => s.to_owned(),
+        })
         .filter(|s| !drop.contains(&s.as_str()))
         .collect()
 }
@@ -261,12 +304,18 @@ fn match_or<'a>(model: &V, models: &'a [V]) -> (Option<&'a V>, &'static str) {
     (None, "none")
 }
 fn strip_variant(s: &str) -> String {
-    re(r"\s*\(.*\)\s*$").replace(s, "").trim().into()
+    match PAREN_VARIANT_RE.as_ref() {
+        Some(re) => re.replace(s, "").trim().into(),
+        None => s.trim().into(),
+    }
 }
 fn provider_names(html: &str) -> Vec<String> {
+    let (Some(tr_re), Some(cell_re)) = (TR_RE.as_ref(), CELL_RE.as_ref()) else {
+        return vec![];
+    };
     let mut names = vec![];
-    for row in re(r"(?s)<tr[^>]*>(.*?)</tr>").captures_iter(html).skip(2) {
-        if let Some(c) = re(r"(?s)<t[dh][^>]*>(.*?)</t[dh]>").captures(&row[1]) {
+    for row in tr_re.captures_iter(html).skip(2) {
+        if let Some(c) = cell_re.captures(&row[1]) {
             let name = text(&c[1]);
             if !name.is_empty() && !names.contains(&name) {
                 names.push(name);
@@ -275,7 +324,7 @@ fn provider_names(html: &str) -> Vec<String> {
     }
     names
 }
-fn derive_id<'a>(o: Option<&'a V>, p: &V, creator: &str) -> (Option<String>, &'static str) {
+fn derive_id(o: Option<&V>, p: &V, creator: &str) -> (Option<String>, &'static str) {
     let Some(o) = o else { return (None, "none") };
     let id = s(o, "id");
     let (vendor, suffix) = id.split_once('/').unwrap_or((id, ""));
@@ -359,7 +408,7 @@ fn camel(
     let best = variants
         .iter()
         .max_by(|a, b| score(a).total_cmp(&score(b)))
-        .unwrap();
+        .unwrap_or(model);
     let levels: BTreeSet<_> = variants
         .iter()
         .map(|v| s(v, "suffix"))
@@ -377,14 +426,15 @@ fn write(path: &Path, body: &str) -> Result<()> {
     Ok(())
 }
 fn report(catalog: &V, scraped: bool) -> String {
-    let models = catalog["models"].as_array().unwrap();
+    let empty_vec = Vec::new();
+    let models = catalog["models"].as_array().unwrap_or(&empty_vec);
     let ready = |r: &&V| !r["apiModelId"].is_null() && r["needsBaseUrl"] != true;
     let mut routable = vec![];
     let mut enterprise = vec![];
     let mut missing = vec![];
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for m in models {
-        let rs = m["routes"].as_array().unwrap();
+        let rs = m["routes"].as_array().unwrap_or(&empty_vec);
         if rs.iter().any(|r| ready(&r)) {
             routable.push(m);
             for r in rs.iter().filter(ready) {
@@ -499,14 +549,13 @@ fn main() -> Result<()> {
     let mut output = vec![];
     let mut tiers: BTreeMap<&str, usize> = BTreeMap::new();
     for (slug, variants) in groups {
-        let rep = variants
-            .iter()
-            .max_by(|a, b| {
-                score(a)
-                    .total_cmp(&score(b))
-                    .then(s(a, "name").cmp(s(b, "name")))
-            })
-            .unwrap();
+        let Some(rep) = variants.iter().max_by(|a, b| {
+            score(a)
+                .total_cmp(&score(b))
+                .then(s(a, "name").cmp(s(b, "name")))
+        }) else {
+            continue;
+        };
         let (matched, tier) = match_or(rep, or_models);
         *tiers.entry(tier).or_default() += 1;
         let names = aa.get(&slug).cloned().unwrap_or_default();

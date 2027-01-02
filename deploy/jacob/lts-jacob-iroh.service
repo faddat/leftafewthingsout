@@ -2,15 +2,21 @@
 Description=Jacob persistent Iroh endpoint for authenticated control
 Wants=lts-jacob-control.service
 After=lts-jacob-control.service network-online.target
-StartLimitIntervalSec=0
+StartLimitIntervalSec=300
+StartLimitBurst=10
 
 [Service]
 Type=exec
 WorkingDirectory=%h/.local/share/lts-jacob
 Environment="PATH=%h/.local/share/lts-jacob/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
-ExecStart=%h/.local/share/lts-jacob/bin/lts-fleet serve-control %h/.local/share/lts-jacob/endpoint
+Environment=LTS_ENDPOINT_DIR=%h/.local/share/lts-jacob/endpoint
+EnvironmentFile=-%h/.config/leftafewthingsout/jacob.env
+ExecStart=%h/.local/share/lts-jacob/bin/lts-fleet serve-control ${LTS_ENDPOINT_DIR}
+StandardOutput=journal
+StandardError=journal
+MemoryMax=512M
 Restart=always
-RestartSec=10s
+RestartSec=5
 TimeoutStopSec=20s
 KillMode=control-group
 UMask=0077

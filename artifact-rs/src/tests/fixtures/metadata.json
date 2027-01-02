@@ -1,0 +1,74 @@
+[
+  {
+    "number": 101,
+    "author": { "login": "alice" },
+    "createdAt": "2026-01-01T10:00:00Z",
+    "state": "MERGED",
+    "title": "proof: Alpha.1",
+    "source": "upstream-alice"
+  },
+  {
+    "number": 102,
+    "author": "faddat",
+    "createdAt": "2026-01-02T12:00:00Z",
+    "state": "OPEN",
+    "path": "proofs/Alpha.1.lean",
+    "source": "local-faddat"
+  },
+  {
+    "number": 102,
+    "author": "faddat",
+    "createdAt": "2026-01-02T12:00:00Z",
+    "state": "OPEN",
+    "path": "proofs/Alpha.1.lean",
+    "source": "local-faddat"
+  },
+  {
+    "number": 103,
+    "author": "bob",
+    "createdAt": "2026-01-01T08:00:00Z",
+    "state": "MERGED",
+    "title": "reduction: Beta.R1",
+    "source": "upstream-bob"
+  },
+  {
+    "number": 104,
+    "author": "faddat",
+    "createdAt": "2026-01-03T09:00:00Z",
+    "state": "OPEN",
+    "title": "reduction: Beta.R1",
+    "source": "local-faddat"
+  },
+  {
+    "number": 105,
+    "author": "carol",
+    "createdAt": "2026-01-01T06:00:00Z",
+    "state": "MERGED",
+    "title": "statement: Gamma.2",
+    "source": "upstream-carol"
+  },
+  {
+    "number": 106,
+    "author": "faddat",
+    "createdAt": "2026-01-04T06:00:00Z",
+    "state": "MERGED",
+    "title": "statement: Gamma.2",
+    "source": "local-faddat"
+  },
+  {
+    "number": 107,
+    "author": "faddat",
+    "createdAt": "2026-01-05T00:00:00Z",
+    "state": "OPEN",
+    "title": "[batch] combined proofs",
+    "source": "local-faddat"
+  },
+  {
+    "number": 108,
+    "author": "alice",
+    "createdAt": "2026-01-06T00:00:00Z",
+    "state": "OPEN",
+    "path": "proofs/Delta.1.lean",
+    "source": "upstream-alice"
+  }
+]

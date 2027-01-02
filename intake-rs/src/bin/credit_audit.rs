@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 use anyhow::Result;
 use clap::Parser;
 use regex::Regex;
@@ -51,7 +53,10 @@ fn run() -> Result<()> {
         };
         n += 1;
         let sid = &cap[1];
-        let id = p.file_stem().unwrap().to_string_lossy();
+        let id = p
+            .file_stem()
+            .ok_or_else(|| anyhow::anyhow!("missing file stem for {}", p.display()))?
+            .to_string_lossy();
         if !cache.contains_key(sid) {
             let mut h = None;
             for _ in 0..3 {
@@ -107,7 +112,9 @@ fn run() -> Result<()> {
         };
         ok.push(id.to_string());
         let new = format!("-- adapted from proofs/{sid}.lean by @{h}");
-        let old = cap.get(0).unwrap();
+        let old = cap
+            .get(0)
+            .ok_or_else(|| anyhow::anyhow!("regex capture group 0 missing for {id}"))?;
         if new != old.as_str() {
             changed += 1;
             println!(

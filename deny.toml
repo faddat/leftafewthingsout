@@ -1,0 +1,115 @@
+# cargo-deny configuration for LeftAFewThingsOut (lts_harness)
+# Docs: https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+all-features = false
+no-default-features = false
+
+[output]
+feature-depth = 1
+
+[advisories]
+# Vulnerabilities and unsound advisories are denied by default in cargo-deny v2.
+# Flag unmaintained direct workspace dependencies and yanked crates.
+unmaintained = "workspace"
+yanked = "warn"
+ignore = []
+
+[licenses]
+# Standard permissive OSI-approved licenses (+ MPL-2.0 weak copyleft and CDLA-Permissive-2.0).
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "MPL-2.0",
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.8
+unused-allowed-license = "allow"
+
+[licenses.private]
+# Ignore unpublished workspace crates (publish = false).
+ignore = true
+
+# Workspace-local member crates covered by the repository root MIT LICENSE
+# whose manifests do not yet declare `license.workspace = true`.
+[[licenses.clarify]]
+crate = "iroh-cluster-hub"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
+crate = "lts-artifact"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
+crate = "lts-fleet"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
+crate = "lts-gpu"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
+crate = "lts-intake"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
+crate = "lts-prover"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
+crate = "lts-receipts"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
+crate = "lts-worker"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
+crate = "lts-worker-control"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
+crate = "swarm-visualizer"
+expression = "MIT"
+license-files = []
+
+[bans]
+# Flag duplicate crate versions and wildcard version requirements.
+multiple-versions = "warn"
+wildcards = "warn"
+allow-wildcard-paths = true
+highlight = "all"
+workspace-default-features = "allow"
+external-default-features = "allow"
+allow = []
+deny = []
+skip = []
+skip-tree = []
+
+[sources]
+# Restrict third-party dependencies strictly to crates.io.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
+
+[sources.allow-org]
+github = []
+gitlab = []
+bitbucket = []

@@ -64,6 +64,82 @@ curl -s "$HUB/public/leaderboard"
 
 ---
 
+## Protocol Fee Accounting & Payout Lifecycle
+
+### Fee Schedule & Precision Rules
+
+- **Default protocol fee:** `1000 bps` (**`10.00%`**) of every verified proof's `gross_points` is credited to the coordinator account **`faddat` (`@faddat`)**; the contributor keeps the remaining **`90.00%`**.
+- **Source of truth:** `DEFAULT_FEE_BPS = 1000` in `hub-rs/src/main.rs`, mirrored in `tauri/src-tauri/src/fees.rs` (`FEE_BPS = 1_000`) so clients can preview the exact split prior to submission.
+- **Bounds & explicit waiver:** `hub-rs` accepts `--fee-bps <N>` and clamps it to `[0, 2500]` (`0.00%`–`25.00%`). Passing `--fee-bps 0` is an **explicit operator waiver only**; the default remains `1000 bps` (`10%`). An optional coordinator payout address can be announced via `LAFTO_FEE_RECIPIENT_ADDRESS` (never required).
+- **Exact rounding (ties-to-even, 4 decimal places):** Both `hub-rs` (`round()`) and `tauri` (`round4()`) compute:
+  ```text
+  protocol_fee_points    = round_ties_even(gross_points * fee_bps / 10_000, 4 decimals)
+  net_contributor_credit = round_ties_even(gross_points - protocol_fee_points, 4 decimals)
+  ```
+  where `round_ties_even(x, 4)` evaluates `(x * 10_000.0).round_ties_even() / 10_000.0` (matching Python's `round(x, 4)` / IEEE-754 banker's rounding).
+
+### Worked Numeric Examples
+
+| Scenario | `status` | `gross_points` | `protocol_fee_bps` | Unrounded Fee | `protocol_fee_points` (`@faddat`) | `net_contributor_credit` | Notes |
+|---|---|---:|---:|---:|---:|---:|---|
+| Standard compact root (default 10%) | `verified_submitted` | `46.0` | `1000` | `4.6` | **`4.6`** | **`41.4`** | Default `genesis-v1` split (10% / 90%) |
+| High-value root (default 10%) | `verified_submitted` | `100.0` | `1000` | `10.0` | **`10.0`** | **`90.0`** | Exact decimal split |
+| Fractional root (4-decimal rounding) | `verified_submitted` | `123.4567` | `1000` | `12.34567` | **`12.3457`** | **`111.111`** | Rounds up at 5th decimal (`7 > 5`) |
+| Ties-to-even (rounds down to even) | `verified_submitted` | `1.0005` | `1000` | `0.10005` | **`0.1`** (`0.1000`) | **`0.9005`** | `1000.5` rounds to even `1000` |
+| Ties-to-even (rounds up to even) | `verified_submitted` | `1.0015` | `1000` | `0.10015` | **`0.1002`** | **`0.9013`** | `1001.5` rounds to even `1002` |
+| Rejected proof | `rejected` | `0.0` | `1000` | `0.0` | **`0.0`** | **`0.0`** | Rejected proofs mint zero credit; lease is released |
+| Explicit operator waiver (`--fee-bps 0`) | `verified_submitted` | `46.0` | `0` | `0.0` | **`0.0`** | **`46.0`** | Only when hub starts with `--fee-bps 0` |
+
+> Non-finite (`NaN`/`inf`) or negative `gross_points` clamp to `0.0` in client previews (`fees::split`), and `hub-rs` forces `gross_points = 0.0` whenever `status == "rejected"`, ensuring a failed proof can never mint positive credit or negative fees.
+
+### End-to-End Settlement & Payout Lifecycle
+
+1. **Registration (`POST /public/register`):** Binds a contributor `handle` and optional `payout_address` to a newly issued `node_id` and `node_token` (only `sha256(node_token)` is stored on the hub). Appends a `public_node_registered` entry to `public_ledger.jsonl`.
+2. **Exclusive Lease (`POST /public/lease`):** Grants a TTL-bounded claim (`ttl_sec`, default `900`, clamped `120..3600`) persisted atomically in `public_leases.json` so two nodes never duplicate work on the same root.
+3. **Candidate Submission (`POST /public/submit`):** Edge-validates Lean source (size `16` chars to `256 KiB`; rejects `sorry`, `admit`, `axiom`, `native_decide`, `#eval`) and rejects exact `(problem_id, proof_sha256)` duplicates with `409 duplicate_proof_already_submitted`. Captures `protocol_fee_bps` from `economics.current_fee_bps`, queues the submission as `status = "queued_for_verify"`, and appends `proof_submitted` to `public_ledger.jsonl`.
+4. **Verification & Upstream Relay:** The coordinator checks the candidate in Lean 4.33.1 and submits accepted proofs through its sole-signer Left to Solve account (`@faddat`), capturing the upstream receipt sequence (`lts_receipt_seq`). Under the current `intake-rs` relay credit policy (`intake-rs/README.md`), newly accepted live receipts are archived locally in phase `awaiting_credit_evidence` until authoritative upstream awarded-credit evidence is bound before calling `/public/settle`.
+5. **Final Settlement (`POST /public/settle`, coordinator secret required):**
+   - **Durable commit order:** `hub-rs` atomically writes the `proof_settled` event to `public_ledger.jsonl` first (`tmp` + `fsync` + `rename` + parent-dir `fsync`), then persists `public_submissions.jsonl`. On restart, `hub-rs` replays `proof_settled` events from the ledger onto the submission cache so ledger state is always authoritative.
+   - **Duplicate replay idempotency:** Re-submitting `/public/settle` with identical `(submission_id, status, gross_points, protocol_fee_bps, protocol_fee_points, net_contributor_credit, lts_receipt_seq)` returns `200 OK` with `"idempotent_replay": true` and appends **nothing** to `public_ledger.jsonl`.
+   - **Conflict protection:** Sending `/public/settle` for an already-settled `submission_id` with any differing value is rejected with `409 submission_already_settled` alongside the `recorded` settlement.
+   - **Deduplicated aggregation:** Both `GET /public/leaderboard` and coordinator fee totals (`coordinator.protocol_fee_points`) count each `submission_id` at most once (its latest `proof_settled` event), preventing double-crediting even if a legacy ledger contains repeated entries.
+   - **Payout accounting note:** Ledger entries are cryptographic Proof-of-Useful-Math credit receipts bound to `handle` and optional `payout_address`. Recording a credit receipt on the hub does not trigger an automated on-chain transfer or reimburse third-party LLM provider bills.
+
+### SHA-256 Hash-Chain Verification
+
+Every entry in `public_ledger.jsonl` forms an append-only hash chain anchored to the 64-zero genesis hash (`0000...0000`):
+
+```text
+canonical_body = canonical_json({ "event", "index", "payload", "prev_hash", "ts" })
+entry_hash     = sha256_hex(canonical_body)
+```
+
+where `canonical_json` uses sorted keys, compact `","` / `":"` separators, and ASCII `\uXXXX` escaping for characters with codepoint `>= 127` (matching Python `json.dumps(..., sort_keys=True, separators=(",", ":"), ensure_ascii=True)`).
+
+- **Live hub verification:**
+  ```bash
+  curl -s "$HUB/public/ledger?verify=1" | jq '.integrity'
+  # Expected: {"valid": true, "length": <N>, "head_hash": "<64-hex>"}
+  # On tampering or gap: {"valid": false, "broken_at": <index>, "length": <N>}
+  ```
+- **Independent offline verification** (against an exported `public_ledger.jsonl`):
+  ```bash
+  python3 -c '
+  import hashlib, json, sys
+  prev = "0" * 64
+  for i, line in enumerate(open(sys.argv[1])):
+      e = json.loads(line)
+      body = {k: e[k] for k in ("index", "ts", "event", "prev_hash", "payload")}
+      raw = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+      expected = hashlib.sha256(raw.encode()).hexdigest()
+      assert e["index"] == i and e["prev_hash"] == prev and e["entry_hash"] == expected, f"broken at {i}"
+      prev = expected
+  print(f"OK: {i + 1} entries verified, head={prev}")
+  ' public_ledger.jsonl
+  ```
+
+---
+
 ## HTTP API Reference (`hub-rs`, public node protocol `v1`)
 
 | Method & Path | Auth | Description |

@@ -1,74 +1,56 @@
-# Rust numerical and Lean sweep tools
+# `lafto-sweep` (`sweep-rs`)
 
-Standalone crate porting `pari_z3_hunter.py`, `zero_token_lean_sweeper.py`,
-`nvme_prime_engine.cpp`, `erdos64_sat_search.py`, and `erdos647_gpu_sieve.py`.
-Build with `cargo build --release --manifest-path
-lts_harness/sweep-rs/Cargo.toml`. No Python, C++, PARI/GP, or Z3 runtime is required.
+Standalone Rust numerical search and Lean tactic sweep tools porting `pari_z3_hunter.py`, `zero_token_lean_sweeper.py`, `nvme_prime_engine.cpp`, `erdos64_sat_search.py`, and `erdos647_gpu_sieve.py`. No Python, C++, PARI/GP, or Z3 runtime is required.
 
-## Binaries
+## Build
 
-* `pari-z3-hunter [LOG] [--once]` implements the original three searches directly
-  in Rust: factorial square checks for Brocard-Ramanujan (`num-bigint` arithmetic
-  and integer square root), a prime sieve and exact modular arithmetic for
-  Wieferich/Mirimanoff, and the original bounded Fermat candidate enumeration.
-  The Fermat candidate primality filter uses the established deterministic
-  64-bit Miller-Rabin witness set instead of GP's probable-prime filter.
-  Defaults preserve the original bounds: factorials through 50,000, primes
-  through 200,000,000, and Fermat m=14..30, k=1..500,000. Smaller bounds can be
-  selected with `--brocard-max`, `--prime-max`, `--fermat-max-m`, and
-  `--fermat-max-k`; these options cannot expand the original search domain.
-  The sieve needs about 12 MiB at its default cap; this binary uses one thread.
-  The legacy script contained no Z3 or Wall-Sun-Sun implementation despite its
-  names; neither is invented here. Default behavior repeats the searches with a
-  five-second pause between rounds. The binary name and `GP_*` log tags remain
-  for compatibility; no external GP process or script is used.
-* `zero-token-lean-sweeper --fc-dir DIR --stmts-dir DIR --queue FILE` accepts the
-  original directory, worker, batch, line-limit and index options. It requires
-  `lake` and the existing Lean project with its dependency cache. Batches have a
-  180-second timeout; standalone candidates have 90 seconds. Unix timeout kills
-  the process group so Lean children are stopped too. Default is two workers.
-  Candidate files compile independently, but still require the repository's
-  `tools/check.sh` axiom/statement checks. Logs therefore say
-  `ZERO_TOKEN_CANDIDATE` and `total_candidates`, not accepted solves. This tool
-  never submits proofs or claims leaderboard credit.
-* `nvme-prime-engine [FILE] [THREADS] [--bytes N] [--sieve-only]` builds an odd-only
-  file-backed segmented sieve, then performs the two searches actually implemented
-  by the C++ source: A155904 and A077028. Defaults are a 16 GiB file and four
-  workers. `--a155904-start` and `--a077028-start` override the original start
-  positions. `--bytes` supports smaller explicitly bounded runs, up to 16 GiB.
-* `erdos64-sat-search` streams the original degree-exactly-three/no-4-cycle
-  DIMACS encoding and invokes external `kissat` with the original 300-second
-  timeout. Defaults remain n=50,52,54,56,58,60. `--vertices` selects even n in
-  4..60, `--generate-only` skips the solver, and `--output-dir`, `--solver`, and
-  `--timeout` configure execution. It parses standard multiline DIMACS models,
-  independently validates degree and absence of 4-cycles, and saves JSON graphs.
-  The Python higher-cycle checker was an unconditional false-returning stub:
-  this port explicitly reports lengths 8/16/32 unchecked and never labels the
-  resulting graph a counterexample. CNF generation can require substantial disk.
-* `erdos647-gpu-sieve` ports the CPU divisor sieve, contiguous candidate checks,
-  both original wheel progressions, and running-maximum/gap analysis. The source
-  defined a CUDA kernel but never invoked it; this executable likewise uses CPU.
-  Defaults are contiguous search through 10,000,000, wheel generation through
-  100,000,000, and at most 1,000 wheel candidates. `--max-n`, `--wheel-limit`, and
-  `--wheel-count` can reduce these bounds; `--primorial` selects the first wheel
-  progression's modulus (default 720720). The original wheel phase indexed past
-  its divisor table: this port sizes the table through the largest checked
-  candidate minus one. Defaults can require approximately 382 MiB; the program
-  reports the actual table size before allocating it. It computes the divisor
-  table once and scans prefix maxima without duplicate arrays. Outputs remain
-  numerical observations, not formal proofs or submissions.
+From `lts_harness/`:
 
-The NVMe engine locks its file with a `.lock` sidecar; a crash leaves a stale lock
-that must only be removed after confirming the old process has stopped. Readiness
-requires a matching file length and versioned `.ready` contents, written after a
-synchronous data flush. Legacy empty markers trigger rebuilding. Do not mutate,
-truncate, or run an old non-locking writer against an active mapped file. Mapping
-does not guarantee a memory limit: page cache, storage pressure, and computation
-cost still need operational budgeting. Numeric `HIT_CONFIRMED` lines retain the
-legacy format and are computational witnesses, not accepted Lean proofs or points.
+```sh
+cargo build --release --offline -p lafto-sweep
+```
 
-No binary auto-launches other workers, contacts the hub, leases disjoint work,
-uses LLM credentials, or submits results. Resource configuration and process
-launching remain explicit operator actions.
+## Binaries & CLI Flags
 
-Validation for this port is compilation only; no sweeps or tests have been run.
+- **`pari-z3-hunter`** `[LOG] [--once] [--brocard-max N] [--prime-max N] [--fermat-max-m N] [--fermat-max-k N]`
+  - Pure-Rust Brocard-Ramanujan factorial square search (`num-bigint` + integer square root), odd-only prime sieve + exact `u128` modular arithmetic for Wieferich/Mirimanoff, and bounded Fermat candidate enumeration with the deterministic 64-bit Miller-Rabin witness set.
+  - Defaults preserve original caps: factorials ≤ 50,000, primes ≤ 200,000,000 (~12 MiB sieve, single-threaded), Fermat `m = 14..=30`, `k = 1..=500,000`. Optional flags can tighten (never expand) these bounds. Repeats with a 5-second pause unless `--once` is passed. Binary name and `GP_*` log tags remain for compatibility; no Z3 or GP process is used.
+
+- **`zero-token-lean-sweeper`** `--fc-dir DIR --stmts-dir DIR --queue JSONL [--workers 2] [--batch-size 12] [--max-lines 45] [--start-idx 0] [--end-idx 0] [--shm-dir DIR] [--solved-dir DIR] [--log FILE]`
+  - Requires `lake` and an initialized Lean project cache; captures `lake env` once with bounded environment parsing.
+  - 180-second timeout per batch and 90-second timeout per standalone candidate, with Unix process-group termination (`kill_process_group`) so Lean child processes do not leak.
+  - Logs `ZERO_TOKEN_CANDIDATE` / `total_candidates`; candidate files still require repository `tools/check.sh` axiom/statement verification.
+
+- **`nvme-prime-engine`** `[FILE] [THREADS] [--bytes N] [--threads N] [--sieve-only] [--a155904-start N] [--a077028-start N]`
+  - Builds an odd-only file-backed segmented mmap sieve (default `primes_16G.bin`, 16 GiB cap, 4 workers), then sweeps A155904 (default start `17_179_869_185`) and A077028 (default start `100_000_001`).
+  - Uses exact integer square root `isqrt_u64` (float initial estimate corrected via checked multiplication/addition) and checked mmap wrappers (`map_sieve_mut`, `map_sieve_readonly`).
+  - Acquires an exclusive `<FILE>.lock` sidecar and verifies matching file length plus a versioned `<FILE>.ready` signature (`lafto-sweep-primes-v1 bytes=<N>`) written after `flush()` + `sync_all()`. Legacy empty markers trigger a rebuild.
+
+- **`erdos64-sat-search`** `[--vertices N,...] [--generate-only] [--output-dir DIR] [--solver BIN] [--timeout SECS]`
+  - Streams the degree-3 / no-4-cycle DIMACS CNF encoding (default `n = 50,52,54,56,58,60`; even `n` in `4..=60`) and invokes external `kissat` (default 300-second timeout) with Unix process-group cleanup (`kill_process_group`).
+  - Parses multiline DIMACS models, validates degree-3 and absence of 4-cycles, and saves JSON graphs. Explicitly reports higher cycle lengths (8/16/32) as unchecked and never labels outputs as counterexamples.
+
+- **`erdos647-gpu-sieve`** `[--max-n N] [--wheel-limit N] [--wheel-count N] [--primorial N]`
+  - CPU divisor sieve (`try_reserve_exact` + checked length) and merged dual-wheel progression (defaults: contiguous ≤ 10,000,000, wheel ≤ 100,000,000, retain ≤ 1,000, primorial `720720`; ~382 MiB at defaults, reported before allocation). Preserves the legacy binary name; no GPU kernel is invoked.
+
+## Environment Variables
+
+No custom environment variables are required by the `lafto-sweep` binaries (`zero-token-lean-sweeper` inherits `PATH` to invoke `lake` and captures the Lean environment from `lake env`).
+
+## Safety Guarantees
+
+- **Zero non-test `unwrap`/`expect`**: `#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]` is enforced across `src/lib.rs` and all 5 binaries.
+- **Safe Unix `kill_process_group(pid: u32)`**: In `zero-token-lean-sweeper` and `erdos64-sat-search`, children are spawned in their own process group (`process_group(0)`), and teardown validates `libc::pid_t::try_from(pid)` with `pgid > 1` before calling `libc::kill(-pgid, libc::SIGKILL)` so `-pgid < -1` (never `0` or `-1`, preventing accidental self-group or broadcast signals and `pid_t` overflow).
+- **Checked mmap bounds & locking**: `nvme-prime-engine` validates non-zero address-space-fitting byte sizes, verifies resized file metadata length equals the expected size before mapping, verifies `map.len() as u64 == expected_bytes` after mapping, and uses disjoint `chunks_mut` slices without raw pointer sharing. A crash leaves a stale `.lock` file that must only be removed after confirming the prior process has exited; never truncate or run a non-locking writer against an active mapped file.
+- **Exact `isqrt_u64` & checked arithmetic**: `isqrt_u64` eliminates `f64` precision drift near `u64::MAX`, and sieve/wheel/modular loops use checked arithmetic (`checked_mul`, `checked_add`, `u128`) and fallible allocations (`try_reserve` / `try_reserve_exact`).
+- **Strictly local**: No binary contacts the hub, leases work, uses LLM credentials, submits proofs, or claims points; `HIT_CONFIRMED` lines are computational witnesses only.
+
+## Testing
+
+Run the full offline suite across all 6 targets (library + 5 binaries) from `lts_harness/`:
+
+```sh
+cargo test --offline -p lafto-sweep
+```
+
+Runs **38 passing tests** across all 6 targets (`src/lib.rs`: 3, `erdos64-sat-search`: 10, `erdos647-gpu-sieve`: 8, `nvme-prime-engine`: 6, `pari-z3-hunter`: 4, `zero-token-lean-sweeper`: 7), plus 1 `#[ignore]` manual local throughput benchmark in `erdos64-sat-search` (run explicitly with `-- --ignored`).

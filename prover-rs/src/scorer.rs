@@ -3,10 +3,10 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 // These patterns are invariant across the corpus; compiling per problem dominates scoring.
-static VARIANT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.variants?\.").unwrap());
-static PRIZE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[$£](\d+)").unwrap());
-static SETTLED_STATE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(proved|disproved|solved)\b").unwrap());
+static VARIANT: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\.variants?\.").ok());
+static PRIZE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"[$£](\d+)").ok());
+static SETTLED_STATE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"^(proved|disproved|solved)\b").ok());
 fn keys(v: &V) -> BTreeSet<String> {
     v.as_object()
         .map(|o| o.keys().cloned().collect())
@@ -39,10 +39,11 @@ fn utility(p: &V, c: &V) -> f64 {
     if let Some(u) = c[id].as_f64() {
         return u.round_ties_even().clamp(0., 100.);
     }
-    let variant = &*VARIANT;
-    if let Some(m) = variant.find(id) {
-        if let Some(u) = c[&id[..m.start()]].as_f64() {
-            return (u - 20.).max(10.).round_ties_even().clamp(0., 100.);
+    if let Some(variant) = VARIANT.as_ref() {
+        if let Some(m) = variant.find(id) {
+            if let Some(u) = c[&id[..m.start()]].as_f64() {
+                return (u - 20.).max(10.).round_ties_even().clamp(0., 100.);
+            }
         }
     }
     let mut u = num(p, "fame", 40.);
@@ -52,7 +53,7 @@ fn utility(p: &V, c: &V) -> f64 {
     if n(p, "forumPosts") > 0. {
         u += (2. * (1. + n(p, "forumPosts")).log2()).min(10.);
     }
-    if variant.is_match(id) {
+    if VARIANT.as_ref().is_some_and(|re| re.is_match(id)) {
         u = (u - 15.).max(10.);
     }
     u.round_ties_even().clamp(0., 100.)
@@ -77,13 +78,15 @@ fn fame(p: &V) -> f64 {
         _ => 50.,
     };
     let prize = s(p, "prize").replace(',', "");
-    if let Some(c) = PRIZE.captures(&prize) {
+    if let Some(c) = PRIZE.as_ref().and_then(|re| re.captures(&prize)) {
         f += (4. * (1. + c[1].parse::<f64>().unwrap_or(0.)).log10()).min(18.);
     }
     f += 8. * n(p, "stars");
     f.round_ties_even().clamp(1., 100.)
 }
-pub fn catalog(dir: &Path) -> Result<(BTreeMap<String, V>, V, BTreeMap<String, String>)> {
+pub type CatalogData = (BTreeMap<String, V>, V, BTreeMap<String, String>);
+
+pub fn catalog(dir: &Path) -> Result<CatalogData> {
     let data = dir.join("data");
     let curated = read(&data.join("utility.json"))?;
     let raw = read(&data.join("twins.json"))?;
@@ -199,8 +202,10 @@ pub fn catalog(dir: &Path) -> Result<(BTreeMap<String, V>, V, BTreeMap<String, S
                 .min(100.));
         }
         if s(&p, "kind") == "open"
-            && SETTLED_STATE.is_match(s(&p, "erdosState"))
-            && !VARIANT.is_match(s(&p, "id"))
+            && SETTLED_STATE
+                .as_ref()
+                .is_some_and(|re| re.is_match(s(&p, "erdosState")))
+            && !VARIANT.as_ref().is_some_and(|re| re.is_match(s(&p, "id")))
         {
             p["kind"] = json!("known");
         }
@@ -318,7 +323,10 @@ pub fn build(dir: &Path, receipts: &Path, out: &Path) -> Result<V> {
         if file.extension().is_none_or(|x| x != "lean") {
             continue;
         }
-        let name = file.file_stem().unwrap().to_string_lossy();
+        let Some(stem) = file.file_stem() else {
+            continue;
+        };
+        let name = stem.to_string_lossy();
         let Some(c) = red.captures(&name) else {
             continue;
         };
@@ -526,6 +534,7 @@ mod scorer_cache_tests {
             utility(&json!({"id":"Exercise.root.variant.one"}), &curated),
             48.
         );
+        let settled_re = Regex::new(r"^(proved|disproved|solved)\b").unwrap();
         for text in [
             "proved",
             "disproved yesterday",
@@ -536,12 +545,57 @@ mod scorer_cache_tests {
             "solvedé",
         ] {
             assert_eq!(
-                SETTLED_STATE.is_match(text),
-                Regex::new(r"^(proved|disproved|solved)\b")
-                    .unwrap()
-                    .is_match(text)
+                SETTLED_STATE.as_ref().is_some_and(|re| re.is_match(text)),
+                settled_re.is_match(text)
             );
         }
+    }
+
+    #[test]
+    fn bucket_classification_and_cmp_ordering_work_as_expected() {
+        assert_eq!(bucket("oeis-a000045", "known"), "known_result");
+        assert_eq!(bucket("oeis-a000045", "open"), "oeis");
+        assert_eq!(bucket("OeisA123", "open"), "oeis");
+        assert_eq!(bucket("mo-999", "open"), "mathoverflow");
+        assert_eq!(bucket("mse-42", "open"), "mse");
+        assert_eq!(bucket("arxiv-2401.00001", "open"), "arxiv");
+        assert_eq!(bucket("opg-12", "open"), "opg_wp");
+        assert_eq!(bucket("wp-foo", "open"), "opg_wp");
+        assert_eq!(bucket("wpc-bar", "open"), "opg_wp");
+        assert_eq!(bucket("Erdos100", "open"), "erdos");
+        assert_eq!(bucket("CustomProblem", "open"), "other");
+
+        let a = json!({"id": "b", "ev_score": 2.5, "liquid_points": 30, "difficulty": 40});
+        let b = json!({"id": "a", "ev_score": 2.5, "liquid_points": 30, "difficulty": 40});
+        let c = json!({"id": "c", "ev_score": 3.0, "liquid_points": 10, "difficulty": 80});
+        let mut rows = [a.clone(), b.clone(), c.clone()];
+        rows.sort_by(|x, y| {
+            cmp(
+                x,
+                y,
+                &[
+                    ("ev_score", true),
+                    ("liquid_points", true),
+                    ("difficulty", false),
+                ],
+            )
+        });
+        assert_eq!(s(&rows[0], "id"), "c");
+        assert_eq!(s(&rows[1], "id"), "a");
+        assert_eq!(s(&rows[2], "id"), "b");
+    }
+
+    #[test]
+    fn fame_and_utility_clamping_edge_cases() {
+        let low_explicit = json!({"id": "low", "fame": -50, "_has_explicit_fame": true});
+        assert_eq!(fame(&low_explicit), 1.);
+
+        let high_explicit = json!({"id": "high", "fame": 250, "_has_explicit_fame": true});
+        assert_eq!(fame(&high_explicit), 100.);
+
+        let variant_floor = json!({"id": "Tiny.variant.1", "fame": 12});
+        assert_eq!(utility(&variant_floor, &json!({"Tiny": 15})), 10.);
+        assert_eq!(utility(&variant_floor, &json!({})), 10.);
     }
     #[test]
     #[ignore = "local scoring microbenchmark; no repository or network access"]

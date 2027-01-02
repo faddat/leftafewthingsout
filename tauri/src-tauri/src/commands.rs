@@ -16,7 +16,8 @@ use crate::compute;
 pub use crate::compute::GpuDispatch;
 use crate::mesh::{IrohHttpCall, IrohHttpResult, MeshStatus};
 use crate::secrets::{self, SecretBackend};
-use crate::state::AppState;
+use crate::state::{AppState, ComputeGuardSnapshot};
+use crate::swarm::{DeviceResourceState, MobileResourcePolicy, SwarmGateStatus};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct AppInfo {
@@ -84,11 +85,26 @@ pub fn hunter_take_hits(state: State<'_, Arc<AppState>>) -> Vec<Hit> {
 
 /// Polls hits + stats and pushes them to the webview as events (no polling from JS needed).
 pub fn spawn_hunter_pump(app: tauri::AppHandle) {
+    let shutdown = app
+        .try_state::<Arc<AppState>>()
+        .map(|s| s.shutdown_token());
     tauri::async_runtime::spawn(async move {
         let mut tick = 0u32;
         loop {
-            tokio::time::sleep(Duration::from_millis(1000)).await;
+            match &shutdown {
+                Some(token) => {
+                    tokio::select! {
+                        biased;
+                        _ = token.cancelled() => break,
+                        _ = tokio::time::sleep(Duration::from_millis(1000)) => {}
+                    }
+                }
+                None => tokio::time::sleep(Duration::from_millis(1000)).await,
+            }
             let Some(state) = app.try_state::<Arc<AppState>>() else { break };
+            if state.is_shutting_down() {
+                break;
+            }
             let hits: Vec<Hit> = compute::hunter_take_hits(&state);
             for h in hits {
                 let _ = app.emit("hunter-hit", &h);
@@ -176,6 +192,47 @@ pub fn fees_split(gross_points: f64, fee_bps: Option<u64>) -> FeeSplit {
     fees::split(gross_points, fee_bps.unwrap_or(fees::FEE_BPS))
 }
 
+// ───────────────────────────── compute guard / mobile resource policy ─────────────────────────────
+
+#[tauri::command]
+pub fn compute_guard_status(state: State<'_, Arc<AppState>>) -> SwarmGateStatus {
+    state.compute_guard_status()
+}
+
+#[tauri::command]
+pub fn compute_guard_snapshot(state: State<'_, Arc<AppState>>) -> ComputeGuardSnapshot {
+    state.compute_guard_snapshot()
+}
+
+#[tauri::command]
+pub fn compute_guard_policy(state: State<'_, Arc<AppState>>) -> MobileResourcePolicy {
+    state.resource_policy()
+}
+
+#[tauri::command]
+pub fn compute_guard_set_policy(
+    state: State<'_, Arc<AppState>>,
+    policy: MobileResourcePolicy,
+) -> SwarmGateStatus {
+    state.set_resource_policy(policy)
+}
+
+#[tauri::command]
+pub fn compute_guard_set_override(
+    state: State<'_, Arc<AppState>>,
+    override_pause: bool,
+) -> SwarmGateStatus {
+    state.set_compute_guard_override(override_pause)
+}
+
+#[tauri::command]
+pub fn compute_guard_update_device(
+    state: State<'_, Arc<AppState>>,
+    device: DeviceResourceState,
+) -> SwarmGateStatus {
+    state.update_device_resource_state(device)
+}
+
 // ───────────────────────────── Iroh mesh ─────────────────────────────
 
 #[tauri::command]
@@ -237,5 +294,72 @@ pub fn ticket_info(ticket: String) -> TicketInfo {
             error: Some("legacy iroh 0.x ticket; ask the hub for an endpoint… ticket (dumbpipe ≥ v0.40)".into()),
         },
         ParsedTicket::NotATicket => TicketInfo { kind: "none", redacted: None, endpoint_id: None, relay_urls: Vec::new(), error: Some("not an endpoint ticket".into()) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::swarm::{ComputePauseReason, ThermalLevel};
+    use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
+
+    fn test_app() -> (tempfile::TempDir, tauri::App<MockRuntime>) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let app = mock_builder().build(mock_context(noop_assets())).expect("mock app");
+        let state = AppState::new_for_test(dir.path().to_path_buf()).expect("test state");
+        app.manage(Arc::new(state));
+        (dir, app)
+    }
+
+    #[test]
+    fn compute_guard_commands_report_status_policy_and_override() {
+        let (_dir, app) = test_app();
+        let state = app.state::<Arc<AppState>>();
+
+        let initial = compute_guard_status(state.clone());
+        assert!(!initial.compute_paused);
+        assert!(!initial.network_paused);
+        assert!(!initial.overridden);
+
+        let paused = compute_guard_update_device(
+            state.clone(),
+            DeviceResourceState {
+                on_battery: true,
+                battery_pct: Some(18),
+                thermal_level: ThermalLevel::Critical,
+                metered_network: true,
+            },
+        );
+        assert!(paused.compute_paused);
+        assert!(paused.network_paused);
+        assert_eq!(
+            paused.pause_reason,
+            Some(ComputePauseReason::ThermalThrottling {
+                current: ThermalLevel::Critical,
+                max_allowed: ThermalLevel::Fair,
+            })
+        );
+
+        let overridden = compute_guard_set_override(state.clone(), true);
+        assert!(!overridden.compute_paused);
+        assert!(!overridden.network_paused);
+        assert!(overridden.overridden);
+
+        let snap = compute_guard_snapshot(state.clone());
+        assert!(snap.policy.override_pause);
+        assert_eq!(snap.status, overridden);
+
+        let strict_policy = MobileResourcePolicy {
+            allow_on_battery: false,
+            min_battery_pct: 50,
+            max_thermal_level: ThermalLevel::Nominal,
+            allow_metered_network: false,
+            override_pause: false,
+        };
+        let updated = compute_guard_set_policy(state.clone(), strict_policy.clone());
+        assert_eq!(compute_guard_policy(state), strict_policy);
+        assert!(updated.compute_paused);
+        assert!(updated.network_paused);
+        assert!(!updated.overridden);
     }
 }

@@ -1,0 +1,56 @@
+{
+  "columns": [
+    "match_type",
+    "faddat_source",
+    "faddat_ref",
+    "faddat_path",
+    "other_source",
+    "other_path",
+    "exact_cidv1",
+    "norm_cidv1",
+    "bytes",
+    "norm_chars"
+  ],
+  "records": [
+    {
+      "bytes": "42",
+      "exact_cidv1": "bafkreia52xkr6v3324om7s2ldyumavaghef2tp4rytq65u2qfd7ivziugq",
+      "faddat_path": "proofs/Alpha.1.lean",
+      "faddat_ref": "PR#102",
+      "faddat_source": "local-faddat",
+      "match_type": "EXACT",
+      "norm_chars": "39",
+      "norm_cidv1": "bafkreie66dbu3duakwrw35gi62tjh74akjb4f45663fca2ke6tfyc7qjze",
+      "other_path": "proofs/Alpha.1.lean",
+      "other_source": "upstream-alice"
+    },
+    {
+      "bytes": "108",
+      "exact_cidv1": "bafkreiboaueq6lvdlam5pheu24uvl2h7uu7ikaq6jrf6wvl5mjpbircqri",
+      "faddat_path": "reductions/Beta.R1.lean",
+      "faddat_ref": "PR#104",
+      "faddat_source": "local-faddat",
+      "match_type": "NORMALIZED",
+      "norm_chars": "101",
+      "norm_cidv1": "bafkreigfa5h4c6swsr4b6ns66zn3gpsc645se2tplkv2i2ybzmuhnbg3vu",
+      "other_path": "reductions/Beta.R1.lean",
+      "other_source": "upstream-bob"
+    },
+    {
+      "bytes": "1122",
+      "exact_cidv1": "bafkreicucxmgkgljnjbhxeon7uzefroguef4pytbece7purnv7ad7mqxau",
+      "faddat_path": "statements/Gamma.2.lean",
+      "faddat_ref": "PR#106",
+      "faddat_source": "local-faddat",
+      "match_type": "EXACT",
+      "norm_chars": "1121",
+      "norm_cidv1": "bafkreic2ne6mewqqnuqjici3f2zcunl4qr37mwpsaf76izzijm6pdmat6u",
+      "other_path": "statements/Gamma.2.lean",
+      "other_source": "upstream-carol"
+    }
+  ],
+  "report_kind": "matching_cids",
+  "row_count": 3,
+  "schema_version": "lts-artifact/v1",
+  "title": "Local IPFS CID match audit"
+}

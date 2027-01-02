@@ -1,0 +1,6 @@
+# Pinned Lean 4 / Mathlib / formal-conjectures revisions for reproducible verification.
+# Used by prover-rs, receipts-rs, and verification scripts.
+LEAN_TOOLCHAIN=leanprover/lean4:v4.33.1
+MATHLIB_REV=0df444a360eaa60ab8c11dca51a86af692955474
+FORMAL_CONJECTURES_REV=9097e2f90e66d2f6244209cb1c07f7120d17ec53
+MAX_SUBMIT_BATCH=200

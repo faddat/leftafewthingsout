@@ -1,15 +1,25 @@
-#[cfg(target_os = "macos")]
-mod macos;
-#[cfg(unix)]
-mod thermal_shared;
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
+mod bench;
+#[allow(clippy::too_many_arguments)]
 mod governor;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod intel_gpu;
+#[cfg(target_os = "macos")]
+mod macos;
+mod thermal_sensors;
+#[cfg(unix)]
+mod thermal_shared;
+use bench::screen;
+#[cfg(test)]
+use bench::screen_k;
+#[cfg(test)]
+use thermal_sensors::evaluate_thermal_cap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     env, fs,
-    io::{self, Write},
+    io::Write,
     path::{Path, PathBuf},
     process::Command,
     thread,
@@ -175,132 +185,15 @@ fn mac_memory_pressure() -> Option<u32> {
     command("sysctl", &["-n", "kern.memorystatus_vm_pressure_level"])
         .and_then(|s| s.trim().parse::<u32>().ok())
 }
-fn hard_temp_cap_mc() -> u32 {
-    env::var("LTS_HARD_TEMP_C")
-        .ok()
-        .and_then(|s| s.trim().parse::<u32>().ok())
-        .unwrap_or(85)
-        .clamp(65, 95)
-        * 1000
-}
-
-fn evaluate_thermal_cap(temp: Option<u32>, was_hot: bool, hard_cap_mc: u32) -> (bool, bool) {
-    let soft_hot_mc = 82_000u32.min(hard_cap_mc);
-    let resume_mc = soft_hot_mc.saturating_sub(10_000);
-    let hard_breach = temp.is_some_and(|t| t >= hard_cap_mc);
-    let hot = hard_breach || temp.is_some_and(|t| t >= if was_hot { resume_mc } else { soft_hot_mc });
-    (hot, hard_breach)
-}
-
-fn emit_thermal_alert(temp_mc: u32, hard_cap_mc: u32) {
-    use std::sync::{Mutex, OnceLock};
-    use std::time::Instant;
-    static LAST_ALERT: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
-    let mut last = LAST_ALERT.get_or_init(|| Mutex::new(None)).lock().unwrap();
-    if last.is_some_and(|w| w.elapsed() < Duration::from_secs(30)) {
-        return;
-    }
-    *last = Some(Instant::now());
-    let alert = json!({
-        "event": "thermal_alert",
-        "package_celsius": temp_mc as f64 / 1000.0,
-        "hard_cap_celsius": hard_cap_mc as f64 / 1000.0,
-        "resume_celsius": hard_cap_mc.saturating_sub(10_000) as f64 / 1000.0,
-        "action": "hard_pause_until_cool",
-    });
-    eprintln!("{alert}");
-    if let Some(dir) = env::var_os("LTS_STATE") {
-        let p = PathBuf::from(dir).join("thermal_alert.json");
-        let _ = fs::write(&p, serde_json::to_vec_pretty(&alert).unwrap_or_default());
-    }
-}
-
-// Sample CPU/package sensors at most once per two seconds across all threads.
-fn linux_thermal() -> (Option<u32>, bool, std::time::Instant) {
-    use std::sync::{Mutex, OnceLock};
-    use std::time::Instant;
-    type Sample = (Instant, Option<u32>, bool);
-    static CACHE: OnceLock<Mutex<Option<Sample>>> = OnceLock::new();
-    if !cfg!(target_os = "linux") {
-        return (None, false, Instant::now());
-    }
-    let mut cache = CACHE.get_or_init(|| Mutex::new(None)).lock().unwrap();
-    if let Some((when, temp, hot)) = *cache {
-        if when.elapsed() < Duration::from_secs(2) {
-            return (temp, hot, when);
-        }
-    }
-    let was_hot = cache.as_ref().is_some_and(|(_, _, hot)| *hot);
-    let mut temps = Vec::new();
-    let mut read_temp = |path: PathBuf| {
-        if let Some(t) = fs::read_to_string(path)
-            .ok()
-            .and_then(|s| s.trim().parse::<u32>().ok())
-            .filter(|t| *t > 0 && *t < 150000)
-        {
-            temps.push(t);
-        }
-    };
-    if let Ok(zones) = fs::read_dir("/sys/class/thermal") {
-        for z in zones
-            .flatten()
-            .filter(|z| z.file_name().to_string_lossy().starts_with("thermal_zone"))
-        {
-            let kind = fs::read_to_string(z.path().join("type"))
-                .unwrap_or_default()
-                .to_lowercase();
-            if ["cpu", "pkg", "soc", "package", "acpitz"]
-                .iter()
-                .any(|tag| kind.contains(tag))
-            {
-                read_temp(z.path().join("temp"));
-            }
-        }
-    }
-    if let Ok(devices) = fs::read_dir("/sys/class/hwmon") {
-        for dev in devices.flatten() {
-            let name = fs::read_to_string(dev.path().join("name")).unwrap_or_default();
-            if ["coretemp", "k10temp", "zenpower", "cpu_thermal"]
-                .iter()
-                .any(|tag| name.contains(tag))
-            {
-                if let Ok(entries) = fs::read_dir(dev.path()) {
-                    for entry in entries.flatten() {
-                        let name = entry.file_name();
-                        let name = name.to_string_lossy();
-                        if name.starts_with("temp") && name.ends_with("_input") {
-                            read_temp(entry.path());
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let temp = temps.into_iter().max();
-    let hard_cap = hard_temp_cap_mc();
-    let (hot_local, hard_breach) = evaluate_thermal_cap(temp, was_hot, hard_cap);
-    if hard_breach {
-        if let Some(t) = temp {
-            emit_thermal_alert(t, hard_cap);
-        }
-    }
-    #[cfg(unix)]
-    let hot = hard_breach || thermal_shared::cooldown(temp, was_hot, hot_local);
-    #[cfg(not(unix))]
-    let hot = hot_local;
-    let when = Instant::now();
-    *cache = Some((when, temp, hot));
-    (temp, hot, when)
-}
 fn thread_budget(configured: usize) -> usize {
     #[cfg(target_os = "macos")]
     let configured = macos::budget(configured);
-    match linux_thermal().0 {
-        Some(t) if t >= 70000 => (configured.saturating_mul(82000u32.saturating_sub(t) as usize)
-            / 12000)
-            .clamp(1, configured),
-        _ => configured,
-    }
+    let thermal = thermal_sensors::sample();
+    thermal_sensors::thread_budget_for_temp(
+        configured,
+        thermal.temp_mc,
+        thermal_sensors::hard_temp_cap_mc(),
+    )
 }
 // Chunk permits let queued lanes take over when active lanes finish, even if
 // an external workload keeps the temperature above the throttling threshold.
@@ -335,7 +228,7 @@ fn retain_table() -> bool {
         if available_memory() < 1024 * 1024 * 1024 {
             return false;
         }
-        if cfg!(target_os = "macos") || !linux_thermal().1 {
+        if !thermal_sensors::sample().hot {
             return false;
         }
         thread::sleep(Duration::from_secs(2));
@@ -346,7 +239,10 @@ fn pressure() -> bool {
     use std::sync::{Mutex, OnceLock};
     use std::time::Instant;
     static CACHE: OnceLock<Mutex<Option<(Instant, bool)>>> = OnceLock::new();
-    let mut cache = CACHE.get_or_init(|| Mutex::new(None)).lock().unwrap();
+    let mut cache = CACHE
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if let Some((when, value)) = *cache {
         if when.elapsed() < Duration::from_secs(2) {
             return value;
@@ -358,9 +254,9 @@ fn pressure() -> bool {
     let high_load = load() > cpus as f64 * 1.4;
     #[cfg(target_os = "macos")]
     let high_load = macos::cpu_pressure(cpus, high_load);
-    let mut pressured = available_memory() < 512 * 1024 * 1024 || high_load;
+    let thermal = thermal_sensors::sample();
+    let mut pressured = available_memory() < 512 * 1024 * 1024 || high_load || thermal.hot;
     if cfg!(target_os = "linux") {
-        pressured |= linux_thermal().1;
         if let Ok(psi) = fs::read_to_string("/proc/pressure/memory") {
             pressured |= psi.lines().any(|l| {
                 l.starts_with("full ")
@@ -371,15 +267,17 @@ fn pressure() -> bool {
             });
         }
     } else if cfg!(target_os = "macos") {
-        pressured |= command("pmset", &["-g", "therm"]).is_some_and(|s| {
-            s.lines().any(|l| {
-                l.contains("CPU_Speed_Limit")
-                    && l.split('=')
-                        .nth(1)
-                        .and_then(|v| v.trim().parse::<u32>().ok())
-                        .is_some_and(|v| v < 100)
-            })
-        });
+        if thermal.pressure_level.is_none() {
+            pressured |= command("pmset", &["-g", "therm"]).is_some_and(|s| {
+                s.lines().any(|l| {
+                    l.contains("CPU_Speed_Limit")
+                        && l.split('=')
+                            .nth(1)
+                            .and_then(|v| v.trim().parse::<u32>().ok())
+                            .is_some_and(|v| v < 100)
+                })
+            });
+        }
         pressured |= mac_memory_pressure().map(|level|level>1).unwrap_or_else(||{
             static WARN:std::sync::Once=std::sync::Once::new();WARN.call_once(||eprintln!("macOS memory-pressure level unavailable (native and sysctl); using available-memory guard"));false
         });
@@ -392,119 +290,6 @@ fn backoff() {
         eprintln!("pressure backoff: thermal, memory or CPU pressure");
         thread::sleep(Duration::from_secs(5));
     }
-}
-fn mul(a: u64, b: u64, m: u64) -> u64 {
-    (a as u128 * b as u128 % m as u128) as u64
-}
-fn pow(mut a: u64, mut e: u64, m: u64) -> u64 {
-    let mut r = 1;
-    while e > 0 {
-        if e & 1 == 1 {
-            r = mul(r, a, m)
-        }
-        a = mul(a, a, m);
-        e >>= 1;
-    }
-    r
-}
-fn prime(n: u64) -> bool {
-    if n < 2 {
-        return false;
-    }
-    for p in [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37] {
-        if n == p {
-            return true;
-        }
-        if n % p == 0 {
-            return false;
-        }
-    }
-    let s = (n - 1).trailing_zeros();
-    let d = (n - 1) >> s;
-    for a in [2, 325, 9375, 28178, 450775, 9780504, 1795265022] {
-        if a % n == 0 {
-            continue;
-        }
-        let mut x = pow(a % n, d, n);
-        if x == 1 || x == n - 1 {
-            continue;
-        }
-        let mut pass = false;
-        for _ in 1..s {
-            x = mul(x, x, n);
-            if x == n - 1 {
-                pass = true;
-                break;
-            }
-        }
-        if !pass {
-            return false;
-        }
-    }
-    true
-}
-fn screen_k(n: u64, k_limit: u64) -> bool {
-    let cap = n.min(k_limit);
-    let step = if n & 1 == 1 { 2 } else { 1 };
-    let mut k = step;
-    while k <= cap {
-        if prime(n * k + 1) {
-            return false;
-        }
-        k += step;
-    }
-    true
-}
-fn screen(n: u64) -> bool {
-    screen_k(n, 4096)
-}
-fn bench_screen(args: &[String]) -> Result<()> {
-    let start: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(60_000_000_000);
-    let count: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(100_000);
-    let k_limit: u64 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(512);
-    let threads = number("LTS_THREADS", thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as u64).clamp(1, 256) as usize;
-    let t1 = std::time::Instant::now();
-    let mut cands_1t = Vec::new();
-    for n in start..start + count {
-        if screen_k(n, k_limit) { cands_1t.push(n); }
-    }
-    let s1 = t1.elapsed().as_secs_f64();
-    let tmt = std::time::Instant::now();
-    let chunk = (count as usize + threads - 1) / threads;
-    let mut cands_mt = Vec::new();
-    thread::scope(|sc| {
-        let mut hs = Vec::new();
-        for tid in 0..threads {
-            let lo = start + (tid * chunk) as u64;
-            let hi = (lo + chunk as u64).min(start + count);
-            if lo >= hi { continue; }
-            hs.push(sc.spawn(move || {
-                let mut local = Vec::new();
-                for n in lo..hi {
-                    if screen_k(n, k_limit) { local.push(n); }
-                }
-                local
-            }));
-        }
-        for h in hs { cands_mt.extend(h.join().unwrap()); }
-    });
-    cands_mt.sort_unstable();
-    let smt = tmt.elapsed().as_secs_f64();
-    assert_eq!(cands_1t, cands_mt, "1t and mt screening candidates must match");
-    let out = json!({
-        "event": "cpu_screen_bench",
-        "start": start,
-        "count": count,
-        "k_limit": k_limit,
-        "threads": threads,
-        "candidates": cands_1t,
-        "single_thread_seconds": s1,
-        "single_thread_rate_per_sec": count as f64 / s1.max(1e-9),
-        "multi_thread_seconds": smt,
-        "multi_thread_rate_per_sec": count as f64 / smt.max(1e-9),
-    });
-    println!("{}", serde_json::to_string_pretty(&out)?);
-    Ok(())
 }
 fn lease(cfg: &Config) -> Result<()> {
     let mut governor = governor::Governor::new(cfg.threads);
@@ -536,7 +321,7 @@ fn lease(cfg: &Config) -> Result<()> {
             st.lease = Some(l);
             save(&path, &st)?;
         }
-        let l = st.lease.as_ref().unwrap();
+        let l = st.lease.as_ref().ok_or("missing active lease")?;
         let lo = l["start"].as_u64().ok_or("bad saved start")?;
         let hi = l["end"].as_u64().ok_or("bad saved end")?;
         if lo < 2 || hi <= lo || hi - 1 > (u64::MAX - 1) / 4096 || st.next < lo || st.next > hi {
@@ -550,7 +335,7 @@ fn lease(cfg: &Config) -> Result<()> {
             let start = st.next;
             let end = hi.min(start.saturating_add(262144));
             let threads = governor.threads(thread_budget(cfg.threads));
-            let candidates = thread::scope(|scope| {
+            let candidates = thread::scope(|scope| -> Result<Vec<u64>> {
                 let mut handles = Vec::new();
                 for t in 0..threads {
                     let pressure_seen = &pressure_seen;
@@ -560,7 +345,7 @@ fn lease(cfg: &Config) -> Result<()> {
                         let mut screened = 0usize;
                         let mut permit = None;
                         while n < end {
-                            if screened % 256 == 0 {
+                            if screened.is_multiple_of(256) {
                                 drop(permit.take());
                                 loop {
                                     if let Some(p) = acquire_lane(cfg.threads) {
@@ -580,15 +365,16 @@ fn lease(cfg: &Config) -> Result<()> {
                         hits
                     }));
                 }
-                handles
-                    .into_iter()
-                    .flat_map(|h| h.join().expect("screen worker panicked"))
-                    .collect::<Vec<_>>()
-            });
+                let mut all = Vec::new();
+                for h in handles {
+                    all.extend(h.join().map_err(|_| "screen worker panicked")?);
+                }
+                Ok(all)
+            })?;
             if governor.enabled() {
-                let (temperature, _, sampled_at) = linux_thermal();
+                let thermal = thermal_sensors::sample();
                 let mut event = governor.finish(end - start, chunk_started.elapsed(), threads,
-                    thread_budget(cfg.threads), temperature, sampled_at,
+                    thread_budget(cfg.threads), thermal.temp_mc, thermal.sampled_at,
                     pressure_seen.load(std::sync::atomic::Ordering::Relaxed) || pressure(),
                     throttle_before, governor::package_counters());
                 event["sample_unix_seconds"] = json!(std::time::SystemTime::now()
@@ -705,12 +491,19 @@ mod sextic_hot_path_tests {
         mut hit: impl FnMut([u32; 6]),
     ) {
         let (min, max) = (3 * p[(base + 1) as usize], 3 * p[(base + w) as usize]);
+        let ctx = SexticTable {
+            table,
+            p,
+            base,
+            min,
+            max,
+        };
         for d in 1..f {
             let rem = p[f as usize] - p[d as usize];
             if rem <= min || p[d as usize] > rem - min {
                 break;
             }
-            sextic_query_d(table, p, base, d, f, min, max, &mut hit);
+            sextic_query_d(ctx, d, f, &mut hit);
         }
     }
     #[test]
@@ -771,19 +564,26 @@ mod sextic_hot_path_tests {
         );
     }
 }
+#[derive(Clone, Copy)]
+struct SexticTable<'a> {
+    table: &'a [u64],
+    p: &'a [u128],
+    base: u32,
+    min: u128,
+    max: u128,
+}
+
 // The lower search already guarantees target<=max. One upper-bound check
 // replaces the original three residual-bound branches per table probe.
 #[inline(always)]
-fn sextic_query_d(
-    table: &[u64],
-    p: &[u128],
-    base: u32,
-    d: u32,
-    f: u32,
-    min: u128,
-    max: u128,
-    mut hit: impl FnMut([u32; 6]),
-) {
+fn sextic_query_d(ctx: SexticTable<'_>, d: u32, f: u32, mut hit: impl FnMut([u32; 6])) {
+    let SexticTable {
+        table,
+        p,
+        base,
+        min,
+        max,
+    } = ctx;
     let rem = p[f as usize] - p[d as usize];
     if rem <= min {
         return;
@@ -833,9 +633,16 @@ fn query_f(
     }
     let min = 3 * p[(base + 1) as usize];
     let max = 3 * p[(base + w) as usize];
+    let ctx = SexticTable {
+        table,
+        p,
+        base,
+        min,
+        max,
+    };
     let mut permit = None;
     for d in 1..f {
-        if (d - 1) % 64 == 0 {
+        if (d - 1).is_multiple_of(64) {
             drop(permit.take());
             loop {
                 permit = acquire_lane(threads);
@@ -851,7 +658,7 @@ fn query_f(
         if rem <= min || p[d as usize] > rem - min {
             break;
         }
-        sextic_query_d(table, p, base, d, f, min, max, |[a, b, c, d, e, f]| {
+        sextic_query_d(ctx, d, f, |[a, b, c, d, e, f]| {
             hits.push(json!({"event":"sextic_equality_verified","a":a,"b":b,"c":c,"d":d,"e":e,"f":f,"arithmetic":"u128 exact"}));
         });
     }
@@ -1072,7 +879,7 @@ fn sextic(cfg: &Config) -> Result<()> {
         let mut first = st.f.max(base + 2);
         while first <= cfg.max_f {
             let end = (first + thread_budget(cfg.threads) as u32).min(cfg.max_f + 1);
-            let results = thread::scope(|scope| {
+            let results = thread::scope(|scope| -> Result<Vec<(bool, Vec<Value>)>> {
                 let mut handles = Vec::new();
                 for f in first..end {
                     let table = &table;
@@ -1081,11 +888,12 @@ fn sextic(cfg: &Config) -> Result<()> {
                         query_f(table, p, base, w, f, (f - first) as usize, cfg.threads)
                     }));
                 }
-                handles
-                    .into_iter()
-                    .map(|h| h.join().expect("sextic worker panicked"))
-                    .collect::<Vec<_>>()
-            });
+                let mut all = Vec::with_capacity(handles.len());
+                for h in handles {
+                    all.push(h.join().map_err(|_| "sextic worker panicked")?);
+                }
+                Ok(all)
+            })?;
             let mut paused = false;
             for (complete, hits) in results {
                 paused |= !complete;
@@ -1197,12 +1005,12 @@ fn start_heartbeat(cfg: Config, mode: String) {
                 None
             };
             previous_lease = if recent {
-                lease.as_ref().map(|l| {
-                    (
+                lease.as_ref().and_then(|l| {
+                    Some((
                         json!([l["id"], l["task"], l["start"], l["end"]]),
-                        l["next"].as_u64().unwrap(),
+                        l["next"].as_u64()?,
                         sampled,
-                    )
+                    ))
                 })
             } else {
                 None
@@ -1265,13 +1073,20 @@ fn start_heartbeat(cfg: Config, mode: String) {
             let gpu = fresh_gpu_file().unwrap_or_else(|| gpu_sampler.sample());
             #[cfg(not(target_os = "linux"))]
             let gpu = intel_gpu::Reading::default();
+            let thermal = thermal_sensors::sample();
+            let (package_celsius, package_temperature_source) =
+                match temperatures.into_iter().reduce(f64::max) {
+                    Some(c) => (Some(c), "hwmon package/Tdie/Tctl maximum"),
+                    None => (thermal.temp_mc.map(|t| t as f64 / 1000.0), thermal.source),
+                };
             let data = json!({"peer":cfg.peer,"status":if pressure(){"backoff"}else{"iroh_worker"},
                 "mode":mode,"os":env::consts::OS,"cpu_busy_pct":busy,"cpu_sample_seconds":seconds,"cpu_scope":"whole host, all jobs","cpu_source":"proc_stat_delta",
                 "gpu_pct":gpu.pct,"gpu_sample_seconds":gpu.seconds,"gpu_clients":gpu.clients,"gpu_engine_pct":gpu.engines,
                 "gpu_source":"proc_fdinfo_drm_engine_delta","gpu_scope":"accessible Intel DRM clients; busiest engine/class",
                 "cpu_cores":thread::available_parallelism().ok().map(|n|n.get()),
                 "ram_gib":total.map(|kb|kb as f64/1048576.),"ram_used_gib":used,"load_1m":load,
-                "package_celsius":temperatures.into_iter().reduce(f64::max),"package_temperature_source":"hwmon package/Tdie/Tctl maximum",
+                "package_celsius":package_celsius,"package_temperature_source":package_temperature_source,
+                "thermal_hard_breach":thermal.hard_breach,
                 "package_throttle_count":throttle,"package_throttle_source":"sysfs package_throttle_count, deduplicated by physical package",
                 "lease":lease,"lease_age_seconds":age,"lease_stale":!recent,"lease_rate_per_second":rate,
                 "lease_rate_scope":"checkpoint cursor advance per second, not verified proofs"});
@@ -1291,10 +1106,17 @@ fn main() -> Result<()> {
     let args: Vec<String> = env::args().collect();
     let mode = args.get(1).cloned().unwrap_or_else(|| "help".into());
     if mode == "bench" {
-        return bench_screen(&args);
+        let default_threads = number(
+            "LTS_THREADS",
+            thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1) as u64,
+        )
+        .clamp(1, 256) as usize;
+        return bench::run(&args, default_threads);
     }
     if mode == "help" || mode == "--help" {
-        println!("lts-worker lease|sextic|bench\nEnvironment: LTS_HUB=http://127.0.0.1:7420 LTS_STATE=./worker-state LTS_PEER=rust-worker LTS_THREADS=all CPUs LTS_HARD_TEMP_C=85 LTS_SPAN=100000000 LTS_RAM_MIB=512 LTS_WINDOW=256 LTS_MAX_F=40000 LTS_EPOCH_START=0 LTS_EPOCH_END=39999 LTS_MIXED_OFFSET=0\nUses an existing local Iroh tunnel. Candidates and exact equalities are persisted locally; no site submissions.");
+        println!("lts-worker lease|sextic|bench [--json] [start] [count] [k_max]\nEnvironment: LTS_HUB=http://127.0.0.1:7420 LTS_STATE=./worker-state LTS_PEER=rust-worker LTS_THREADS=all CPUs LTS_HARD_TEMP_C=85 LTS_SPAN=100000000 LTS_RAM_MIB=512 LTS_WINDOW=256 LTS_MAX_F=40000 LTS_EPOCH_START=0 LTS_EPOCH_END=39999 LTS_MIXED_OFFSET=0\nUses an existing local Iroh tunnel. Candidates and exact equalities are persisted locally; no site submissions.");
         return Ok(());
     }
     let hub = env::var("LTS_HUB").unwrap_or_else(|_| "http://127.0.0.1:7420".into());
@@ -1326,17 +1148,19 @@ fn main() -> Result<()> {
     cfg.mixed_offset = mixed_offset(env::var("LTS_MIXED_OFFSET").ok().as_deref(), cfg.window)?;
     fs::create_dir_all(&cfg.dir)?;
     // Advisory lock is maintained by the open file, released automatically on exit.
-    let lock = fs::OpenOptions::new()
+    let _lock = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(cfg.dir.join(format!("{mode}.lock")))?;
-    unsafe extern "C" {
-        fn flock(fd: i32, operation: i32) -> i32;
-    }
-    use std::os::fd::AsRawFd;
-    if unsafe { flock(lock.as_raw_fd(), 2 | 4) } != 0 {
-        return Err(io::Error::last_os_error().into());
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: `_lock` is an open, owned `File` kept alive for the lifetime of `main`,
+        // so its file descriptor is valid for the non-blocking exclusive `flock` call.
+        if unsafe { libc::flock(_lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
     }
     if env::var("LTS_HEARTBEAT").as_deref() == Ok("1") {
         start_heartbeat(cfg.clone(), mode.clone());

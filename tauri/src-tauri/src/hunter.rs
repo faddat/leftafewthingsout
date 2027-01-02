@@ -35,17 +35,20 @@ pub const GPU_A000215_MAX_N: u64 = u32::MAX as u64;
 /// and for moduli Montgomery cannot handle (even or >= 2^96).
 pub fn mul_mod_ref(mut a: u128, mut b: u128, m: u128) -> u128 {
     assert!(m > 0);
-    a %= m;
+    if a >= m {
+        a %= m;
+    }
+    if b >= m {
+        b %= m;
+    }
     let mut res: u128 = 0;
     while b > 0 {
         if b & 1 == 1 {
-            res = res.wrapping_add(a);
-            if res >= m || res < a {
-                res -= m;
-            }
+            let diff = m - res;
+            res = if a >= diff { a - diff } else { res + a };
         }
-        let doubled = a.wrapping_shl(1);
-        a = if doubled < a || doubled >= m { doubled.wrapping_sub(m) } else { doubled };
+        let diff = m - a;
+        a = if a >= diff { a - diff } else { a + a };
         b >>= 1;
     }
     res
@@ -167,7 +170,7 @@ impl Mont96 {
 /// (base ^ exp) % m, exact for any m > 0 (Montgomery when possible, reference otherwise).
 pub fn pow_mod_u128(base: u128, exp: u64, m: u128) -> u128 {
     match Mont96::new(m) {
-        Some(mont) => mont.pow(base, exp),
+        Some(mont) => mont.pow(base % m, exp),
         None => pow_mod_ref(base, exp, m),
     }
 }
@@ -190,13 +193,16 @@ pub fn check_a000215(n: u128) -> bool {
     if is_power_of_two(k) {
         return false; // Fermat numbers 2^(2^j)+1
     }
+    let Ok(k_exp) = u64::try_from(k) else {
+        return false;
+    };
     let k2 = k * k;
     let d2 = k2 + 1;
-    if pow_mod_u128(2, k as u64, d2) != 1 {
+    if pow_mod_u128(2, k_exp, d2) != 1 {
         return false;
     }
     let d1 = k2 - 1;
-    d1 > 0 && pow_mod_u128(2, k as u64, d1) == 1
+    d1 > 0 && pow_mod_u128(2, k_exp, d1) == 1
 }
 
 const SMALL_PRIMES: [u64; 25] = [
@@ -271,27 +277,7 @@ pub fn is_prime_u64(n: u64) -> bool {
 
 /// Smallest k in [1, k_max] with n*k + 1 prime, if any (n*k+1 must fit u64).
 pub fn a085053_prime_witness(n: u64, k_max: u64) -> Option<u64> {
-    if n < 2 {
-        return None;
-    }
-    let odd = n & 1 == 1;
-    let (start, step) = if odd { (2u64, 2u64) } else { (1u64, 1u64) };
-    let step_n = if odd { n.wrapping_mul(2) } else { n };
-    let mut cand = n.wrapping_mul(start).wrapping_add(1);
-    let mut k = start;
-    loop {
-        if cand == 0 {
-            return None; // overflow: cannot test further with u64
-        }
-        if is_prime_u64(cand) {
-            return Some(k);
-        }
-        if k >= k_max {
-            return None;
-        }
-        cand = cand.wrapping_add(step_n);
-        k += step;
-    }
+    witness_in_range(n, 1, k_max)
 }
 
 /// Result of the staged A085053 test.
@@ -305,14 +291,18 @@ pub enum A085053Verdict {
 
 /// Sieve (k <= 512) and, for survivors, confirm up to [`A085053_CONFIRM_K`] (or n, if smaller).
 pub fn check_a085053(n: u64) -> A085053Verdict {
-    if let Some(k) = a085053_prime_witness(n, A085053_SIEVE_K.min(n)) {
+    if n < 2 {
+        return A085053Verdict::Candidate { verified_k: 0 };
+    }
+    let max_k = n.min((u64::MAX - 1) / n);
+    let verified_k = A085053_SIEVE_K.min(max_k);
+    if let Some(k) = a085053_prime_witness(n, verified_k) {
         return A085053Verdict::Witness(k);
     }
-    let verified_k = A085053_SIEVE_K.min(n);
-    let confirm = A085053_CONFIRM_K.min(n);
+    let confirm = A085053_CONFIRM_K.min(max_k);
     if confirm > verified_k {
         // continue from where the sieve stopped
-        if let Some(k) = witness_in_range(n, verified_k, confirm) {
+        if let Some(k) = witness_in_range(n, verified_k + 1, confirm) {
             return A085053Verdict::Witness(k);
         }
         return A085053Verdict::Candidate { verified_k: confirm };
@@ -327,22 +317,31 @@ pub fn check_a085053_exact(n: u64) -> bool {
 }
 
 fn witness_in_range(n: u64, k_from: u64, k_to: u64) -> Option<u64> {
+    if n < 2 || k_from > k_to {
+        return None;
+    }
     let odd = n & 1 == 1;
-    let step = if odd { 2 } else { 1 };
-    let step_n = if odd { n.wrapping_mul(2) } else { n };
-    let mut k = if odd { if k_from & 1 == 0 { k_from + 1 } else { k_from } } else { k_from };
-    let mut cand = n.wrapping_mul(k).wrapping_add(1);
-    while k <= k_to {
-        if cand == 0 {
-            return None;
-        }
+    let step = if odd { 2u64 } else { 1u64 };
+    let mut k = k_from.max(1);
+    if odd && k & 1 == 1 {
+        k = k.checked_add(1)?;
+    }
+    if k > k_to {
+        return None;
+    }
+    let mut cand = n.checked_mul(k)?.checked_add(1)?;
+    let step_n = n.checked_mul(step);
+    loop {
         if is_prime_u64(cand) {
             return Some(k);
         }
-        cand = cand.wrapping_add(step_n);
-        k += step;
+        let next_k = k.checked_add(step)?;
+        if next_k > k_to {
+            return None;
+        }
+        cand = cand.checked_add(step_n?)?;
+        k = next_k;
     }
-    None
 }
 
 // ───────────────────────────── engine ─────────────────────────────
@@ -420,6 +419,10 @@ struct LeaseState {
 const CHUNK: u64 = 2048;
 const HIT_LIMIT: usize = 500;
 
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 impl HunterEngine {
     pub fn start(cfg: HunterConfig) -> Arc<Self> {
         Self::start_mode(cfg, false)
@@ -470,7 +473,7 @@ impl HunterEngine {
 
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
-        let mut handles = self.handles.lock().unwrap();
+        let mut handles = lock_unpoisoned(&self.handles);
         // Wake duty waits before joining any worker. The unpark token also
         // covers cancellation racing with entry into the wait below.
         for h in handles.iter() {
@@ -492,7 +495,7 @@ impl HunterEngine {
             return;
         }
         if let Some(a) = a {
-            *self.stats.cursor_a.lock().unwrap() = a | 1;
+            *lock_unpoisoned(&self.stats.cursor_a) = a | 1;
         }
         if let Some(b) = b {
             self.stats.cursor_b.store(b.max(2), Ordering::Relaxed);
@@ -505,14 +508,15 @@ impl HunterEngine {
     /// before either takes effect; None leaves that lane unchanged.
     pub fn set_lease_ranges(&self, a: Option<(u128, u128)>, b: Option<(u64, u64)>) -> Result<(), String> {
         let state = self.stats.leases.as_ref().ok_or("engine is not in leased mode")?;
-        let mut state = state.lock().unwrap();
+        let mut state = state.lock().map_err(|_| "lease state lock poisoned".to_string())?;
+        let mut cursor_a = self.stats.cursor_a.lock().map_err(|_| "A000215 cursor lock poisoned".to_string())?;
         if self.stopped() { return Err("engine is stopped".into()); }
         if let Some((start, end)) = a {
             if !state.run_a || start <= 5 || start & 1 == 0 || end & 1 == 0 || start >= end || end > u64::MAX as u128 {
                 return Err("invalid A000215 lease bounds or disabled lane".into());
             }
             if let Some(previous) = &state.a {
-                if previous.in_flight != 0 || *self.stats.cursor_a.lock().unwrap() < previous.end {
+                if previous.in_flight != 0 || *cursor_a < previous.end {
                     return Err("A000215 lease still has unfinished work".into());
                 }
                 if start < previous.end { return Err("A000215 lease overlaps previous work".into()); }
@@ -530,17 +534,18 @@ impl HunterEngine {
             }
         }
         if let Some((start, end)) = a {
-            *self.stats.cursor_a.lock().unwrap() = start;
+            *cursor_a = start;
             state.a = Some(LaneLease { end, in_flight: 0 });
         }
         if let Some((start, end)) = b {
             self.stats.cursor_b.store(start, Ordering::Relaxed);
             state.b = Some(LaneLease { end, in_flight: 0 });
         }
+        drop(cursor_a);
         drop(state);
         // Release lease state before taking handles: stop() holds handles while
         // joining workers that may need lease state to finish their last chunk.
-        for handle in self.handles.lock().unwrap().iter() { handle.thread().unpark(); }
+        for handle in lock_unpoisoned(&self.handles).iter() { handle.thread().unpark(); }
         Ok(())
     }
 
@@ -549,9 +554,9 @@ impl HunterEngine {
     pub fn lease_needs_work(&self) -> (bool, bool) {
         if self.stopped() { return (false, false); }
         let Some(state) = &self.stats.leases else { return (false, false); };
-        let state = state.lock().unwrap();
+        let Ok(state) = state.lock() else { return (false, false); };
         let a = state.run_a && state.a.as_ref().map_or(true, |lease| {
-            lease.in_flight == 0 && *self.stats.cursor_a.lock().unwrap() >= lease.end
+            lease.in_flight == 0 && self.stats.cursor_a.lock().map(|c| *c >= lease.end).unwrap_or(false)
         });
         let b = state.run_b && state.b.as_ref().map_or(true, |lease| {
             lease.in_flight == 0 && self.stats.cursor_b.load(Ordering::Relaxed) >= lease.end
@@ -566,7 +571,7 @@ impl HunterEngine {
     /// Drain hits recorded since the last call.
     pub fn take_hits(&self) -> Vec<Hit> {
         // Keep the bounded FIFO's backing allocation for the next polling period.
-        self.hits.lock().unwrap().drain(..).collect()
+        lock_unpoisoned(&self.hits).drain(..).collect()
     }
 
     pub fn stats(&self) -> HunterStats {
@@ -577,7 +582,7 @@ impl HunterEngine {
             running: !self.stopped(),
             threads: self.stats.threads,
             duty_cycle_pct: self.stats.duty.load(Ordering::Relaxed) as u8,
-            cursor_a000215: self.stats.cursor_a.lock().unwrap().to_string(),
+            cursor_a000215: lock_unpoisoned(&self.stats.cursor_a).to_string(),
             cursor_a085053: self.stats.cursor_b.load(Ordering::Relaxed).to_string(),
             tested,
             hits: self.stats.hits.load(Ordering::Relaxed),
@@ -664,8 +669,11 @@ fn worker_loop(
 }
 
 fn claim_a(stats: &Stats) -> Option<(u128, u64)> {
-    let mut leases = stats.leases.as_ref().map(|state| state.lock().unwrap());
-    let mut cursor = stats.cursor_a.lock().unwrap();
+    let mut leases = match &stats.leases {
+        Some(state) => Some(state.lock().ok()?),
+        None => None,
+    };
+    let mut cursor = stats.cursor_a.lock().ok()?;
     let start = *cursor | 1;
     let count = if let Some(state) = leases.as_mut() {
         let lease = state.a.as_mut()?;
@@ -674,13 +682,13 @@ fn claim_a(stats: &Stats) -> Option<(u128, u64)> {
         lease.in_flight += 1;
         count
     } else { CHUNK };
-    *cursor = start + 2 * count as u128;
+    *cursor = start.saturating_add(2 * count as u128);
     Some((start, count))
 }
 
 fn claim_b(stats: &Stats) -> Option<(u64, u64)> {
     if let Some(state) = &stats.leases {
-        let mut state = state.lock().unwrap();
+        let mut state = state.lock().ok()?;
         let lease = state.b.as_mut()?;
         let start = stats.cursor_b.load(Ordering::Relaxed);
         if start >= lease.end { return None; }
@@ -695,9 +703,14 @@ fn claim_b(stats: &Stats) -> Option<(u64, u64)> {
 
 fn finish_claim(stats: &Stats, a: bool) {
     if let Some(state) = &stats.leases {
-        let mut state = state.lock().unwrap();
-        if a { state.a.as_mut().unwrap().in_flight -= 1; }
-        else { state.b.as_mut().unwrap().in_flight -= 1; }
+        let mut state = lock_unpoisoned(state);
+        if a {
+            if let Some(lease) = state.a.as_mut() {
+                lease.in_flight = lease.in_flight.saturating_sub(1);
+            }
+        } else if let Some(lease) = state.b.as_mut() {
+            lease.in_flight = lease.in_flight.saturating_sub(1);
+        }
     }
 }
 
@@ -1075,12 +1088,333 @@ mod tests {
             run_a000215: true,
             run_a085053: true,
         });
-        std::thread::sleep(Duration::from_millis(300));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while engine.stats().tested == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let s = engine.stats();
         assert!(s.running);
         assert!(s.tested > 0, "engine should make progress: {s:?}");
         assert_eq!(s.threads, 2);
         engine.stop();
         assert!(!engine.stats().running);
+    }
+
+    struct SplitMix64(u64);
+
+    impl SplitMix64 {
+        fn new(seed: u64) -> Self {
+            Self(seed)
+        }
+
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+
+        fn next_u128(&mut self) -> u128 {
+            ((self.next_u64() as u128) << 64) | (self.next_u64() as u128)
+        }
+    }
+
+    fn mul_u128_wide(a: u128, b: u128) -> (u128, u128) {
+        let a_lo = a as u64 as u128;
+        let a_hi = a >> 64;
+        let b_lo = b as u64 as u128;
+        let b_hi = b >> 64;
+
+        let ll = a_lo * b_lo;
+        let lh = a_lo * b_hi;
+        let hl = a_hi * b_lo;
+        let hh = a_hi * b_hi;
+
+        let mid = (ll >> 64) + (lh & 0xffff_ffff_ffff_ffff) + (hl & 0xffff_ffff_ffff_ffff);
+        let lo = (ll & 0xffff_ffff_ffff_ffff) | (mid << 64);
+        let hi = hh + (lh >> 64) + (hl >> 64) + (mid >> 64);
+        (hi, lo)
+    }
+
+    /// Independent 256-bit product + restoring binary reduction oracle for (a * b) % m.
+    fn mul_mod_u256_oracle(a: u128, b: u128, m: u128) -> u128 {
+        assert!(m > 0);
+        let (hi, lo) = mul_u128_wide(a, b);
+        let mut rem = hi % m;
+        for shift in (0..128).rev() {
+            let bit = (lo >> shift) & 1;
+            let carry = (rem >> 127) != 0;
+            let shifted = (rem << 1) | bit;
+            rem = if carry || shifted >= m {
+                shifted.wrapping_sub(m)
+            } else {
+                shifted
+            };
+        }
+        rem
+    }
+
+    fn add_mod_u128(a: u128, b: u128, m: u128) -> u128 {
+        let a = a % m;
+        let b = b % m;
+        let diff = m - a;
+        if b >= diff { b - diff } else { a + b }
+    }
+
+    #[test]
+    fn mul_mod_ref_near_u128_max_deterministic_and_seeded_properties() {
+        let high_bit = 1u128 << 127;
+        // Deterministic boundary vectors that previously triggered debug underflow when m > 2^127.
+        let deterministic = [
+            (u128::MAX - 1, u128::MAX - 1, u128::MAX, 1u128),
+            (high_bit + 10, 3, u128::MAX, mul_mod_u256_oracle(high_bit + 10, 3, u128::MAX)),
+            (high_bit, high_bit, high_bit + 1, 1),
+            (high_bit, 3, high_bit + 1, high_bit - 2),
+            (u128::MAX - 2, u128::MAX - 2, u128::MAX - 1, 1),
+            (u128::MAX, u128::MAX, u128::MAX, 0),
+            (u128::MAX, u128::MAX, 1, 0),
+            (u128::MAX, u128::MAX, 2, 1),
+            (u128::MAX, u128::MAX, high_bit + 1, mul_mod_u256_oracle(u128::MAX, u128::MAX, high_bit + 1)),
+            (high_bit + 7, high_bit + 11, u128::MAX - 159, mul_mod_u256_oracle(high_bit + 7, high_bit + 11, u128::MAX - 159)),
+        ];
+        for (a, b, m, want) in deterministic {
+            assert_eq!(mul_mod_ref(a, b, m), want, "a={a} b={b} m={m}");
+            assert_eq!(mul_mod_ref(b, a, m), want, "commutativity a={a} b={b} m={m}");
+        }
+        // pow_mod_ref / pow_mod_u128 for m > 2^127: 2^127 ≡ -1 (mod 2^127 + 1).
+        let m_fermat = high_bit + 1;
+        assert_eq!(pow_mod_ref(2, 127, m_fermat), high_bit);
+        assert_eq!(pow_mod_u128(2, 254, m_fermat), 1);
+
+        // 1,500 seeded randomized cases with m > 2^127 covering near-2^127, general high-bit, and near-u128::MAX.
+        let mut rng = SplitMix64::new(0x1a70_0215_8505_3001);
+        for case in 0..1500usize {
+            let m = match case % 3 {
+                0 => high_bit + 1 + (rng.next_u64() as u128),
+                1 => u128::MAX - (rng.next_u64() as u128),
+                _ => (rng.next_u128() | high_bit).max(high_bit + 1),
+            };
+            let a = if case % 5 == 0 { m - 1 - (rng.next_u64() as u128 % 64) } else { rng.next_u128() };
+            let b = if case % 7 == 0 { m - 1 - (rng.next_u64() as u128 % 64) } else { rng.next_u128() };
+            let c = rng.next_u128();
+
+            let got = mul_mod_ref(a, b, m);
+            let want = mul_mod_u256_oracle(a, b, m);
+            assert!(got < m, "case={case} got={got} >= m={m}");
+            assert_eq!(got, want, "case={case} a={a} b={b} m={m}");
+            assert_eq!(mul_mod_ref(b, a, m), got, "commutativity case={case}");
+            assert_eq!(mul_mod_ref(a, 0, m), 0, "zero case={case}");
+            assert_eq!(mul_mod_ref(a, 1, m), a % m, "identity case={case}");
+            let neg_a = if a % m == 0 { 0 } else { m - (a % m) };
+            assert_eq!(mul_mod_ref(a, m - 1, m), neg_a, "negation case={case}");
+            let lhs = mul_mod_ref(a, add_mod_u128(b, c, m), m);
+            let rhs = add_mod_u128(got, mul_mod_ref(a, c, m), m);
+            assert_eq!(lhs, rhs, "distributivity case={case}");
+        }
+    }
+
+    #[test]
+    fn check_a000215_above_u32_deterministic_and_seeded_properties() {
+        let reference = |n: u128| -> bool {
+            if n <= 5 || n & 1 == 0 {
+                return false;
+            }
+            let k = n - 1;
+            if is_power_of_two(k) {
+                return false;
+            }
+            let Ok(k_exp) = u64::try_from(k) else {
+                return false;
+            };
+            let k2 = k * k;
+            pow_mod_ref(2, k_exp, k2 + 1) == 1 && pow_mod_ref(2, k_exp, k2 - 1) == 1
+        };
+
+        // Explicit n > 2^32 cases including 2^32 + 1 (Fermat F_5), 2^40 + 3, > 2^48 (fallback), and u64::MAX (m > 2^127).
+        assert!(!check_a000215((1u128 << 32) + 1), "2^32 + 1 is Fermat F_5");
+        assert!(!check_a000215((1u128 << 32) + 2), "even n must be rejected");
+        assert!(!check_a000215((u64::MAX as u128) + 2), "n > u64::MAX must safely return false");
+        for j in 32..=63u32 {
+            assert!(!check_a000215((1u128 << j) + 1), "power-of-two k=2^{j} must be excluded");
+        }
+        let deterministic = [
+            (1u128 << 32) + 1,
+            (1u128 << 32) + 3,
+            (1u128 << 32) + 5,
+            (1u128 << 40) + 1,
+            (1u128 << 40) + 3,
+            (1u128 << 40) + 9,
+            (1u128 << 48) + 3, // k^2 + 1 > 2^96 -> reference fallback path
+            (1u128 << 63) + 1,
+            (1u128 << 63) + 3,
+            u64::MAX as u128,  // k^2 + 1 > 2^127 -> exercises fixed mul_mod_ref
+        ];
+        for n in deterministic {
+            assert_eq!(check_a000215(n), reference(n), "deterministic n={n}");
+        }
+
+        // 1,024 seeded randomized cases for n > 2^32 across both Mont96 (< 2^48) and > 2^96 fallback regimes.
+        let mut rng = SplitMix64::new(0xa000_0215_2027_0040);
+        for case in 0..1024usize {
+            let n: u128 = match case % 4 {
+                // 2^32 < n < 2^48 (Mont96 regime)
+                0 => ((1u128 << 32) + (rng.next_u64() as u128 % (1u128 << 46))) | 1,
+                // Near 2^40 (50B-scale lane)
+                1 => ((1u128 << 40) + (rng.next_u64() as u128 & 0xffff_ffff)) | 1,
+                // 2^48 < n < 2^64 (modulus > 2^96, reference fallback)
+                2 => ((1u128 << 48) + (rng.next_u64() as u128 % ((1u128 << 63) - (1u128 << 48)))) | 1,
+                // Near u64::MAX (modulus > 2^127)
+                _ => ((u64::MAX as u128) - (rng.next_u64() as u128 % (1u128 << 40))) | 1,
+            };
+            assert!(n > (1u128 << 32));
+            let k = n - 1;
+            let k_exp = k as u64;
+            let k2 = k * k;
+            // Verify Montgomery vs reference agreement directly whenever d1, d2 < 2^96.
+            if k2 + 1 < (1u128 << 96) {
+                assert_eq!(pow_mod_u128(2, k_exp, k2 + 1), pow_mod_ref(2, k_exp, k2 + 1), "d2 case={case} n={n}");
+                assert_eq!(pow_mod_u128(2, k_exp, k2 - 1), pow_mod_ref(2, k_exp, k2 - 1), "d1 case={case} n={n}");
+            }
+            assert_eq!(check_a000215(n), reference(n), "case={case} n={n}");
+        }
+    }
+
+    #[test]
+    fn a085053_screening_invariants_deterministic_and_seeded_properties() {
+        // Domain and bound edges.
+        assert_eq!(a085053_prime_witness(0, 10), None);
+        assert_eq!(a085053_prime_witness(1, 10), None);
+        assert_eq!(a085053_prime_witness(3, 0), None);
+        assert_eq!(a085053_prime_witness(3, 1), None, "k=2 exceeds k_max=1");
+        assert_eq!(check_a085053(0), A085053Verdict::Candidate { verified_k: 0 });
+        assert_eq!(check_a085053(1), A085053Verdict::Candidate { verified_k: 0 });
+
+        // Regression for odd-n parity in stage-2 confirmation (witness_in_range):
+        // 3 * 512 + 1 = 1537 = 29 * 53 (composite), 3 * 514 + 1 = 1543 (prime).
+        assert_eq!(witness_in_range(3, 512, 520), Some(514));
+        assert_eq!(witness_in_range(3, 513, 520), Some(514));
+        assert_eq!(witness_in_range(3, 514, 514), Some(514));
+        assert_eq!(witness_in_range(3, 515, 515), None);
+
+        // Overflow boundaries near u64::MAX must never wrap or over-report verified_k.
+        let overflow_edges = [
+            u64::MAX,
+            u64::MAX - 1,
+            (u64::MAX - 1) / 2,
+            (u64::MAX - 1) / 2 + 1,
+            (u64::MAX - 1) / A085053_SIEVE_K,
+            (u64::MAX - 1) / A085053_SIEVE_K + 1,
+            (u64::MAX - 1) / A085053_CONFIRM_K,
+            (u64::MAX - 1) / A085053_CONFIRM_K + 1,
+        ];
+        let assert_verdict_invariants = |n: u64| {
+            let max_k = n.min((u64::MAX - 1) / n);
+            let confirm_k = A085053_CONFIRM_K.min(max_k);
+            let verdict = check_a085053(n);
+            let single_pass = a085053_prime_witness(n, confirm_k);
+            match (verdict, single_pass) {
+                (A085053Verdict::Witness(k), Some(sk)) => {
+                    assert_eq!(k, sk, "two-stage vs single-pass mismatch n={n}");
+                    assert!(k >= 1 && k <= confirm_k, "witness out of bounds n={n} k={k}");
+                    if n & 1 == 1 {
+                        assert_eq!(k & 1, 0, "odd n must produce even witness k n={n} k={k}");
+                    }
+                    let p = n.checked_mul(k).and_then(|v| v.checked_add(1)).expect("witness must fit u64");
+                    assert!(is_prime_u64(p), "n*k+1 must be prime n={n} k={k} p={p}");
+                    // Minimality: no smaller k in [1, k) gives a prime.
+                    for j in 1..k {
+                        if let Some(cand) = n.checked_mul(j).and_then(|v| v.checked_add(1)) {
+                            assert!(!is_prime_u64(cand), "non-minimal witness n={n} j={j} < k={k}");
+                        }
+                    }
+                }
+                (A085053Verdict::Candidate { verified_k }, None) => {
+                    assert_eq!(verified_k, confirm_k, "verified_k must be truthful n={n}");
+                    for j in 1..=verified_k {
+                        let cand = n.checked_mul(j).and_then(|v| v.checked_add(1)).expect("verified range must fit u64");
+                        assert!(!is_prime_u64(cand), "missed prime witness n={n} j={j}");
+                    }
+                }
+                other => panic!("staged verdict disagreed with single-pass for n={n}: {other:?}"),
+            }
+        };
+
+        for n in overflow_edges {
+            assert_verdict_invariants(n);
+        }
+
+        // 1,024 seeded randomized cases for check_a085053 invariants across regimes.
+        let mut rng = SplitMix64::new(0xa085_0530_2027_0053);
+        for case in 0..1024usize {
+            let n = match case % 4 {
+                0 => 2 + (rng.next_u64() % 10_000),
+                1 => 50_000_000_000 + (rng.next_u64() % 10_000_000_000),
+                2 => 1_000_000 + (rng.next_u64() % 1_000_000_000),
+                _ => {
+                    let base = (u64::MAX - 1) / A085053_CONFIRM_K;
+                    base.saturating_sub(500) + (rng.next_u64() % 2_000)
+                }
+            };
+            assert_verdict_invariants(n);
+        }
+
+        // 1,024 seeded randomized range-splitting checks on witness_in_range (odd/even n and k_from).
+        for case in 0..1024usize {
+            let n = 2 + (rng.next_u64() % 10_000_000_000);
+            let k_from = 1 + (rng.next_u64() % 2_000);
+            let span = rng.next_u64() % 64;
+            let k_to = k_from + span;
+            let mid = k_from + span / 2;
+            let expected = (k_from..=k_to).find(|&k| {
+                n.checked_mul(k)
+                    .and_then(|v| v.checked_add(1))
+                    .is_some_and(is_prime_u64)
+            });
+            let got = witness_in_range(n, k_from, k_to);
+            assert_eq!(got, expected, "range oracle mismatch case={case} n={n} [{k_from}, {k_to}]");
+            let split = witness_in_range(n, k_from, mid).or_else(|| witness_in_range(n, mid + 1, k_to));
+            assert_eq!(split, got, "range split mismatch case={case} n={n} [{k_from}, {mid}, {k_to}]");
+        }
+    }
+
+    #[test]
+    fn poisoned_mutexes_and_defensive_finish_claim_do_not_panic() {
+        let engine = leased_fixture();
+        // Defensive finish_claim before any lease exists or with in_flight == 0 must not panic.
+        finish_claim(&engine.stats, true);
+        finish_claim(&engine.stats, false);
+
+        // Poison leases mutex and verify safe error / fallback behavior everywhere.
+        let leases_ref = engine.stats.leases.as_ref().unwrap();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = leases_ref.lock().unwrap();
+            panic!("intentional poison");
+        }));
+        assert!(engine.set_lease_ranges(Some((7, 13)), None).is_err());
+        assert_eq!(engine.lease_needs_work(), (false, false));
+        assert_eq!(claim_a(&engine.stats), None);
+        assert_eq!(claim_b(&engine.stats), None);
+        finish_claim(&engine.stats, true);
+        finish_claim(&engine.stats, false);
+
+        // Poison cursor_a, hits, and handles mutexes and verify recovery without panic.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = engine.stats.cursor_a.lock().unwrap();
+            panic!("intentional poison");
+        }));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = engine.hits.lock().unwrap();
+            panic!("intentional poison");
+        }));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = engine.handles.lock().unwrap();
+            panic!("intentional poison");
+        }));
+        assert!(engine.take_hits().is_empty());
+        let stats = engine.stats();
+        assert_eq!(stats.cursor_a000215, "50000000001");
+        engine.stop();
+        assert!(engine.stopped());
     }
 }

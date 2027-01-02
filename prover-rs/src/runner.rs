@@ -112,17 +112,11 @@ fn prices(cfg: &V, triage: bool) -> Option<[f64; 4]> {
         match provider {
             "anthropic"
                 if model.starts_with("claude-")
-                    && url.is_none_or(|u| u == "https://api.anthropic.com/v1/messages") =>
-            {
-                ()
-            }
+                    && url.is_none_or(|u| u == "https://api.anthropic.com/v1/messages") => {}
             "openai" | "openai_compat"
                 if model == "gpt-5"
-                    && url.is_none_or(|u| u == "https://api.openai.com/v1/chat/completions") =>
-            {
-                ()
-            }
-            "gemini" if model.starts_with("gemini-") => (),
+                    && url.is_none_or(|u| u == "https://api.openai.com/v1/chat/completions") => {}
+            "gemini" if model.starts_with("gemini-") => {}
             _ => return None,
         }
         defaults.iter().find(|(k, _)| *k == model)?.1
@@ -300,67 +294,247 @@ fn llm(
     };
     Ok((text.trim().into(), u))
 }
+const DEFAULT_LEAN_MAX_MEM_MIB: u64 = 16_384;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LeanLimits {
+    max_mem_bytes: Option<u64>,
+    max_cpu_secs: Option<u64>,
+}
+
+impl LeanLimits {
+    fn parse_limit(raw: Option<&str>, default_val: u64) -> Option<u64> {
+        match raw.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => match s.parse::<u64>() {
+                Ok(0) => None,
+                Ok(n) => Some(n),
+                Err(_) => Some(default_val),
+            },
+            None => Some(default_val),
+        }
+    }
+
+    fn from_values(mem_mib: Option<&str>, cpu_sec: Option<&str>, fallback_cpu_secs: u64) -> Self {
+        let max_mem_bytes = Self::parse_limit(mem_mib, DEFAULT_LEAN_MAX_MEM_MIB)
+            .map(|mib| mib.saturating_mul(1024 * 1024));
+        let max_cpu_secs = Self::parse_limit(cpu_sec, fallback_cpu_secs.max(1));
+        Self {
+            max_mem_bytes,
+            max_cpu_secs,
+        }
+    }
+
+    fn from_env(fallback_cpu_secs: u64) -> Self {
+        let mem = std::env::var("LTS_LEAN_MAX_MEM_MIB").ok();
+        let cpu = std::env::var("LTS_LEAN_MAX_CPU_SEC").ok();
+        Self::from_values(mem.as_deref(), cpu.as_deref(), fallback_cpu_secs)
+    }
+}
+
+#[cfg(unix)]
+fn kill_process_group(pid: u32) {
+    if let Ok(pgid) = i32::try_from(pid) {
+        if pgid > 0 {
+            // SAFETY: `cmd.process_group(0)` placed the child in its own process group whose
+            // PGID equals the child's PID (`pgid > 0`). Passing `-pgid` signals only that
+            // child process group and cannot target PID 0, -1, or the parent process group.
+            unsafe {
+                libc::kill(-pgid, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+fn exit_code_of(status: &std::process::ExitStatus) -> Option<i32> {
+    if let Some(code) = status.code() {
+        return Some(code);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status.signal().map(|sig| 128 + sig)
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+#[cfg(unix)]
+fn apply_rlimit_as(limit: libc::rlim_t) -> std::io::Result<()> {
+    let mut cur = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `cur` is a valid aligned `libc::rlimit` struct; `getrlimit` is
+    // async-signal-safe and writes only into `cur`.
+    if unsafe { libc::getrlimit(libc::RLIMIT_AS, &mut cur) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let clamped = if cur.rlim_max == libc::RLIM_INFINITY {
+        limit
+    } else {
+        limit.min(cur.rlim_max)
+    };
+    let next = libc::rlimit {
+        rlim_cur: clamped,
+        rlim_max: clamped,
+    };
+    // SAFETY: `next` satisfies `rlim_cur <= rlim_max <= cur.rlim_max`; `setrlimit`
+    // is async-signal-safe and applies only to the forked child process.
+    if unsafe { libc::setrlimit(libc::RLIMIT_AS, &next) } != 0 {
+        let err = std::io::Error::last_os_error();
+        // macOS XNU returns EINVAL for RLIMIT_AS modifications due to dyld shared cache
+        // virtual mappings; enforce strictly on Linux while allowing spawn on macOS.
+        if err.raw_os_error() == Some(libc::EINVAL) && cfg!(target_os = "macos") {
+            return Ok(());
+        }
+        return Err(err);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn apply_rlimit_cpu(limit: libc::rlim_t) -> std::io::Result<()> {
+    let mut cur = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `cur` is a valid aligned `libc::rlimit` struct; `getrlimit` is
+    // async-signal-safe and writes only into `cur`.
+    if unsafe { libc::getrlimit(libc::RLIMIT_CPU, &mut cur) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let clamped = if cur.rlim_max == libc::RLIM_INFINITY {
+        limit
+    } else {
+        limit.min(cur.rlim_max)
+    };
+    let next = libc::rlimit {
+        rlim_cur: clamped,
+        rlim_max: clamped,
+    };
+    // SAFETY: `next` satisfies `rlim_cur <= rlim_max <= cur.rlim_max`; `setrlimit`
+    // is async-signal-safe and applies only to the forked child process.
+    if unsafe { libc::setrlimit(libc::RLIMIT_CPU, &next) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 fn timed(cmd: &mut Command, seconds: u64) -> Result<Output> {
+    timed_with_limits(cmd, seconds, None)
+}
+
+fn timed_with_limits(cmd: &mut Command, seconds: u64, limits: Option<LeanLimits>) -> Result<Output> {
     use std::io::{Seek, SeekFrom};
     use std::sync::atomic::{AtomicU64, Ordering};
     static CAPTURE_ID: AtomicU64 = AtomicU64::new(0);
-    struct Capture { file: fs::File, path: PathBuf }
+    struct Capture {
+        file: fs::File,
+        path: PathBuf,
+    }
     impl Drop for Capture {
-        fn drop(&mut self) { let _ = fs::remove_file(&self.path); }
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.path);
+        }
     }
     fn capture() -> Result<Capture> {
         for _ in 0..100 {
-            let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
-            let path=std::env::temp_dir().join(format!("lts_capture_{}_{}_{}",std::process::id(),stamp,CAPTURE_ID.fetch_add(1,Ordering::Relaxed)));
-            let mut options=fs::OpenOptions::new();
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "lts_capture_{}_{}_{}",
+                std::process::id(),
+                stamp,
+                CAPTURE_ID.fetch_add(1, Ordering::Relaxed)
+            ));
+            let mut options = fs::OpenOptions::new();
             options.create_new(true).read(true).write(true);
-            #[cfg(unix)] {
+            #[cfg(unix)]
+            {
                 use std::os::unix::fs::OpenOptionsExt;
                 options.mode(0o600);
             }
             match options.open(&path) {
-                Ok(file)=>return Ok(Capture{file,path}),
-                Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>continue,
-                Err(e)=>return Err(e.into()),
+                Ok(file) => return Ok(Capture { file, path }),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
             }
         }
         anyhow::bail!("could not allocate command capture file")
     }
     fn bytes(capture: &mut Capture) -> Result<Vec<u8>> {
         // Snapshot the length: descendants cannot extend this read indefinitely.
-        let length=capture.file.metadata()?.len();
+        let length = capture.file.metadata()?.len();
         capture.file.seek(SeekFrom::Start(0))?;
-        let mut result=Vec::new();
+        let mut result = Vec::new();
         (&mut capture.file).take(length).read_to_end(&mut result)?;
         Ok(result)
     }
-    let mut stdout=capture()?;
-    let mut stderr=capture()?;
-    cmd.stdout(Stdio::from(stdout.file.try_clone()?)).stderr(Stdio::from(stderr.file.try_clone()?));
-    #[cfg(unix)] {
+    let mut stdout = capture()?;
+    let mut stderr = capture()?;
+    cmd.stdout(Stdio::from(stdout.file.try_clone()?))
+        .stderr(Stdio::from(stderr.file.try_clone()?));
+    #[cfg(unix)]
+    {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
+        if let Some(lim) = limits {
+            let mem_rlim = lim
+                .max_mem_bytes
+                .map(|b| libc::rlim_t::try_from(b).unwrap_or(libc::RLIM_INFINITY));
+            let cpu_rlim = lim
+                .max_cpu_secs
+                .map(|s| libc::rlim_t::try_from(s).unwrap_or(libc::RLIM_INFINITY));
+            if mem_rlim.is_some() || cpu_rlim.is_some() {
+                // SAFETY: The closure runs in the forked child before `exec` and executes
+                // only async-signal-safe `getrlimit`/`setrlimit` syscalls on pre-computed
+                // `Copy` integers with no heap allocation, locks, or Rust std I/O.
+                unsafe {
+                    cmd.pre_exec(move || {
+                        if let Some(mem) = mem_rlim {
+                            apply_rlimit_as(mem)?;
+                        }
+                        if let Some(cpu) = cpu_rlim {
+                            apply_rlimit_cpu(cpu)?;
+                        }
+                        Ok(())
+                    });
+                }
+            }
+        }
     }
-    let mut child=cmd.spawn()?;
-    let start=Instant::now();
+    #[cfg(not(unix))]
+    let _ = limits;
+    let mut child = cmd.spawn()?;
+    let start = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(status))=> {
-                #[cfg(unix)] unsafe { libc::kill(-(child.id() as i32),libc::SIGKILL); }
-                return Ok(Output{status,stdout:bytes(&mut stdout)?,stderr:bytes(&mut stderr)?});
+            Ok(Some(status)) => {
+                #[cfg(unix)]
+                kill_process_group(child.id());
+                return Ok(Output {
+                    status,
+                    stdout: bytes(&mut stdout)?,
+                    stderr: bytes(&mut stderr)?,
+                });
             }
-            Ok(None)=>{},
-            Err(error)=> {
-                #[cfg(unix)] unsafe { libc::kill(-(child.id() as i32),libc::SIGKILL); }
-                let _=child.kill();
-                let _=child.wait();
+            Ok(None) => {}
+            Err(error) => {
+                #[cfg(unix)]
+                kill_process_group(child.id());
+                let _ = child.kill();
+                let _ = child.wait();
                 return Err(error.into());
             }
         }
-        if start.elapsed()>=Duration::from_secs(seconds) {
-            #[cfg(unix)] unsafe { libc::kill(-(child.id() as i32),libc::SIGKILL); }
-            let _=child.kill();
-            let _=child.wait();
+        if start.elapsed() >= Duration::from_secs(seconds) {
+            #[cfg(unix)]
+            kill_process_group(child.id());
+            let _ = child.kill();
+            let _ = child.wait();
             anyhow::bail!("Command timed out after {seconds}s");
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -372,22 +546,22 @@ fn helper(name: &str, oma: &Path) -> PathBuf {
         return p.into();
     }
     let root = oma.parent().unwrap_or(Path::new("."));
-    for p in [
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .join("receipts-rs/target/release")
-            .join(name),
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .join("receipts-rs/target/debug")
-            .join(name),
-        oma.join(name),
-        root.join("lts_harness/receipts-rs/target/debug").join(name),
+    let mut candidates = Vec::new();
+    if let Some(workspace_root) = Path::new(env!("CARGO_MANIFEST_DIR")).parent() {
+        candidates.push(
+            workspace_root
+                .join("receipts-rs/target/release")
+                .join(name),
+        );
+        candidates.push(workspace_root.join("receipts-rs/target/debug").join(name));
+    }
+    candidates.push(oma.join(name));
+    candidates.push(root.join("lts_harness/receipts-rs/target/debug").join(name));
+    candidates.push(
         root.join("lts_harness/receipts-rs/target/release")
             .join(name),
-    ] {
+    );
+    for p in candidates {
         if p.exists() {
             return p;
         }
@@ -467,35 +641,46 @@ impl Drop for StagingRestore {
         }
     }
 }
+struct VerifyOutcome {
+    ok: bool,
+    diag: String,
+    receipt: Option<u64>,
+    seconds: f64,
+    exit_code: Option<i32>,
+    axioms: Vec<String>,
+}
+
 fn verify(
     oma: &Path,
     repo: &str,
     file: &Path,
     live: bool,
     timeout: u64,
-) -> Result<(bool, String, Option<u64>, f64)> {
+) -> Result<VerifyOutcome> {
     let start = Instant::now();
+    let limits = LeanLimits::from_env(timeout);
     if live {
-        let r = timed(
-            Command::new(helper("check_and_submit", oma))
-                .arg(repo)
-                .arg(file)
-                .env("OMA_REPO", oma)
-                .env("OMA_SUBMIT", "site"),
-            timeout.max(900),
-        )?;
+        let mut cmd = Command::new(helper("check_and_submit", oma));
+        cmd.arg(repo)
+            .arg(file)
+            .env("OMA_REPO", oma)
+            .env("OMA_SUBMIT", "site");
+        let r = timed_with_limits(&mut cmd, timeout.max(900), Some(limits))?;
         let out = format!(
             "{}\n{}",
             String::from_utf8_lossy(&r.stdout),
             String::from_utf8_lossy(&r.stderr)
         );
         let receipt = lts_prover::confirmed_receipt(repo, file);
-        return Ok((
-            r.status.success() && receipt.is_some(),
-            tail(&out, 2500),
-            receipt.and_then(|r| r.0),
-            start.elapsed().as_secs_f64(),
-        ));
+        let axioms = lts_prover::events::extract_axioms(&json!({}), &out);
+        return Ok(VerifyOutcome {
+            ok: r.status.success() && receipt.is_some(),
+            diag: tail(&out, 2500),
+            receipt: receipt.and_then(|r| r.0),
+            seconds: start.elapsed().as_secs_f64(),
+            exit_code: exit_code_of(&r.status),
+            axioms,
+        });
     }
     anyhow::ensure!(
         !Path::new(repo).is_absolute()
@@ -536,9 +721,10 @@ fn verify(
             .is_ok_and(|m| m.file_type().is_symlink()),
         "Refusing symlink staging path"
     );
-    fs::create_dir_all(staged.parent().unwrap())?;
+    let staged_parent = staged.parent().context("staged proof path has no parent")?;
+    fs::create_dir_all(staged_parent)?;
     anyhow::ensure!(
-        fs::canonicalize(staged.parent().unwrap())?.starts_with(fs::canonicalize(oma)?),
+        fs::canonicalize(staged_parent)?.starts_with(fs::canonicalize(oma)?),
         "Staging directory escapes repository"
     );
     let previous = match fs::read(&staged) {
@@ -546,7 +732,11 @@ fn verify(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e).context("reading preexisting staged proof"),
     };
-    let mut restore = StagingRestore { path: staged.clone(), previous, active: true };
+    let mut restore = StagingRestore {
+        path: staged.clone(),
+        previous,
+        active: true,
+    };
     replace_staged(&staged, &fs::read(file)?)?;
     let verdict = std::env::temp_dir().join(format!("harness_verdict_{}.json", std::process::id()));
     let _ = fs::remove_file(&verdict);
@@ -564,35 +754,52 @@ fn verify(
     if fc.is_dir() {
         cmd.env("OMA_FC", fc);
     }
-    let result = timed(&mut cmd, timeout);
+    let result = timed_with_limits(&mut cmd, timeout, Some(limits));
     restore.restore()?;
     let v = read(&verdict).unwrap_or(json!({}));
     let _ = fs::remove_file(verdict);
     match result {
-        Ok(r) => Ok((
-            r.status.success() && s(&v, "verdict") == "accepted",
-            format!(
+        Ok(r) => {
+            let combined = format!(
                 "{}\n{}",
-                v,
-                tail(
-                    &format!(
-                        "{}\n{}",
-                        String::from_utf8_lossy(&r.stdout),
-                        String::from_utf8_lossy(&r.stderr)
-                    ),
-                    2000
-                )
-            ),
-            None,
-            start.elapsed().as_secs_f64(),
-        )),
-        Err(e) => Ok((false, e.to_string(), None, start.elapsed().as_secs_f64())),
+                String::from_utf8_lossy(&r.stdout),
+                String::from_utf8_lossy(&r.stderr)
+            );
+            let axioms = lts_prover::events::extract_axioms(&v, &combined);
+            Ok(VerifyOutcome {
+                ok: r.status.success() && s(&v, "verdict") == "accepted",
+                diag: format!("{}\n{}", v, tail(&combined, 2000)),
+                receipt: None,
+                seconds: start.elapsed().as_secs_f64(),
+                exit_code: exit_code_of(&r.status),
+                axioms,
+            })
+        }
+        Err(e) => Ok(VerifyOutcome {
+            ok: false,
+            diag: e.to_string(),
+            receipt: None,
+            seconds: start.elapsed().as_secs_f64(),
+            exit_code: Some(124),
+            axioms: vec![],
+        }),
     }
 }
-fn problem(item: &V, cfg: &V, oma: &Path, proofs: &Path, live: bool) -> Result<V> {
+fn problem(
+    item: &V,
+    cfg: &V,
+    oma: &Path,
+    proofs: &Path,
+    events_path: &Path,
+    live: bool,
+) -> Result<V> {
     let start = Instant::now();
     let provider = s(cfg, "provider");
     let model = s(cfg, "model");
+    let model_slug = cfg["aa_slug"]
+        .as_str()
+        .filter(|x| !x.is_empty())
+        .unwrap_or(model);
     let triage = s(cfg, "triage_model");
     let max = num(cfg, "max_iters", 4.) as u64;
     let cap = num(cfg, "token_cap_per_problem", 35000.) as u64;
@@ -604,6 +811,7 @@ fn problem(item: &V, cfg: &V, oma: &Path, proofs: &Path, live: bool) -> Result<V
     let mut lean = 0.;
     let mut seq = None;
     let mut sha = String::new();
+    let mut logged_event = false;
     let (src, header) = statement(oma, item)?;
     let prompt = format!(
         "Problem ID: {} | Liquid Points: {} | Difficulty: {}\n{header}\n\n```lean\n{}\n```",
@@ -647,6 +855,7 @@ fn problem(item: &V, cfg: &V, oma: &Path, proofs: &Path, live: bool) -> Result<V
                 break;
             }
             attempts = it;
+            let iter_start = Instant::now();
             let (reply, u) = llm(
                 provider,
                 model,
@@ -675,35 +884,81 @@ fn problem(item: &V, cfg: &V, oma: &Path, proofs: &Path, live: bool) -> Result<V
                 messages.push(json!({"role":"user","content":"No ```lean``` block found. Return ONLY a valid ```lean``` block or `BAIL: <reason>`."}));
                 continue;
             };
+            // Fast native Rust static lint before invoking Lean/Mathlib compilation.
+            let lint_report = lts_prover::lint::lint_lean(&code);
+            if !lint_report.ok {
+                let lint_diag = lint_report.summary();
+                let ev = lts_prover::ProverEvent::now(
+                    s(item, "id"),
+                    model_slug,
+                    u.input + u.write + u.cache,
+                    u.output,
+                    u.cost(cfg, false),
+                    None,
+                    vec![],
+                    iter_start.elapsed().as_millis() as u64,
+                );
+                ev.append_to(events_path)?;
+                logged_event = true;
+                messages.push(json!({"role":"assistant","content":reply}));
+                messages.push(json!({"role":"user","content":format!("Static Lean lint rejected attempt {it}/{max} before compilation:\n```\n{lint_diag}\n```\nFix the Lean proof concisely without forbidden constructs (`sorry`, `admit`, `axiom`, `native_decide`, `#eval`, `unsafe`, `implemented_by`), or reply `BAIL: <reason>`.")}));
+                continue;
+            }
             let file = proofs.join(format!("{}.lean", s(item, "id").replace('/', "_")));
             fs::write(&file, &code)?;
-            let (ok, diag, receipt, sec) = verify(
+            let outcome = verify(
                 oma,
                 s(item, "repo_path"),
                 &file,
                 live,
                 num(cfg, "lean_timeout_sec", 240.) as u64,
             )?;
-            lean += sec;
-            if ok {
+            lean += outcome.seconds;
+            let ev = lts_prover::ProverEvent::now(
+                s(item, "id"),
+                model_slug,
+                u.input + u.write + u.cache,
+                u.output,
+                u.cost(cfg, false),
+                outcome.exit_code,
+                outcome.axioms,
+                iter_start.elapsed().as_millis() as u64,
+            );
+            ev.append_to(events_path)?;
+            logged_event = true;
+            if outcome.ok {
                 verdict = if live {
                     "receipted"
                 } else {
                     "locally_verified"
                 };
-                seq = receipt;
+                seq = outcome.receipt;
                 sha = hash(&code)[..16].into();
                 note = format!("{verdict} on iter {it}; leaderboard credit not verified");
                 break;
             }
             messages.push(json!({"role":"assistant","content":reply}));
-            messages.push(json!({"role":"user","content":format!("Lean verification failed on attempt {it}/{max}. Compiler diagnostics:\n```\n{}\n```\nFix the Lean proof concisely, or reply `BAIL: <reason>` if the goal is unprovable/too deep.",tail(&diag,1800))}));
+            messages.push(json!({"role":"user","content":format!("Lean verification failed on attempt {it}/{max}. Compiler diagnostics:\n```\n{}\n```\nFix the Lean proof concisely, or reply `BAIL: <reason>` if the goal is unprovable/too deep.",tail(&outcome.diag,1800))}));
         }
+    }
+    if !logged_event {
+        let ev = lts_prover::ProverEvent::now(
+            s(item, "id"),
+            model_slug,
+            usage.input + usage.write + usage.cache + tu.input + tu.write + tu.cache,
+            usage.output + tu.output,
+            usage.cost(cfg, false).zip(tu.cost(cfg, true)).map(|(a, b)| a + b),
+            None,
+            vec![],
+            start.elapsed().as_millis() as u64,
+        );
+        ev.append_to(events_path)?;
     }
     Ok(
         json!({"problem_id":item["id"],"repo_path":item["repo_path"],"target_type":item["target_type"],"bucket":item["bucket"],"difficulty":item["difficulty"],"utility":item["utility"],"liquid_points_worth":item["liquid_points"],"provider":provider,"model":model,"triage_model":cfg["triage_model"],"verdict":verdict,"liquid_points_earned":0,"credit_verified":false,"estimated_points_if_credited":if verdict=="receipted" || verdict=="locally_verified"{n(item,"liquid_points") as u64}else{0},"receipt_seq":seq,"attempts":attempts,"lean_seconds":round(lean,2),"wall_seconds":round(start.elapsed().as_secs_f64(),2),"usage":usage.value(),"triage_usage":tu.value(),"est_usd":usage.cost(cfg,false).zip(tu.cost(cfg,true)).map(|(a,b)| a+b),"note":note,"proof_sha256":sha}),
     )
 }
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     config: &Path,
     benchmark: &Path,
@@ -716,20 +971,36 @@ pub fn run(
 ) -> Result<()> {
     let oma_owned = oma.canonicalize()?;
     let oma = oma_owned.as_path();
+    if std::env::var("LTS_SKIP_TOOLCHAIN_CHECK").as_deref() != Ok("1") {
+        let pins_path = lts_prover::toolchain::default_pins_path();
+        if pins_path.is_file() {
+            let pins = lts_prover::toolchain::ToolchainPins::from_file(&pins_path)?;
+            let report = lts_prover::toolchain::validate_checkout(oma, &pins)?;
+            eprintln!(
+                "Verified Lean toolchain pin {} (mathlib {}) in {}",
+                report.observed_lean_toolchain,
+                report.observed_mathlib_rev,
+                report.checkout_dir.display()
+            );
+        }
+    }
     let cfg = read(config)?;
+    let fallback_name = config
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("run");
     let id = id.unwrap_or_else(|| {
         format!(
             "{}_{}",
             chrono::Utc::now().format("%Y%m%dT%H%M%SZ"),
-            cfg["name"]
-                .as_str()
-                .unwrap_or(config.file_stem().unwrap().to_str().unwrap_or("run"))
+            cfg["name"].as_str().unwrap_or(fallback_name)
         )
     });
     let dir = runs.join(&id);
     let proofs = dir.join("proofs");
     fs::create_dir_all(&proofs)?;
     let proofs = proofs.canonicalize()?;
+    let events_path = dir.join("events.jsonl");
     let mut saved = cfg.clone();
     saved["benchmark"] = json!(benchmark);
     saved["live_submit"] = json!(live);
@@ -747,19 +1018,14 @@ pub fn run(
     let mut tokens = 0.;
     let mut usd = Some(0.);
     for (idx, item) in items.iter().enumerate() {
-        let res = problem(item, &cfg, oma, &proofs, live)?;
-        let mut f = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join("trials.jsonl"))?;
-        writeln!(f, "{}", res)?;
-        let tok = res["usage"]
-            .as_object()
-            .unwrap()
-            .values()
-            .chain(res["triage_usage"].as_object().unwrap().values())
-            .filter_map(V::as_f64)
-            .sum::<f64>();
+        let res = problem(item, &cfg, oma, &proofs, &events_path, live)?;
+        lafto_protocol::storage::append_jsonl_synced(&dir.join("trials.jsonl"), &res.to_string())?;
+        let sum_obj = |v: &V| -> f64 {
+            v.as_object()
+                .map(|m| m.values().filter_map(V::as_f64).sum())
+                .unwrap_or(0.)
+        };
+        let tok = sum_obj(&res["usage"]) + sum_obj(&res["triage_usage"]);
         pts += n(&res, "liquid_points_earned");
         tokens += tok;
         let cost = res["est_usd"].as_f64();
@@ -768,4 +1034,47 @@ pub fn run(
         println!("[{}/{}] {:32} verdict={:13} pts=+{:3} tok={:6} usd={} | CUM pts={} ({:.1} pts/1M tok, {})",idx+1,items.len(),s(&res,"problem_id"),s(&res,"verdict"),n(&res,"liquid_points_earned") as i64,tok as u64,display(cost),pts as i64,ratio(pts,tokens,1e6),display(usd));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_lean_limits_from_values() {
+        let defaults = LeanLimits::from_values(None, None, 240);
+        assert_eq!(
+            defaults.max_mem_bytes,
+            Some(DEFAULT_LEAN_MAX_MEM_MIB * 1024 * 1024)
+        );
+        assert_eq!(defaults.max_cpu_secs, Some(240));
+
+        let custom = LeanLimits::from_values(Some("4096"), Some("90"), 240);
+        assert_eq!(custom.max_mem_bytes, Some(4096 * 1024 * 1024));
+        assert_eq!(custom.max_cpu_secs, Some(90));
+
+        let disabled = LeanLimits::from_values(Some("0"), Some("0"), 240);
+        assert_eq!(disabled.max_mem_bytes, None);
+        assert_eq!(disabled.max_cpu_secs, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timed_with_limits_runs_and_enforces_rlimits_and_timeout() {
+        let lim = LeanLimits {
+            max_mem_bytes: Some(8 * 1024 * 1024 * 1024),
+            max_cpu_secs: Some(30),
+        };
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "ulimit -t"]);
+        let out = timed_with_limits(&mut cmd, 10, Some(lim)).expect("ulimit check runs");
+        assert!(out.status.success());
+        let reported = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        assert_eq!(reported, "30");
+
+        let mut slow = Command::new("/bin/sleep");
+        slow.arg("5");
+        let err = timed_with_limits(&mut slow, 1, None).expect_err("should time out");
+        assert!(err.to_string().contains("timed out"));
+    }
 }

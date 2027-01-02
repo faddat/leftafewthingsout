@@ -4,18 +4,38 @@
 `lts-gpu`. macOS uses Metal; Linux uses an OpenCL GPU (OpenCL development
 loader/library required). There is no CPU fallback or CPU worker fleet.
 
-Run explicitly with `lts-gpu run`; no arguments only prints usage. Configure
-`LTS_HUB=http://127.0.0.1:7420` to an already established Iroh loopback tunnel,
-`LTS_PEER` to a worker identity and `LTS_STATE` to a dedicated persistent directory.
-`LTS_GPU_BATCH` defaults to 1024 and is capped at 16384; `LTS_SPAN` defaults to
-100000. The hub's `/work/lease` allocator is the authority for disjoint ranges.
-The worker does not independently authenticate Iroh or replace its tunnel.
+Run explicitly with one of the subcommands (no arguments prints usage):
 
-A085053 screens `n*k+1` for `1 <= k <= min(n,512)`; odd n skip odd k,
-whose candidates are even and greater than 2. Seven Miller–Rabin bases cover
-u64 inputs, and modular multiplication avoids overflow. Host bounds guarantee
-`n*512+1 <= u64::MAX`. Each input has a separate output slot, so candidates
-are not truncated by an atomic hit buffer. A000215 is deliberately absent.
+- `lts-gpu run` — lease and screen disjoint ranges from the hub.
+- `lts-gpu self-test [START COUNT]` — cross-check GPU screening output against the
+  reference CPU implementation and print a JSON report (`mismatches`,
+  `gpu_rate_per_sec`, `cpu_1t_rate_per_sec`, `speedup_vs_1t_cpu`); exits non-zero
+  on any mismatch.
+- `lts-gpu bench [START COUNT CAP]` — benchmark local GPU screening throughput
+  (defaults: `START=60000000000`, `COUNT=100000`, `CAP=512`) and emit a JSON
+  `gpu_bench` report (`batch_size`, `elapsed_ms`, `ints_per_sec`, `candidates`).
+
+Configure `LTS_HUB=http://127.0.0.1:7420` to an already established Iroh loopback
+tunnel, `LTS_PEER` to a worker identity and `LTS_STATE` to a dedicated persistent
+directory. `LTS_GPU_BATCH` defaults to 1024 in `run` mode (4096 in `bench`) and is
+capped at 16384; `LTS_SPAN` defaults to 100000. On macOS Metal, **adaptive chunking**
+splits dispatches into safe chunks (`<= 4096` integers by default) and automatically
+halves chunk size on frame-time pressure or command-buffer failure to avoid GPU
+watchdog timeouts. The hub's `/work/lease` allocator is the authority for disjoint
+ranges. The worker does not independently authenticate Iroh or replace its tunnel.
+
+A085053 (`lts-gpu run`) screens `n*k+1` for `1 <= k <= min(n,512)`; odd `n` skip
+odd `k`, whose candidates are even and greater than 2. The shared shader
+(`arithmetic.shader`) pairs a 25-prime wheel prefilter with hardware `mulhi`
+64-bit high-word multiplies and Montgomery modular arithmetic across seven
+Miller–Rabin bases (~207k int/s on Apple M2 Max). Host bounds guarantee
+`n*512+1 <= u64::MAX`, and each input has a separate output slot so candidates are
+not truncated by an atomic hit buffer.
+
+The Metal and OpenCL backends also include **`a000215` 128-bit CIOS shader
+support** (`sweep_a000215` / `a000215_screen`), using 2-limb 128-bit CIOS
+Montgomery modular exponentiation to test `((n-1)^4 - 1) | (2^(n-1) - 1)` across
+`u64` inputs (verified against the CPU reference in `cargo test`).
 
 `events.jsonl` contains only unverified screening candidates and completion of
 bounded screening. No full counterexample claims, Lean proofs, points claims,

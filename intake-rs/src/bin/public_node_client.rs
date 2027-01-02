@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 use anyhow::{bail, Result};
 use clap::Parser;
 use lts_intake::{client, num, s};
@@ -57,7 +59,9 @@ fn run() -> Result<()> {
             bail!("Registration failed: {r}")
         }
         cfg = json!({"endpoint":e,"handle":handle,"payout_address":a.payout,"node_id":r["node_id"],"node_token":r["node_token"]});
-        fs::create_dir_all(p.parent().unwrap())?;
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent)?;
+        }
         let mut opts = fs::OpenOptions::new();
         opts.create(true).truncate(true).write(true);
         #[cfg(unix)]

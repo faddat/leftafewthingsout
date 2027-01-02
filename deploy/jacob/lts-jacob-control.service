@@ -1,15 +1,21 @@
 [Unit]
 Description=Jacob authenticated local worker control
 After=network-online.target
-StartLimitIntervalSec=0
+StartLimitIntervalSec=300
+StartLimitBurst=10
 
 [Service]
 Type=exec
 WorkingDirectory=%h/.local/share/lts-jacob
 Environment="PATH=%h/.local/share/lts-jacob/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
-ExecStart=%h/.local/share/lts-jacob/bin/lts-worker-control %h/.local/share/lts-jacob/token
+Environment=LTS_CONTROL_TOKEN=%h/.local/share/lts-jacob/token
+EnvironmentFile=-%h/.config/leftafewthingsout/jacob.env
+ExecStart=%h/.local/share/lts-jacob/bin/lts-worker-control ${LTS_CONTROL_TOKEN}
+StandardOutput=journal
+StandardError=journal
+MemoryMax=256M
 Restart=always
-RestartSec=10s
+RestartSec=5
 TimeoutStopSec=20s
 KillMode=control-group
 UMask=0077

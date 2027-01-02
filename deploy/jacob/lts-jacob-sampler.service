@@ -1,10 +1,19 @@
 [Unit]
 Description=Sample accessible Intel DRM engine counters
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
 [Service]
 Environment=LTS_GPU_SAMPLE=%h/.local/share/lts-jacob/gpu-sample.json
+EnvironmentFile=-%h/.config/leftafewthingsout/jacob.env
 ExecStart=%h/.local/share/lts-jacob/bin/lts-worker gpu-sample
+StandardOutput=journal
+StandardError=journal
+MemoryMax=128M
 UMask=0077
+NoNewPrivileges=yes
 Restart=on-failure
-RestartSec=10
+RestartSec=5
+
 [Install]
 WantedBy=default.target

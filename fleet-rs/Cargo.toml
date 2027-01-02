@@ -2,3 +2,7 @@
 name = "lts-fleet"
 version = "0.1.0"
 edition = "2021"
+
+[dependencies]
+lafto-protocol = { workspace = true }
+serde_json = { workspace = true }

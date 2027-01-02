@@ -1,4 +1,7 @@
-//! Loopback-only Iroh transport launcher. SSH continues to authenticate both endpoints.
+//! Loopback-only Iroh transport launcher and fleet status CLI. SSH continues to authenticate both endpoints.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+mod status;
+
 use std::{
     env, fs,
     io::{self, BufRead, Read, Write},
@@ -140,24 +143,37 @@ fn prepare_service(dir: &Path) -> Result<(String, fs::File)> {
     };
     Ok((secret, lock))
 }
-fn main() -> Result<()> {
-    let args: Vec<_> = env::args().skip(1).collect();
+const USAGE: &str = "\
+lts-fleet status [--hub http://127.0.0.1:7420] [--json]
+lts-fleet hub|ssh|control [ticket-file] [local-port]
+lts-fleet offer-ssh NEW-ticket-file
+lts-fleet serve-ssh|serve-control PRIVATE-DIRECTORY";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CliCommand {
+    Help,
+    Status(status::StatusArgs),
+    Transport {
+        mode: String,
+        default_port: u16,
+        args: Vec<String>,
+    },
+}
+
+fn parse_cli(args: &[String]) -> std::result::Result<CliCommand, String> {
     let Some(mode) = args.first() else {
-        println!(
-            "lts-fleet hub|ssh|control [ticket-file] [local-port]\nlts-fleet offer-ssh NEW-ticket-file\nlts-fleet serve-ssh|serve-control PRIVATE-DIRECTORY"
-        );
-        return Ok(());
+        return Ok(CliCommand::Help);
     };
     if mode == "--help" || mode == "-h" {
-        println!(
-            "lts-fleet hub|ssh|control [ticket-file] [local-port]\nlts-fleet offer-ssh NEW-ticket-file\nlts-fleet serve-ssh|serve-control PRIVATE-DIRECTORY"
-        );
-        return Ok(());
+        return Ok(CliCommand::Help);
+    }
+    if mode == "status" {
+        return Ok(CliCommand::Status(status::parse_status_args(&args[1..])?));
     }
     if args.len() > 3 {
         return Err("too many arguments; use --help".into());
     }
-    let default = match mode.as_str() {
+    let default_port = match mode.as_str() {
         "hub" => 7420,
         "control" | "serve-control" => 7462,
         "ssh" | "offer-ssh" | "serve-ssh" => 7422,
@@ -170,6 +186,30 @@ fn main() -> Result<()> {
     if mode == "control" && args.len() < 2 {
         return Err("control requires a private ticket file".into());
     }
+    Ok(CliCommand::Transport {
+        mode: mode.clone(),
+        default_port,
+        args: args.to_vec(),
+    })
+}
+
+fn main() -> Result<()> {
+    let raw_args: Vec<_> = env::args().skip(1).collect();
+    let (mode, default, args) = match parse_cli(&raw_args)? {
+        CliCommand::Help => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        CliCommand::Status(status_args) => {
+            return status::run_status(&status_args);
+        }
+        CliCommand::Transport {
+            mode,
+            default_port,
+            args,
+        } => (mode, default_port, args),
+    };
+    let persistent = mode == "serve-ssh" || mode == "serve-control";
     let mut path = if let Some(path) = args.get(1) {
         PathBuf::from(path)
     } else {
@@ -232,7 +272,12 @@ fn main() -> Result<()> {
     let mut child = pipe.spawn()?;
     let mut saved = false;
     // dumbpipe may print its generated private key to stderr. Never relay its raw logs.
-    let reader = io::BufReader::new(child.stderr.take().unwrap());
+    let Some(stderr) = child.stderr.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("dumbpipe stderr pipe was not captured".into());
+    };
+    let reader = io::BufReader::new(stderr);
     for line in reader.lines() {
         let line = match line {
             Ok(line) => line,
@@ -280,4 +325,100 @@ fn main() -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vec_args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn cli_parses_help_and_status_modes() {
+        assert_eq!(parse_cli(&vec_args(&[])), Ok(CliCommand::Help));
+        assert_eq!(parse_cli(&vec_args(&["--help"])), Ok(CliCommand::Help));
+        assert_eq!(parse_cli(&vec_args(&["-h"])), Ok(CliCommand::Help));
+
+        assert_eq!(
+            parse_cli(&vec_args(&["status"])),
+            Ok(CliCommand::Status(status::StatusArgs {
+                hub_url: None,
+                json: false,
+                help: false,
+            }))
+        );
+        assert_eq!(
+            parse_cli(&vec_args(&[
+                "status",
+                "--hub",
+                "http://127.0.0.1:7420",
+                "--json"
+            ])),
+            Ok(CliCommand::Status(status::StatusArgs {
+                hub_url: Some("http://127.0.0.1:7420".into()),
+                json: true,
+                help: false,
+            }))
+        );
+    }
+
+    #[test]
+    fn cli_preserves_all_existing_transport_subcommands() {
+        for (args, expected_mode, expected_port) in [
+            (vec_args(&["hub"]), "hub", 7420),
+            (vec_args(&["hub", "/tmp/hub_ticket.txt", "7420"]), "hub", 7420),
+            (vec_args(&["ssh"]), "ssh", 7422),
+            (vec_args(&["offer-ssh", "/tmp/new_ticket.txt"]), "offer-ssh", 7422),
+            (vec_args(&["control", "/tmp/control_ticket.txt"]), "control", 7462),
+            (vec_args(&["serve-ssh", "/tmp/private-dir"]), "serve-ssh", 7422),
+            (
+                vec_args(&["serve-control", "/tmp/private-dir"]),
+                "serve-control",
+                7462,
+            ),
+        ] {
+            let cmd = parse_cli(&args).expect("expected valid transport command");
+            assert_eq!(
+                cmd,
+                CliCommand::Transport {
+                    mode: expected_mode.to_owned(),
+                    default_port: expected_port,
+                    args,
+                }
+            );
+        }
+
+        // Preserve existing error validation
+        assert_eq!(
+            parse_cli(&vec_args(&["control"])),
+            Err("control requires a private ticket file".into())
+        );
+        assert_eq!(
+            parse_cli(&vec_args(&["serve-ssh"])),
+            Err("persistent listener requires a private directory".into())
+        );
+        assert_eq!(
+            parse_cli(&vec_args(&["serve-control", "/a", "/b"])),
+            Err("persistent listener requires a private directory".into())
+        );
+        assert_eq!(
+            parse_cli(&vec_args(&["unknown"])),
+            Err("unknown transport".into())
+        );
+        assert_eq!(
+            parse_cli(&vec_args(&["hub", "a", "b", "c"])),
+            Err("too many arguments; use --help".into())
+        );
+    }
+
+    #[test]
+    fn valid_ticket_checks_prefix_length_and_charset() {
+        let good = format!("endpoint{}", "a1b2c3d4e5".repeat(6));
+        assert!(valid_ticket(&good));
+        assert!(!valid_ticket("endpointshort"));
+        assert!(!valid_ticket(&format!("other{}", "a1b2c3d4e5".repeat(6))));
+        assert!(!valid_ticket(&format!("endpoint{}!", "a1b2c3d4e5".repeat(6))));
+    }
 }

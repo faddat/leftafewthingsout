@@ -2,23 +2,30 @@
 Description=Jacob adaptive CPU screening worker
 Wants=lts-jacob-hub.service
 After=lts-jacob-hub.service
-StartLimitIntervalSec=0
+StartLimitIntervalSec=300
+StartLimitBurst=10
 
 [Service]
 Type=exec
 WorkingDirectory=%h/.local/share/lts-jacob
 Environment="PATH=%h/.local/share/lts-jacob/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
-Environment=LTS_HUB=http://127.0.0.1:7420
+Environment=LTS_HUB_HOST=127.0.0.1
+Environment=LTS_HUB_PORT=7420
 Environment=LTS_HEARTBEAT=1
 Environment=LTS_GPU_SAMPLE=%h/.local/share/lts-jacob/gpu-sample.json
-Environment=LTS_PEER=jacob-asrock-z690mitx
-Environment=LTS_STATE=%h/.local/share/lts-jacob/state
-Environment=LTS_THREADS=24
+Environment=LTS_WORKER_PEER=jacob-asrock-z690mitx
+Environment=LTS_WORKER_STATE=%h/.local/share/lts-jacob/state
+Environment=LTS_WORKER_THREADS=24
 Environment=LTS_AUTOTUNE=1
-Environment=LTS_SPAN=50000000
-ExecStart=%h/.local/share/lts-jacob/bin/lts-worker lease
+Environment=LTS_WORKER_SPAN=50000000
+Environment=LTS_HARD_TEMP_C=85
+EnvironmentFile=-%h/.config/leftafewthingsout/jacob.env
+ExecStart=/usr/bin/env LTS_HUB=http://${LTS_HUB_HOST}:${LTS_HUB_PORT} LTS_PEER=${LTS_WORKER_PEER} LTS_STATE=${LTS_WORKER_STATE} LTS_THREADS=${LTS_WORKER_THREADS} LTS_SPAN=${LTS_WORKER_SPAN} %h/.local/share/lts-jacob/bin/lts-worker lease
+StandardOutput=journal
+StandardError=journal
+MemoryMax=4G
 Restart=always
-RestartSec=10s
+RestartSec=5
 TimeoutStopSec=20s
 KillMode=control-group
 UMask=0077

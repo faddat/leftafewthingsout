@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window: LLM providers over HTTPS, LAN/loopback hubs, OS browser + deep links, local settings store.",
+  "description": "Main window (script-free lts:// UI): HTTPS-only OS browser open for OAuth/docs, loopback/LAN and lefttosolve.com hub HTTP scope, deep links, and local settings store. Rust reqwest handles outbound LLM provider traffic directly.",
   "windows": ["main"],
   "permissions": [
     "core:default",
@@ -12,12 +12,13 @@
     "process:allow-exit",
     {
       "identifier": "shell:allow-open",
-      "allow": [{ "url": "https://**" }, { "url": "http://**" }]
+      "allow": [{ "url": "https://**" }]
     },
     {
       "identifier": "http:default",
       "allow": [
-        { "url": "https://*" },
+        { "url": "https://lefttosolve.com/*" },
+        { "url": "https://*.lefttosolve.com/*" },
         { "url": "http://127.0.0.1:*" },
         { "url": "http://localhost:*" },
         { "url": "http://[::1]:*" },

@@ -1,6 +1,14 @@
-**Historical documentation.** These launchers are retired. See the [Rust setup guide](../README.md).
+> **DEPRECATED / ARCHIVED — Historical Python Control Wrapper**
+>
+> This Python `dumbpipe` orchestration wrapper is retired and has been superseded by native Rust Iroh crates.
+> - **Canonical public contributor Iroh gateway & transport adapters:** [`public-iroh-rs/`](../public-iroh-rs/README.md)
+> - **Canonical native Rust `iroh` 1.7 mesh library & `lafto-iroh` CLI (embedded in the app):** [`tauri/crates/iroh-mesh/`](../tauri/crates/iroh-mesh/README.md)
+> - **Canonical desktop, mobile & terminal client:** [`tauri/`](../tauri/README.md)
+> - **Workspace quickstart:** [`README.md`](../README.md)
+>
+> Do not add new features here; direct all Iroh transport, ticket, and gateway work to `public-iroh-rs/` and `tauri/crates/iroh-mesh/`.
 
-# Python Iroh mesh control
+# Python Iroh mesh control [Deprecated]
 
 This package replaces the new Rust `iroh-mesh` control layer with Python orchestration over
 the already pinned `dumbpipe` v0.40.4 executable. Dumbpipe is the QUIC implementation; this

@@ -146,6 +146,61 @@ cd tauri && cargo tauri build --bundles app,dmg           # the Tauri CLI has no
 
 See [tauri/README.md](tauri/README.md) for the Flatpak build, deep links and the release CI (`.github/workflows/tauri-ci-release.yml`).
 
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Contributors["Public Contributors"]
+    Tauri["Tauri App (Desktop/Mobile)"]
+    TUI["last-math-tui"]
+    PubIroh["public-iroh sender"]
+  end
+  subgraph Fleet["Private Fleet"]
+    Mac["Mac (Metal + Lease Worker + Visualizer :7431)"]
+    Jacob["Jacob Worker (CPU + OpenCL + Control :7462)"]
+  end
+  subgraph HubHost["Linux Hub"]
+    PubGW["public-iroh gateway (ALPN public)"]
+    Hub["hub-rs (:7420, 10% fee, SHA-256 ledger)"]
+    PrivIroh["Private Iroh / dumbpipe"]
+  end
+  subgraph Verify["Coordinator Verification"]
+    Lean["Lean 4.33.1 + Mathlib Kernel"]
+    Receipts["receipts-rs (SSH-signed API)"]
+    LTS["lefttosolve.com/api/submit"]
+  end
+
+  Tauri & TUI & PubIroh --> PubGW --> Hub
+  Mac & Jacob --> PrivIroh --> Hub
+  Hub --> Lean --> Receipts --> LTS
+```
+
+## Crate Index
+
+| Crate | Binary / Lib | Workspace | Role | Status |
+| --- | --- | --- | --- | --- |
+| `crates/lafto-protocol` | `lafto-protocol` | root | Shared 10% fee math, A085053/A000215 kernels, auth, synced storage | active |
+| `hub-rs` | `iroh-cluster-hub` | root | Central lease hub, public settlement, SHA-256 ledger, `/metrics` | active |
+| `worker-rs` | `lts-worker` | root | Multi-thread CPU lease/sextic worker, thermal governor, A085053 bench | active |
+| `gpu-rs` | `lts-gpu` | root | Metal (macOS) / OpenCL (Linux) GPU worker + self-test & bench | active |
+| `sweep-rs` | `lafto-sweep` | root | Bounded integer, NVMe, and Lean sweep helpers | active |
+| `fleet-rs` | `lts-fleet` | root | Private Iroh tunnels, SSH helpers, unified fleet `status` CLI | active |
+| `intake-rs` | `lts-intake` | root | Open problem discovery, catalog sync, queue builder | active |
+| `prover-rs` | `lts-prover` | root | Batch LLM proof runner, scorer, structured JSONL reports | active |
+| `receipts-rs` | `lts-receipts` | root | Coordinator SSH-signed submission, ledger & audit (`<=200` batch cap) | active |
+| `artifact-rs` | `lts-artifact` | root | Offline proof/artifact export auditing (TSV/Markdown) | active |
+| `control-rs` | `lts-worker-control` | root | Authenticated remote worker control plane (replay-protected) | active |
+| `control-client-rs` | `lts-control-client` | root | CLI client for `control-rs` over private Iroh | active |
+| `visualizer` | `swarm-visualizer` | root | Local loopback web dashboard (`:7431`) with live SSE status | active |
+| `tauri/src-tauri` | `leftafewthingsout-app` | `tauri/` | Native Android/iOS/macOS/Windows/Linux+Flatpak app | active |
+| `tauri/crates/last-math-core` | `last-math-core` | `tauri/` | Shared client compute/network/auth core | active |
+| `tauri/crates/last-math-tui` | `lts-tui` | `tauri/` | Terminal client for Linux/macOS | active |
+| `tauri/crates/iroh-mesh` | `lafto-iroh` | `tauri/` | Embedded QUIC/Iroh mesh & HTTP proxy for clients | active |
+| `public-iroh-rs` | `public-iroh` | standalone | Public dual-protocol Iroh gateway + quickstart ping + `doctor` | active |
+| `public-iroh-rs/transports/{ble,nym,tor}` | `lafto-{ble,nym,tor}` | standalone | Experimental custom Iroh transports (not for production) | experimental |
+
+See [docs/README.md](docs/README.md) for the OpenAPI spec, releasing checklist, security policy, and benchmark docs.
+
 ## Protocol fee
 
 Every verified proof's liquid points are split at settlement: **10% (1000 bps) goes to the coordinator account `faddat` (`@faddat`)**, the contributor keeps 90%. The default lives in `hub-rs/src/main.rs` (`DEFAULT_FEE_BPS`) and is mirrored in `tauri/src-tauri/src/fees.rs`; see [PUBLIC_NODES.md](PUBLIC_NODES.md).

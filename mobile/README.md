@@ -1,6 +1,14 @@
-**Historical documentation.** These launchers are retired. See the [Rust setup guide](../README.md).
+> **DEPRECATED / ARCHIVED — Historical Prototype Only**
+>
+> This React Native / Expo mobile prototype is retired and no longer receives feature development.
+> - **Canonical mobile & desktop app (Android, iOS, macOS, Windows, Linux/Flatpak):** [`tauri/`](../tauri/README.md)
+> - **Canonical embedded Iroh QUIC mesh crate:** [`tauri/crates/iroh-mesh/`](../tauri/crates/iroh-mesh/README.md)
+> - **Canonical public contributor Iroh gateway:** [`public-iroh-rs/`](../public-iroh-rs/README.md)
+> - **Workspace quickstart:** [`README.md`](../README.md)
+>
+> Do not add new features here; direct all mobile, UI, prover, and mesh changes to `tauri/` and `public-iroh-rs/`.
 
-# LeftAFewThingsOut Mobile (Android + iOS)
+# LeftAFewThingsOut Mobile (Android + iOS) [Deprecated]
 
 Contribute **CPU + Native Mobile GPU (Apple Metal / Android GLES 3.1 Compute) + Multi-Account LLM theorem proving** directly from an iPhone, iPad, or Android device.
 

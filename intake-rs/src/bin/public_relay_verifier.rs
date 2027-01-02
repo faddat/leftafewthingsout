@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 use anyhow::Result;
 use clap::Parser;
 use lts_intake::{client, s};
@@ -131,7 +133,10 @@ fn verify(
                 prior["phase"] = json!("awaiting_credit_evidence");
                 prior["submission_id"] = json!(sid);
                 prior["lts_receipt_seq"] = json!(seq);
-                prior.as_object_mut().unwrap().remove("payload");
+                prior
+                    .as_object_mut()
+                    .ok_or_else(|| anyhow::anyhow!("Journal {sid} is not a JSON object"))?
+                    .remove("payload");
                 lts_intake::durable_json(&journal, &prior)?;
             }
             pending_guidance(sid, &journal);

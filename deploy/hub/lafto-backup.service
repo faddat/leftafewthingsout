@@ -1,0 +1,21 @@
+[Unit]
+Description=LeftAFewThingsOut hub state snapshot backup
+After=lafto-hub.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+Environment=IROH_HUB_DATA_DIR=%h/oma_work
+Environment=LAFTO_BACKUP_DIR=%h/.local/share/leftafewthingsout/backups
+Environment=LAFTO_BACKUP_KEEP_COUNT=48
+Environment=LAFTO_BACKUP_ENCRYPT=none
+EnvironmentFile=-%h/.config/leftafewthingsout/hub.env
+ExecStart=%h/.local/bin/backup-hub-state.sh
+StandardOutput=journal
+StandardError=journal
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=512M
+UMask=0077
+NoNewPrivileges=yes

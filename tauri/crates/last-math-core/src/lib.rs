@@ -1,6 +1,7 @@
 //! Shared runtime for the terminal and WebView frontends.
 //! Keep existing source paths stable for the concurrent platform build.
 //! These modules are compiled only here, never in a frontend.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 #[path = "../../../src-tauri/src/accounts.rs"]
 pub mod accounts;
 #[path = "../../../src-tauri/src/catalog.rs"]

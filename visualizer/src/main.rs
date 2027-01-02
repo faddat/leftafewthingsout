@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 mod ui;
 use regex::Regex;
 use reqwest::blocking::Client;
@@ -5,16 +7,66 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     fs,
-    io::{Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 // Allow two 30-second dashboard refresh intervals plus collection latency.
 const MAX_SAMPLE_SECONDS: f64 = 75.;
+const SSE_TICK_INTERVAL: Duration = Duration::from_secs(5);
+
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn add_header<R: Read>(response: &mut tiny_http::Response<R>, name: &str, value: &str) {
+    if let Ok(header) = tiny_http::Header::from_bytes(name, value) {
+        response.add_header(header);
+    }
+}
+
+fn format_sse_tick(payload: &Value) -> Option<String> {
+    let encoded = serde_json::to_string(payload).ok()?;
+    Some(format!("data: {encoded}\n\n"))
+}
+
+fn write_sse_chunk(writer: &mut dyn Write, frame: &str) -> std::io::Result<()> {
+    write!(writer, "{:x}\r\n{frame}\r\n", frame.len())?;
+    writer.flush()
+}
+
+fn serve_sse_stream(request: tiny_http::Request, state: Arc<Mutex<State>>, interval: Duration) {
+    let mut writer = request.into_writer();
+    let headers = concat!(
+        "HTTP/1.1 200 OK\r\n",
+        "Content-Type: text/event-stream; charset=utf-8\r\n",
+        "Cache-Control: no-cache, no-store\r\n",
+        "Access-Control-Allow-Origin: *\r\n",
+        "Transfer-Encoding: chunked\r\n",
+        "X-Accel-Buffering: no\r\n",
+        "\r\n"
+    );
+    if writer.write_all(headers.as_bytes()).is_err() || writer.flush().is_err() {
+        return;
+    }
+    loop {
+        let payload = {
+            let data = lock_unpoisoned(&state).telemetry();
+            ui::status_json(&data)
+        };
+        let Some(frame) = format_sse_tick(&payload) else {
+            break;
+        };
+        if write_sse_chunk(&mut *writer, &frame).is_err() {
+            break;
+        }
+        thread::sleep(interval);
+    }
+}
 
 fn hub_port(configured: Option<&str>) -> u16 {
     configured
@@ -266,12 +318,12 @@ fn round(x: f64, places: i32) -> f64 {
     let m = 10f64.powi(places);
     (x * m).round() / m
 }
-fn re(pattern: &str) -> Regex {
-    Regex::new(pattern).expect("valid constant regex")
+fn re(pattern: &str) -> Option<Regex> {
+    Regex::new(pattern).ok()
 }
 fn number(pattern: &str, text: &str) -> u64 {
     re(pattern)
-        .captures(text)
+        .and_then(|rx| rx.captures(text))
         .and_then(|c| c[1].parse().ok())
         .unwrap_or(0)
 }
@@ -306,7 +358,11 @@ fn command(cmd: &str, args: &[&str]) -> String {
     else {
         return String::new();
     };
-    let output = child.stdout.take().unwrap();
+    let Some(output) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return String::new();
+    };
     let reader = thread::spawn(move || {
         let mut s = String::new();
         let _ = std::io::BufReader::new(output).read_to_string(&mut s);
@@ -410,7 +466,9 @@ impl State {
                 self.ticks = None;
             }
             let raw = command("ioreg", &["-r", "-c", "AGXAccelerator", "-d", "1"]);
-            if let Some(c) = re(r#""Device Utilization %"\s*=\s*(\d+)"#).captures(&raw) {
+            if let Some(c) =
+                re(r#""Device Utilization %"\s*=\s*(\d+)"#).and_then(|rx| rx.captures(&raw))
+            {
                 gpu = c[1]
                     .parse::<u64>()
                     .ok()
@@ -421,9 +479,12 @@ impl State {
             let raw = command("vm_stat", &[]);
             let size = number(r"page size of (\d+)", &raw);
             let pages: HashMap<String, u64> = re(r"(?m)^([^:\n]+):\s+(\d+)")
-                .captures_iter(&raw)
-                .map(|c| (c[1].to_string(), c[2].parse().unwrap_or(0)))
-                .collect();
+                .map(|rx| {
+                    rx.captures_iter(&raw)
+                        .map(|c| (c[1].to_string(), c[2].parse().unwrap_or(0)))
+                        .collect()
+                })
+                .unwrap_or_default();
             let mut physical = 0u64;
             let mut len = 8usize;
             if unsafe {
@@ -471,7 +532,7 @@ impl State {
         }
         let nvme = engines["nvme_prime"].as_str().unwrap_or("");
         let (cur, max) = re(r"verified<=(\d+)\s*/\s*(\d+)")
-            .captures(nvme)
+            .and_then(|rx| rx.captures(nvme))
             .map(|c| (c[1].parse::<u64>().ok(), c[2].parse::<u64>().ok()))
             .unwrap_or((None, None));
         #[allow(unused_mut)]
@@ -479,7 +540,7 @@ impl State {
         #[cfg(target_os = "macos")]
         {
             let raw = command("pmset", &["-g", "therm"]);
-            if let Some(c) = re(r"CPU_Speed_Limit\s*=\s*(\d+)").captures(&raw) {
+            if let Some(c) = re(r"CPU_Speed_Limit\s*=\s*(\d+)").and_then(|rx| rx.captures(&raw)) {
                 thermal = json!(format!("CPU speed limit {}%", &c[1]));
             } else if raw.contains("No thermal warning level has been recorded") {
                 thermal = json!("No recorded thermal warning");
@@ -588,10 +649,8 @@ impl State {
             let ts = modified(&tr);
             let chunk = tail(&tr, 24576);
             let problem = re(r"(?:mo|mse|oeis|arxiv)-[a-z0-9.\-]+")
-                .find_iter(&chunk)
-                .last()
-                .map(|m| m.as_str().to_string())
-                .unwrap_or("screening".into());
+                .and_then(|rx| rx.find_iter(&chunk).last().map(|m| m.as_str().to_string()))
+                .unwrap_or_else(|| "screening".into());
             out.push(json!({"id":role.split_whitespace().next().unwrap_or(id.get(..8).unwrap_or(id)),"arm":arm,"model":w["model"].as_str().unwrap_or(""),"problem":problem,"status":if ts==0.{"active"}else if now()-ts<240.{"working"}else{"idle"},"last_ts":ts as u64}));
         }
         out
@@ -773,9 +832,10 @@ impl State {
         // Preserve a same-host worker's GPU sensor before inventory removes the duplicate hub peer.
         let linux = {
             let mut data = linux;
-            data.as_object_mut()
-                .unwrap()
-                .extend(hub_gpu(h, &peers, hub_fresh).as_object().unwrap().clone());
+            let gpu = hub_gpu(h, &peers, hub_fresh);
+            if let (Some(dst), Some(src)) = (data.as_object_mut(), gpu.as_object()) {
+                dst.extend(src.clone());
+            }
             data
         };
         let expected = std::env::var("SWARM_EXPECTED_MACHINES")
@@ -801,7 +861,7 @@ impl State {
         if self.history.len() > 120 {
             self.history.remove(0);
         }
-        let data = json!({"fleet":fleet,"history":self.history,"ts":ts as u64,"iroh_ok":hub["ok"]==true,"iroh_rtt_ms":hub["rtt_ms"],"iroh_version":hub["version"].as_str().unwrap_or("2.0"),"leases_issued":hub["leases_issued"].as_u64().unwrap_or(0),"hits_count":hub["hits_count"].as_u64().unwrap_or(0),"peers":peers,"linux214":linux,"macbook":mac,"mac_worker":self.worker_stats(),"total_receipts":count,"recent_receipts":recent,"workers":self.workers(),"pareto":pareto,"v2_summary":summary,"activity":activity,"feeds":self.feeds.lock().unwrap().clone(),"public_protocol":public});
+        let data = json!({"fleet":fleet,"history":self.history,"ts":ts as u64,"iroh_ok":hub["ok"]==true,"iroh_rtt_ms":hub["rtt_ms"],"iroh_version":hub["version"].as_str().unwrap_or("2.0"),"leases_issued":hub["leases_issued"].as_u64().unwrap_or(0),"hits_count":hub["hits_count"].as_u64().unwrap_or(0),"peers":peers,"linux214":linux,"macbook":mac,"mac_worker":self.worker_stats(),"total_receipts":count,"recent_receipts":recent,"workers":self.workers(),"pareto":pareto,"v2_summary":summary,"activity":activity,"feeds":lock_unpoisoned(&self.feeds).clone(),"public_protocol":public});
         self.cached = Some((ts, data.clone()));
         data
     }
@@ -869,10 +929,13 @@ fn standings(html: &str) -> Result<Value, String> {
             .unwrap_or("");
         let mut previous = None;
         let mut had_rows = false;
-        for row in re(r"(?s)<tr[^>]*>(.*?)</tr>").captures_iter(body) {
-            let cells: Vec<String> = re(r"(?s)<td[^>]*>(.*?)</td>")
+        let row_re = re(r"(?s)<tr[^>]*>(.*?)</tr>").ok_or("Invalid row regex")?;
+        let cell_re = re(r"(?s)<td[^>]*>(.*?)</td>").ok_or("Invalid cell regex")?;
+        let tag_re = re("<[^>]*>").ok_or("Invalid tag regex")?;
+        for row in row_re.captures_iter(body) {
+            let cells: Vec<String> = cell_re
                 .captures_iter(&row[1])
-                .map(|c| re("<[^>]*>").replace_all(&c[1], "").trim().replace(',', ""))
+                .map(|c| tag_re.replace_all(&c[1], "").trim().replace(',', ""))
                 .collect();
             if cells.len() < 4 {
                 continue;
@@ -937,7 +1000,7 @@ fn feeds(client: Client, shared: Arc<Mutex<Value>>) {
                 }
             })();
             {
-                let mut all = shared.lock().unwrap();
+                let mut all = lock_unpoisoned(&shared);
                 match result {
                     Ok(value) => {
                         all[name] = json!({"value":value,"fetched":now() as u64,"stale":false})
@@ -992,13 +1055,25 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     for request in server.incoming_requests() {
         let state = state.clone();
         thread::spawn(move || {
+            let path = request.url().split('?').next().unwrap_or("/");
+            if request.method() == &tiny_http::Method::Get && path == "/api/events" {
+                serve_sse_stream(request, state, SSE_TICK_INTERVAL);
+                return;
+            }
             let (status, body, mime, api) = if request.method() != &tiny_http::Method::Get {
                 (405, Vec::new(), "text/plain", false)
             } else {
-                match request.url().split('?').next().unwrap_or("/") {
+                match path {
+                    "/api/status" => {
+                        let data = lock_unpoisoned(&state).telemetry();
+                        let status_body =
+                            serde_json::to_vec(&ui::status_json(&data)).unwrap_or_default();
+                        (200, status_body, "application/json", true)
+                    }
                     "/api/telemetry" | "/api/state" => (
                         200,
-                        serde_json::to_vec(&state.lock().unwrap().telemetry()).unwrap_or_default(),
+                        serde_json::to_vec(&lock_unpoisoned(&state).telemetry())
+                            .unwrap_or_default(),
                         "application/json",
                         true,
                     ),
@@ -1018,7 +1093,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                             .split_once('?')
                             .map(|(_, q)| q.split('&').any(|p| p == "live=0"))
                             .unwrap_or(false);
-                        let data = state.lock().unwrap().telemetry();
+                        let data = lock_unpoisoned(&state).telemetry();
                         (
                             200,
                             if live {
@@ -1034,16 +1109,11 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     _ => (404, Vec::new(), "text/plain", false),
                 }
             };
-            let mut response = tiny_http::Response::from_data(body)
-                .with_status_code(status)
-                .with_header(tiny_http::Header::from_bytes("Content-Type", mime).unwrap());
+            let mut response = tiny_http::Response::from_data(body).with_status_code(status);
+            add_header(&mut response, "Content-Type", mime);
             if api {
-                response.add_header(
-                    tiny_http::Header::from_bytes("Cache-Control", "no-store").unwrap(),
-                );
-                response.add_header(
-                    tiny_http::Header::from_bytes("Access-Control-Allow-Origin", "*").unwrap(),
-                );
+                add_header(&mut response, "Cache-Control", "no-store");
+                add_header(&mut response, "Access-Control-Allow-Origin", "*");
             }
             let _ = request.respond(response);
         });
@@ -1159,5 +1229,39 @@ mod inventory_tests {
         );
         assert_eq!(fleet["online"], 3);
         assert_eq!(fleet["missing"], Value::Null);
+    }
+
+    #[test]
+    fn sse_tick_and_chunk_encoding_emit_valid_status_payload() {
+        let telemetry = json!({
+            "ts": 123456,
+            "iroh_ok": true,
+            "iroh_rtt_ms": 1.8,
+            "hits_count": 3,
+            "total_receipts": 25,
+            "peers": {
+                "quiet-peer": {"online": false, "stale": true, "age_seconds": 615.0}
+            }
+        });
+        let status = ui::status_json(&telemetry);
+        let tick = format_sse_tick(&status).expect("SSE tick should serialize");
+        assert!(tick.starts_with("data: "));
+        assert!(tick.ends_with("\n\n"));
+        let json_body = tick
+            .strip_prefix("data: ")
+            .and_then(|s| s.strip_suffix("\n\n"))
+            .expect("SSE framing");
+        assert!(!json_body.contains('\n'));
+        let parsed: Value = serde_json::from_str(json_body).expect("valid status JSON");
+        assert_eq!(parsed["dead_man_alert"]["active"], true);
+        assert_eq!(parsed["badges"]["verified_receipts"], 25);
+        assert_eq!(parsed["badges"]["unverified_screening_candidates"], 3);
+
+        let mut buf = Vec::new();
+        write_sse_chunk(&mut buf, &tick).expect("chunk write succeeds");
+        let chunk_str = String::from_utf8(buf).expect("UTF-8 chunk");
+        let expected_prefix = format!("{:x}\r\n", tick.len());
+        assert!(chunk_str.starts_with(&expected_prefix));
+        assert!(chunk_str.ends_with("\n\n\r\n"));
     }
 }

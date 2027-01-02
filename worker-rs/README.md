@@ -7,10 +7,24 @@ Run `lts-worker lease` against an **already running local Iroh tunnel** to
 `http://127.0.0.1:7420`. The worker does not launch or configure the tunnel.
 It requests `/work/lease` with task `oeis-a085053`, validates the returned
 half-open `[start,end)` bounds, and screens every integer against
-`1 <= k <= min(n,4096)`. Deterministic seven-base Miller–Rabin is exact over
-u64; leases that could overflow `n*k+1` are rejected. Odd n skip odd k,
+`1 <= k <= min(n,4096)`. Primality screening uses a fast **25-prime wheel
+prefilter** (mod-210 wheel for `2, 3, 5, 7` plus the remaining 21 primes through
+`97`) ahead of deterministic seven-base Miller–Rabin (exact over `u64`); leases
+that could overflow `n*k+1` are rejected. Odd n skip odd k,
 whose values are even composites for n >= 2. Survivors are candidates,
 not a claimed solution of the full predicate when n > 4096.
+
+`lts-worker bench` runs the shared A085053 screening kernel locally without
+contacting a hub:
+
+```sh
+lts-worker bench --json --start 60000000000 --count 100000 --k-max 512 --threads 8
+```
+
+It also accepts positional `[start] [count] [k_max]`. Passing `--json` emits a
+structured 8-field JSON report (`mode`, `threads`, `start`, `count`, `k_max`,
+`elapsed_ms`, `ints_per_sec`, `candidates`); omitting `--json` prints single-
+and multi-thread timing summaries.
 
 `lts-worker sextic` builds a packed open-addressed RAM table of sorted
 triples in successive disjoint windows and searches for
@@ -30,6 +44,7 @@ Configuration via environment:
 | `LTS_PEER` | `rust-worker` | Hub lease peer label |
 | `LTS_HEARTBEAT` | 0 | Set to 1 on one process per machine to publish worker telemetry every 15 seconds |
 | `LTS_THREADS` | all available CPUs | Lease threads, 1–256 |
+| `LTS_HARD_TEMP_C` | `85` | Cross-OS hard thermal cap in °C (clamped `65..=95`); breaches pause work and emit a structured JSON alert |
 | `LTS_AUTOTUNE` | 0 | Set to 1 to tune Linux CPU lease throughput under the thread ceiling |
 | `LTS_SPAN` | 100000000 | Requested lease span |
 | `LTS_RAM_MIB` | 512 | Maximum table bytes in MiB |
@@ -124,14 +139,34 @@ Lease checkpoints batch 262144 integers to reduce synchronous disk writes.
 A crash replays at most that batch; the 4096 primality witness bound is
 unchanged. Each lane checks pressure every 256 screened integers.
 
-On Linux, CPU/package thermal-zone and coretemp/k10temp/zenpower hwmon
-readings share a two-second cache. The hottest reported temperature reduces
-the active thread budget linearly from all configured threads at 70°C to
-one near 82°C. Both lease and sextic query batches use this budget, and
-already-running lanes yield as the budget falls. At 82°C work pauses until
-below 72°C, independently of memory/load pressure hysteresis. Sextic table
-construction is single-threaded and retains the existing pressure guard.
-Missing thermal telemetry leaves the configured budget in effect.
+### Cross-OS thermal cap, alerts, and multi-GPU telemetry
+
+`LTS_HARD_TEMP_C` (default `85` °C, clamped `65..=95` °C) enforces a uniform
+cross-OS thermal ceiling with hysteresis across a two-second sample cache:
+
+- **Linux**: Reads CPU/package thermal zones and `coretemp`, `k10temp`,
+  `zenpower`, and `cpu_thermal` hwmon sensors. Active thread budget scales down
+  linearly from 70°C toward the pause threshold, pausing until temperatures cool
+  below the hysteresis floor.
+- **macOS**: Reads Darwin `com.apple.system.thermalpressurelevel` (with Intel
+  `machdep.xcpm.cpu_thermal_level` fallback) and maps `OSThermalPressureLevel`
+  tiers (`Heavy/Serious` → 82°C, `Trapping/Critical` → 95°C) onto the same
+  `LTS_HARD_TEMP_C` policy.
+- **Windows**: Falls back gracefully with a one-time notice when unprivileged
+  ACPI thermal sensors are unavailable.
+
+When a reading breaches `LTS_HARD_TEMP_C`, the worker pauses, sets
+`thermal_hard_breach: true` in heartbeats, and emits a rate-limited (30s)
+structured `thermal_alert` JSON record to `stderr` and to
+`$LTS_STATE/thermal_alert.json` when `LTS_STATE` is configured.
+
+For **multi-GPU telemetry** on Linux, heartbeats (and the standalone
+`LTS_GPU_SAMPLE=/path/to/sample.json lts-worker gpu-sample` helper) parse
+`/proc/<pid>/fdinfo` DRM usage stats for accessible Intel `i915` and `xe`
+clients keyed by `(drm-driver, drm-pdev, drm-client-id)` so multiple PCI GPUs
+never collide. Heartbeats publish per-device/engine utilization in
+`gpu_engine_pct` (`driver/pdev/engine`), busiest-engine `gpu_pct`, and
+`gpu_clients`.
 
 ### Optional shared Linux cooldown
 

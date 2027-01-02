@@ -7,13 +7,17 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
+use tokio_util::sync::CancellationToken;
 
 use crate::accounts::AccountStore;
 use crate::hunter::HunterEngine;
 use crate::mesh::MeshService;
 use crate::prover::Contribution;
 use crate::secrets::SecretBackend;
-use crate::swarm::PublicNodeCredentials;
+use crate::swarm::{
+    ComputeGuard, DeviceResourceState, MobileResourcePolicy, PublicNodeCredentials,
+    SwarmGateStatus,
+};
 
 /// Hub connection as the user set it up. No secrets here: the hub-issued `node_token` lives in
 /// the keychain under [`HUB_TOKEN_SECRET`].
@@ -62,7 +66,9 @@ impl HubSettings {
         let mut config: HubConfig = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         if config.peer_id.is_empty() {
             let seed = format!("{}-{}", std::process::id(), crate::hunter::now_ms());
-            config.peer_id = format!("tauri-{}", &hex::encode(sha2::Sha256::digest(seed.as_bytes()))[..10]);
+            let digest = hex::encode(sha2::Sha256::digest(seed.as_bytes()));
+            let suffix = digest.get(..10).unwrap_or(&digest);
+            config.peer_id = format!("tauri-{suffix}");
         }
         Self { config: Mutex::new(config), path, snapshot: Mutex::new(HubSnapshot::default()), dirty: AtomicBool::new(true), notice: Mutex::new(None) }
     }
@@ -105,6 +111,14 @@ impl HubSettings {
     }
 }
 
+/// Combined snapshot of the mobile resource policy, device telemetry, and gate status.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComputeGuardSnapshot {
+    pub policy: MobileResourcePolicy,
+    pub device: DeviceResourceState,
+    pub status: SwarmGateStatus,
+}
+
 pub struct AppState {
     _profile_lock: Option<std::fs::File>,
     pub data_dir: PathBuf,
@@ -119,6 +133,9 @@ pub struct AppState {
     pub gpu_info: std::sync::OnceLock<String>,
     pub accounts: Arc<AccountStore>,
     pub hub: Arc<HubSettings>,
+    /// Shared thermal/battery/metered-network guard for mobile and desktop compute loops.
+    pub compute_guard: Arc<ComputeGuard>,
+    shutdown_token: CancellationToken,
     contribution: Mutex<Option<Arc<Contribution>>>,
     pending_leases: Mutex<(Option<u128>, Option<u64>)>,
 }
@@ -154,6 +171,8 @@ impl AppState {
             gpu_info: std::sync::OnceLock::new(),
             accounts: Arc::new(accounts),
             hub,
+            compute_guard: Arc::new(ComputeGuard::default()),
+            shutdown_token: CancellationToken::new(),
             contribution: Mutex::new(None),
             pending_leases: Mutex::new((None, None)),
         })
@@ -178,12 +197,78 @@ impl AppState {
             gpu_info: std::sync::OnceLock::new(),
             accounts: Arc::new(accounts),
             hub,
+            compute_guard: Arc::new(ComputeGuard::default()),
+            shutdown_token: CancellationToken::new(),
             contribution: Mutex::new(None),
             pending_leases: Mutex::new((None, None)),
         })
     }
 
-    // ───────────── contribution ─────────────
+    // ───────────── compute guard & resource policy ─────────────
+
+    pub fn compute_guard(&self) -> Arc<ComputeGuard> {
+        Arc::clone(&self.compute_guard)
+    }
+
+    pub fn compute_guard_status(&self) -> SwarmGateStatus {
+        self.compute_guard.status()
+    }
+
+    pub fn compute_guard_snapshot(&self) -> ComputeGuardSnapshot {
+        ComputeGuardSnapshot {
+            policy: self.compute_guard.policy(),
+            device: self.compute_guard.device_state(),
+            status: self.compute_guard.status(),
+        }
+    }
+
+    pub fn resource_policy(&self) -> MobileResourcePolicy {
+        self.compute_guard.policy()
+    }
+
+    pub fn set_resource_policy(&self, policy: MobileResourcePolicy) -> SwarmGateStatus {
+        self.compute_guard.set_policy(policy.clone());
+        if let Some(active) = self.contribution() {
+            if !Arc::ptr_eq(&active.guard, &self.compute_guard) {
+                active.guard.set_policy(policy);
+            }
+        }
+        self.compute_guard.status()
+    }
+
+    pub fn device_resource_state(&self) -> DeviceResourceState {
+        self.compute_guard.device_state()
+    }
+
+    pub fn update_device_resource_state(&self, device: DeviceResourceState) -> SwarmGateStatus {
+        self.compute_guard.update_device_state(device);
+        if let Some(active) = self.contribution() {
+            if !Arc::ptr_eq(&active.guard, &self.compute_guard) {
+                active.guard.update_device_state(device);
+            }
+        }
+        self.compute_guard.status()
+    }
+
+    pub fn set_compute_guard_override(&self, override_pause: bool) -> SwarmGateStatus {
+        self.compute_guard.set_override(override_pause);
+        if let Some(active) = self.contribution() {
+            if !Arc::ptr_eq(&active.guard, &self.compute_guard) {
+                active.guard.set_override(override_pause);
+            }
+        }
+        self.compute_guard.status()
+    }
+
+    // ───────────── lifecycle & contribution ─────────────
+
+    pub fn shutdown_token(&self) -> CancellationToken {
+        self.shutdown_token.clone()
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutdown_token.is_cancelled()
+    }
 
     /// Background tasks report here; the next page render shows and clears it.
     pub fn set_notice(&self, ok: bool, text: impl Into<String>) {
@@ -199,17 +284,56 @@ impl AppState {
     }
 
     pub fn set_contribution(&self, c: Option<Arc<Contribution>>) {
-        let mut guard = self.contribution.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(old) = std::mem::replace(&mut *guard, c) {
-            old.stop.cancel();
+        if self.shutdown_token.is_cancelled() {
+            if let Some(incoming) = c {
+                incoming.cancel();
+            }
+            let existing = self.contribution.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(old) = existing {
+                old.cancel();
+            }
+            return;
+        }
+        let previous = {
+            let mut guard = self.contribution.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::replace(&mut *guard, c)
+        };
+        if let Some(old) = previous {
+            old.cancel();
         }
     }
 
     pub fn stop_contribution(&self) {
-        self.set_contribution(None);
-        if let Some(h) = self.hunter.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let active = self.contribution.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(old) = active {
+            old.cancel();
+        }
+        let hunter = self.hunter.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(h) = hunter {
             h.stop();
         }
+    }
+
+    /// Gracefully stop active contribution loops, CPU hunter threads, and mesh tunnel,
+    /// and cancel the app-level shutdown token. Idempotent across repeated calls.
+    pub fn shutdown(&self) {
+        self.shutdown_token.cancel();
+        self.stop_contribution();
+        self.mesh.stop_tunnel();
+    }
+
+    /// Async graceful shutdown that also awaits completion of tracked contribution tasks.
+    pub async fn shutdown_async(&self) {
+        self.shutdown_token.cancel();
+        let active = self.contribution.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(old) = active {
+            old.shutdown().await;
+        }
+        let hunter = self.hunter.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(h) = hunter {
+            h.stop();
+        }
+        self.mesh.stop_tunnel();
     }
 
     // ───────────── hub ─────────────
@@ -276,5 +400,140 @@ impl AppState {
 
     pub fn pending_leases(&self) -> (Option<u128>, Option<u64>) {
         self.pending_leases.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prover::{ContributionConfig, ScaleId};
+    use crate::swarm::{ComputePauseReason, ThermalLevel};
+
+    fn test_state() -> (tempfile::TempDir, Arc<AppState>) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = Arc::new(AppState::new_for_test(dir.path().to_path_buf()).expect("test state"));
+        (dir, state)
+    }
+
+    #[test]
+    fn compute_guard_status_policy_and_override_roundtrip() {
+        let (_dir, state) = test_state();
+
+        let initial = state.compute_guard_snapshot();
+        assert!(!initial.status.compute_paused);
+        assert!(!initial.status.network_paused);
+        assert!(!initial.status.overridden);
+        assert_eq!(initial.status.status_label, "active");
+
+        let throttled = state.update_device_resource_state(DeviceResourceState {
+            on_battery: true,
+            battery_pct: Some(20),
+            thermal_level: ThermalLevel::Serious,
+            metered_network: true,
+        });
+        assert!(throttled.compute_paused);
+        assert!(throttled.network_paused);
+        assert_eq!(
+            throttled.pause_reason,
+            Some(ComputePauseReason::ThermalThrottling {
+                current: ThermalLevel::Serious,
+                max_allowed: ThermalLevel::Fair,
+            })
+        );
+
+        let overridden = state.set_compute_guard_override(true);
+        assert!(!overridden.compute_paused);
+        assert!(!overridden.network_paused);
+        assert!(overridden.overridden);
+        assert_eq!(overridden.status_label, "active (override)");
+
+        let resumed_guard = state.set_compute_guard_override(false);
+        assert!(resumed_guard.compute_paused);
+        assert!(resumed_guard.network_paused);
+        assert!(!resumed_guard.overridden);
+
+        let relaxed = MobileResourcePolicy {
+            allow_on_battery: true,
+            min_battery_pct: 10,
+            max_thermal_level: ThermalLevel::Serious,
+            allow_metered_network: true,
+            override_pause: false,
+        };
+        let after_policy = state.set_resource_policy(relaxed.clone());
+        assert_eq!(state.resource_policy(), relaxed);
+        assert!(!after_policy.compute_paused);
+        assert!(!after_policy.network_paused);
+    }
+
+    #[tokio::test]
+    async fn stop_contribution_and_shutdown_lifecycle() {
+        let (_dir, state) = test_state();
+        let cfg = ContributionConfig {
+            scale: ScaleId::Eco,
+            free_only: false,
+            run_llm: false,
+            run_cpu: true,
+            run_gpu: false,
+        };
+
+        // Start a contribution with a separate guard (matching `prover::start`) and verify
+        // policy/override changes on AppState propagate cleanly into the active contribution.
+        let first = crate::prover::start(&state, cfg.clone());
+        state.set_contribution(Some(first.clone()));
+        assert!(state.contribution().is_some());
+
+        let _ = state.update_device_resource_state(DeviceResourceState {
+            on_battery: true,
+            battery_pct: Some(15),
+            thermal_level: ThermalLevel::Nominal,
+            metered_network: false,
+        });
+        assert!(first.guard.should_pause_compute());
+        let _ = state.set_compute_guard_override(true);
+        assert!(!first.guard.should_pause_compute());
+
+        // `stop_contribution` cancels active contribution + child tokens and stops the hunter,
+        // while keeping `shutdown_token` alive so new contributions can still start.
+        state.stop_contribution();
+        assert!(state.contribution().is_none());
+        assert!(first.stop.is_cancelled());
+        assert!(first.hub_stop.is_cancelled());
+        assert!(first.compute_stop.is_cancelled());
+        assert!(first.llm_stop.is_cancelled());
+        assert!(state.hunter.lock().unwrap_or_else(|e| e.into_inner()).is_none());
+        assert!(!state.is_shutting_down());
+        first.shutdown().await;
+
+        // Start a second contribution under `shutdown_token` + shared `compute_guard`, then shut down.
+        let second = crate::prover::start_with_options(
+            &state,
+            cfg.clone(),
+            Some(state.shutdown_token()),
+            state.compute_guard(),
+        );
+        state.set_contribution(Some(second.clone()));
+        state.shutdown_async().await;
+
+        assert!(state.is_shutting_down());
+        assert!(state.contribution().is_none());
+        assert!(second.stop.is_cancelled());
+        assert!(second.compute_stop.is_cancelled());
+        assert_eq!(second.active_tasks(), 0);
+        assert!(state.hunter.lock().unwrap_or_else(|e| e.into_inner()).is_none());
+
+        // Calling shutdown again is idempotent, and late contributions are cancelled immediately.
+        state.shutdown();
+        let late = crate::prover::start(&state, cfg);
+        state.set_contribution(Some(late.clone()));
+        assert!(state.contribution().is_none());
+        assert!(late.stop.is_cancelled());
+        late.shutdown().await;
+        drop(first);
+        drop(second);
+        drop(late);
+        // AppState owns MeshService (which holds its own tokio Runtime); drop off the async worker.
+        tokio::task::spawn_blocking(move || drop(state))
+            .await
+            .expect("drop test state");
     }
 }

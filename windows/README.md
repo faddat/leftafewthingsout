@@ -1,6 +1,14 @@
-**Historical documentation.** These launchers are retired. See the [Rust setup guide](../README.md).
+> **DEPRECATED / ARCHIVED — Historical Launcher Only**
+>
+> This standalone Windows PowerShell + C++ swarm launcher is retired and no longer receives feature development.
+> - **Canonical Windows desktop & terminal app (native Rust + wgpu GPU + CPU hunters + BYO-LLM prover):** [`tauri/`](../tauri/README.md)
+> - **Canonical embedded Iroh QUIC mesh crate:** [`tauri/crates/iroh-mesh/`](../tauri/crates/iroh-mesh/README.md)
+> - **Canonical public contributor Iroh gateway:** [`public-iroh-rs/`](../public-iroh-rs/README.md)
+> - **Workspace quickstart:** [`README.md`](../README.md)
+>
+> Do not add new features here; direct all Windows client and mesh changes to `tauri/` and `public-iroh-rs/`.
 
-# Windows DirectX GPU + CPU + RAM + NVMe + Iroh Swarm Client
+# Windows DirectX GPU + CPU + RAM + NVMe + Iroh Swarm Client [Deprecated]
 
 Connect any Windows 10/11 PC (**NVIDIA, AMD, or Intel DirectX 11/12 GPU** — zero CUDA or Visual Studio required!) to the encrypted **Iroh P2P QUIC swarm** in one PowerShell command.
 

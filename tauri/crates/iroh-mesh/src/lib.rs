@@ -23,15 +23,20 @@
 //! each response, so one bidi stream per request is the natural mapping.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod http;
 pub mod node;
 pub mod ticket;
 pub mod tunnel;
 
-pub use http::{IrohHttpRequest, IrohHttpResponse, WireMode};
-pub use node::{load_or_create_secret, MeshNode};
+pub use http::{IrohHttpRequest, IrohHttpResponse, WireMode, REQUEST_ID_HEADER};
+pub use node::{
+    diagnostics_from_connection, load_or_create_secret, MeshNode, TransportDiagnostics,
+    TransportKind,
+};
 pub use ticket::{parse_ticket, redact};
+pub use tunnel::{ReconnectBackoff, TunnelDiagnosticsHandle};
 
 /// ALPN and handshake of `dumbpipe` v0.40 (`n0-computer/dumbpipe`). The hub already exposes
 /// `127.0.0.1:7420` under this ALPN, so connecting with it is what makes us compatible.

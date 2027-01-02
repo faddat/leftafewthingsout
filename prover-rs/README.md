@@ -10,6 +10,8 @@ lts_harness/prover-rs/target/debug/lts-prover run --config CONFIG --benchmark QU
 lts_harness/prover-rs/target/debug/lts-prover scorer --oma-dir OMA --out-dir OUTPUT
 lts_harness/prover-rs/target/debug/lts-prover report --json
 lts_harness/prover-rs/target/debug/lts-prover pricing lts_harness/configs/aa
+lts_harness/prover-rs/target/debug/lts-prover lint PROOF.lean [--json]
+lts_harness/prover-rs/target/debug/lts-prover check-toolchain [--oma-dir OMA] [--pins PATH]
 lts_harness/prover-rs/target/debug/lts-prover audit --manifest MANIFEST
 lts_harness/prover-rs/target/debug/lts-prover catalog --oma-dir OMA
 ```
@@ -18,6 +20,31 @@ The `run` command retains `--limit`, `--offset`, `--run-id`, `--runs-dir`,
 `--oma-dir` and opt-in `--live-submit`. API credentials come from environment
 variables named by config, or ANTHROPIC_API_KEY, OPENAI_API_KEY and GEMINI_API_KEY.
 Gemini authentication uses a header to avoid credentials in error URLs.
+
+## Native static lint, toolchain check, structured events, and resource limits
+
+- **Native Rust Lean 4 linter (`lts-prover lint FILE [--json]`)**: Pure-Rust
+  static linter with zero Python/bash dependencies. Also runs automatically
+  before invoking Lean compilation in `run`, rejecting forbidden constructs
+  (`sorry`, `admit`, `axiom`, `native_decide`, `#eval`, `unsafe`,
+  `implemented_by`) and structural/delimiter errors before spending compiler
+  time. Pass `--json` for machine-readable diagnostics.
+- **Toolchain verification (`lts-prover check-toolchain`)**: Validates the
+  target Lean/Mathlib checkout (`--oma-dir`) against `configs/lean-toolchain.pins`
+  (override with `--pins`) and prints a JSON report of observed
+  `lean_toolchain`, `mathlib_rev`, and `formal_conjectures_rev`.
+- **Structured JSONL telemetry (`events.jsonl`)**: Each run durably appends
+  single-line `ProverEvent` JSON records to `events.jsonl` in the run directory
+  (`timestamp`, `problem_id`, `model_slug`, `prompt_tokens`,
+  `completion_tokens`, `cost_usd`, `lean_exit_code`, `axioms`, `latency_ms`) via
+  synced append.
+- **Unix `setrlimit` bounds on Lean subprocesses**: Verification child processes
+  run in their own process group with `RLIMIT_AS` and `RLIMIT_CPU` enforced via
+  `setrlimit`:
+  - `LTS_LEAN_MAX_MEM_MIB` — virtual memory cap in MiB (default `16384`; set `0`
+    to disable).
+  - `LTS_LEAN_MAX_CPU_SEC` — CPU time cap in seconds (defaults to the configured
+    verification timeout; set `0` to disable).
 
 ## Cost estimates
 

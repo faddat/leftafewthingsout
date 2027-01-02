@@ -12,10 +12,15 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 use crate::llm::{self, AttemptStatus, ProblemCandidate, RepairContext};
 use crate::state::AppState;
 use crate::swarm;
+pub use crate::swarm::{
+    ComputeGuard, ComputePauseReason, DeviceResourceState, MobileResourcePolicy, SwarmGateStatus,
+    ThermalLevel,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -93,6 +98,8 @@ pub struct Stats {
     pub hits_reported: u64,
     pub peers_online: u64,
     pub hub_status: String,
+    pub compute_paused: bool,
+    pub pause_reason: Option<String>,
     pub last_hit: Option<String>,
     pub last_error: Option<String>,
 }
@@ -117,12 +124,78 @@ impl LogRing {
 }
 
 pub struct Contribution {
+    /// Root cancellation token. Cancelling this cascades immediately to every child
+    /// subsystem (`hub_stop`, `compute_stop`, `llm_stop`, and per-lane tokens).
     pub stop: CancellationToken,
+    /// Child cancellation token for hub-bound loops (numerical leases, heartbeats).
+    pub hub_stop: CancellationToken,
+    /// Child cancellation token for CPU/GPU compute supervision loops.
+    pub compute_stop: CancellationToken,
+    /// Child cancellation token for LLM proving lanes (each lane gets a child token).
+    pub llm_stop: CancellationToken,
+    /// Mobile thermal/battery/metered-network guard evaluated by worker loops.
+    pub guard: Arc<swarm::ComputeGuard>,
     pub log: LogRing,
     stats: Mutex<Stats>,
+    tasks: TaskTracker,
 }
 
 impl Contribution {
+    fn new_with_tokens(stop: CancellationToken, guard: Arc<swarm::ComputeGuard>, stats: Stats) -> Self {
+        let hub_stop = stop.child_token();
+        let compute_stop = stop.child_token();
+        let llm_stop = stop.child_token();
+        Self {
+            stop,
+            hub_stop,
+            compute_stop,
+            llm_stop,
+            guard,
+            log: LogRing::default(),
+            stats: Mutex::new(stats),
+            tasks: TaskTracker::new(),
+        }
+    }
+
+    /// Create a child cancellation token linked to this contribution's root token.
+    pub fn child_token(&self) -> CancellationToken {
+        self.stop.child_token()
+    }
+
+    /// Cancel the entire contribution tree (CPU/GPU, hub loops, and all LLM lanes).
+    pub fn cancel(&self) {
+        self.stop.cancel();
+        self.tasks.close();
+    }
+
+    /// Cancel only hub-bound loops (e.g. when switching hubs).
+    pub fn cancel_hub_workers(&self) {
+        self.hub_stop.cancel();
+    }
+
+    /// Cancel only CPU/GPU compute loops while leaving LLM lanes intact.
+    pub fn cancel_compute_workers(&self) {
+        self.compute_stop.cancel();
+    }
+
+    /// Cancel only LLM proving lanes while leaving CPU/GPU loops intact.
+    pub fn cancel_llm_lanes(&self) {
+        self.llm_stop.cancel();
+    }
+
+    /// Number of background tasks currently active in this contribution.
+    pub fn active_tasks(&self) -> usize {
+        self.tasks.len()
+    }
+
+    /// Cancel all child tokens and await every tracked background task to exit cleanly,
+    /// guaranteeing zero orphan tasks.
+    pub async fn shutdown(&self) {
+        self.stop.cancel();
+        self.tasks.close();
+        self.tasks.wait().await;
+    }
+
     pub fn stats(&self) -> Stats {
         self.stats.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -161,15 +234,99 @@ fn take_if_owned<T>(slot: &mut Option<Arc<T>>, owner: &Arc<T>) -> Option<Arc<T>>
     }
 }
 
-/// Start contributing. Returns the controller; stopping is `contribution.stop.cancel()`.
+fn spawn_cpu_hunter(
+    state: &Arc<AppState>,
+    contribution: &Arc<Contribution>,
+    sc: &'static Scale,
+    configured_hub: Option<&str>,
+) -> (Arc<crate::hunter::HunterEngine>, Option<CancellationToken>) {
+    let (a, b) = state.device_cursors();
+    let hunter_cfg = crate::hunter::HunterConfig {
+        cursor_a000215: a,
+        cursor_a085053: b,
+        duty_cycle_pct: sc.thermal_cap_pct,
+        threads: 0,
+        run_a000215: true,
+        run_a085053: true,
+    };
+    let engine = if configured_hub.is_some() {
+        crate::hunter::HunterEngine::start_leased(hunter_cfg)
+    } else {
+        crate::hunter::HunterEngine::start(hunter_cfg)
+    };
+    let cpu_status = if configured_hub.is_some() {
+        "waiting for bounded numerical lease"
+    } else {
+        "device lane active"
+    };
+    contribution.update(|s| s.cpu_status = cpu_status.into());
+    contribution.logf(format!(
+        "CPU hunter: {} ({} threads, {}% duty)",
+        cpu_status,
+        engine.stats().threads,
+        sc.thermal_cap_pct
+    ));
+    if let Ok(mut guard) = state.hunter.lock() {
+        if let Some(old) = guard.replace(engine.clone()) {
+            old.stop();
+        }
+    }
+    let lease_token = if let Some(hub) = configured_hub {
+        if !contribution.stop.is_cancelled() && !contribution.hub_stop.is_cancelled() {
+            let st = state.clone();
+            let c = contribution.clone();
+            let eng = engine.clone();
+            let hub = hub.to_owned();
+            let lease_stop = contribution.hub_stop.child_token();
+            let token_for_task = lease_stop.clone();
+            contribution.tasks.spawn(async move {
+                let _ = until_stopped(
+                    &token_for_task,
+                    numerical_lease_loop(&st, &c, &eng, &hub, &token_for_task),
+                )
+                .await;
+            });
+            Some(lease_stop)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    (engine, lease_token)
+}
+
+/// Start contributing. Returns the controller; stopping is `contribution.stop.cancel()` or
+/// `contribution.shutdown().await`.
 pub fn start(state: &Arc<AppState>, cfg: ContributionConfig) -> Arc<Contribution> {
+    start_with_options(state, cfg, None, Arc::new(swarm::ComputeGuard::default()))
+}
+
+/// Start contributing with a caller-supplied [`swarm::ComputeGuard`].
+pub fn start_with_guard(
+    state: &Arc<AppState>,
+    cfg: ContributionConfig,
+    guard: Arc<swarm::ComputeGuard>,
+) -> Arc<Contribution> {
+    start_with_options(state, cfg, None, guard)
+}
+
+/// Start contributing under an optional parent [`CancellationToken`] (for hierarchical
+/// app-level shutdown) and a [`swarm::ComputeGuard`] (for mobile thermal/battery/network gating).
+pub fn start_with_options(
+    state: &Arc<AppState>,
+    cfg: ContributionConfig,
+    parent_stop: Option<CancellationToken>,
+    guard: Arc<swarm::ComputeGuard>,
+) -> Arc<Contribution> {
     // The adapter installs this controller after start returns. Cancel the old
     // lanes before spawning replacements, not after both sets can issue work.
     if let Some(previous) = state.contribution() {
-        previous.stop.cancel();
+        previous.cancel();
     }
     let sc = scale(cfg.scale);
     let configured_hub = state.hub_url();
+    let run_cpu = cfg.run_cpu;
     let run_gpu = cfg.run_gpu;
     let public_only = public_only_health(state.hub_snapshot().health.as_ref());
     // Do not even schedule free-only lanes unless metadata already admits a
@@ -177,18 +334,44 @@ pub fn start(state: &Arc<AppState>, cfg: ContributionConfig) -> Arc<Contribution
     let llm_enabled = cfg.run_llm && (!cfg.free_only || has_schedulable_account(
         &state.accounts, crate::accounts::now_ms(), true, &ProblemIntake::default(),
     ));
-    let contribution = Arc::new(Contribution { stop: CancellationToken::new(), log: LogRing::default(), stats: Mutex::new(Stats::default()) });
+    let root_stop = match parent_stop {
+        Some(parent) => parent.child_token(),
+        None => CancellationToken::new(),
+    };
+    let initial_pause = guard.compute_pause_reason();
+    let contribution = Arc::new(Contribution::new_with_tokens(root_stop, guard, Stats::default()));
     contribution.update(|s| {
         s.running = true;
         s.started_at_ms = crate::hunter::now_ms();
         s.scale = Some(sc.label.to_string());
         s.config = Some(cfg.clone());
         s.llm_lanes = if llm_enabled { sc.parallel_llm_lanes } else { 0 };
-        s.cpu_status = if !cfg.run_cpu { "disabled" } else if configured_hub.is_some() { "waiting for bounded numerical lease" } else { "device lane active" }.into();
-        s.gpu_status = if !cfg.run_gpu { "disabled" } else if public_only { "unavailable: public gateway has no numerical work" } else { "device lane enabled" }.into();
+        s.compute_paused = initial_pause.is_some();
+        s.pause_reason = initial_pause.map(|r| r.to_string());
+        s.cpu_status = if !cfg.run_cpu {
+            "disabled".into()
+        } else if let Some(reason) = initial_pause {
+            format!("paused: {reason}")
+        } else if configured_hub.is_some() {
+            "waiting for bounded numerical lease".into()
+        } else {
+            "device lane active".into()
+        };
+        s.gpu_status = if !cfg.run_gpu {
+            "disabled".into()
+        } else if let Some(reason) = initial_pause {
+            format!("paused: {reason}")
+        } else if public_only {
+            "unavailable: public gateway has no numerical work".into()
+        } else {
+            "device lane enabled".into()
+        };
         s.hub_status = if configured_hub.is_some() { "connecting".into() } else { "direct mode (no hub)".into() };
     });
     contribution.logf(format!("Contribution started at {} — {}", sc.label, sc.description));
+    if let Some(reason) = initial_pause {
+        contribution.logf(format!("Compute paused on start by mobile resource policy: {reason}"));
+    }
     if cfg.run_llm && !llm_enabled {
         contribution.update(|s| {
             s.last_error = Some("No free route ready. Check the account or quota before restarting.".into());
@@ -206,137 +389,181 @@ pub fn start(state: &Arc<AppState>, cfg: ContributionConfig) -> Arc<Contribution
     // A configured hub requires complete start/end leases before any CPU work.
     // Public-only Iroh gateways may refuse numerical leases; proof lanes are independent.
     let mut owned_hunter = None;
-    if cfg.run_cpu {
-        let (a, b) = state.device_cursors();
-        let hunter_cfg = crate::hunter::HunterConfig {
-            cursor_a000215: a,
-            cursor_a085053: b,
-            duty_cycle_pct: sc.thermal_cap_pct,
-            threads: 0,
-            run_a000215: true,
-            run_a085053: true,
-        };
-        let engine = if configured_hub.is_some() {
-            crate::hunter::HunterEngine::start_leased(hunter_cfg)
-        } else {
-            crate::hunter::HunterEngine::start(hunter_cfg)
-        };
-        owned_hunter = Some(engine.clone());
-        contribution.logf(format!("CPU hunter: {} ({} threads, {}% duty)", contribution.stats().cpu_status, engine.stats().threads, sc.thermal_cap_pct));
+    let mut current_lease_stop = None;
+    if cfg.run_cpu && initial_pause.is_none() && !contribution.stop.is_cancelled() {
+        let (engine, lease_stop) = spawn_cpu_hunter(state, &contribution, sc, configured_hub.as_deref());
+        owned_hunter = Some(engine);
+        current_lease_stop = lease_stop;
+    } else if !cfg.run_cpu {
         if let Ok(mut guard) = state.hunter.lock() {
-            if let Some(old) = guard.replace(engine.clone()) {
+            if let Some(old) = guard.take() {
                 old.stop();
+                contribution.logf("CPU hunter stopped.");
             }
-        }
-        if let Some(hub) = configured_hub.clone() {
-            let st = state.clone();
-            let c = contribution.clone();
-            tokio::spawn(async move {
-                let _ = until_stopped(&c.stop, numerical_lease_loop(&st, &c, &engine, &hub)).await;
-            });
-        }
-    } else if let Ok(mut guard) = state.hunter.lock() {
-        if let Some(old) = guard.take() {
-            old.stop();
-            contribution.logf("CPU hunter stopped.");
         }
     }
 
-    // Hits: drain the native engines, log them, report them to the hub.
+    // Hits & compute guard supervision: drain the native engines, enforce thermal/battery
+    // pause/resume transitions, log hits, and report them to the hub.
     {
         let st = state.clone();
         let c = contribution.clone();
-        tokio::spawn(async move {
+        let compute_stop = contribution.compute_stop.child_token();
+        contribution.tasks.spawn(async move {
             let mut gpu_cursor = st.device_cursors().1;
             let mut tick = 0u64;
+            let mut was_paused = initial_pause.is_some();
             loop {
                 tokio::select! {
-                    _ = c.stop.cancelled() => break,
+                    biased;
+                    _ = compute_stop.cancelled() => break,
                     _ = tokio::time::sleep(std::time::Duration::from_millis(1000)) => {}
                 }
                 tick += 1;
+
+                // Enforce automatic pause/resume under thermal throttling or low battery.
+                if let Some(reason) = c.guard.compute_pause_reason() {
+                    if !was_paused {
+                        was_paused = true;
+                        if let Some(lease_token) = current_lease_stop.take() {
+                            lease_token.cancel();
+                        }
+                        if let Some(h) = owned_hunter.take() {
+                            if let Ok(mut guard) = st.hunter.lock() {
+                                let _ = take_if_owned(&mut guard, &h);
+                            }
+                            let _ = tokio::task::spawn_blocking(move || h.stop()).await;
+                        }
+                        let reason_text = reason.to_string();
+                        c.update(|s| {
+                            s.compute_paused = true;
+                            s.pause_reason = Some(reason_text.clone());
+                            if run_cpu {
+                                s.cpu_status = format!("paused: {reason_text}");
+                            }
+                            if run_gpu {
+                                s.gpu_status = format!("paused: {reason_text}");
+                            }
+                        });
+                        c.logf(format!("Compute paused by mobile resource policy: {reason_text}"));
+                    }
+                    continue;
+                } else if was_paused {
+                    was_paused = false;
+                    c.update(|s| {
+                        s.compute_paused = false;
+                        s.pause_reason = None;
+                        if run_gpu {
+                            let public_only = public_only_health(st.hub_snapshot().health.as_ref());
+                            s.gpu_status = if public_only {
+                                "unavailable: public gateway has no numerical work".into()
+                            } else {
+                                "device lane enabled".into()
+                            };
+                        }
+                    });
+                    if run_cpu && owned_hunter.is_none() && !compute_stop.is_cancelled() {
+                        let current_hub = st.hub_url();
+                        let (engine, lease_stop) = spawn_cpu_hunter(&st, &c, sc, current_hub.as_deref());
+                        owned_hunter = Some(engine);
+                        current_lease_stop = lease_stop;
+                    }
+                    c.logf("Compute resumed: device within mobile resource policy.");
+                }
+
                 let hits = owned_hunter.as_ref().map(|h| h.take_hits()).unwrap_or_default();
                 for h in hits {
-                    if c.stop.is_cancelled() { break; }
+                    if compute_stop.is_cancelled() { break; }
                     c.update(|s| {
                         s.hits += 1;
                         s.last_hit = Some(format!("{} {}", h.problem_id, h.witness));
                     });
                     c.logf(format!("CPU HIT_CONFIRMED: {} ({}) [{}]", h.problem_id, h.witness, h.engine));
-                    report_hit(&st, &c, &h.problem_id, h.liquid_points as f64, &h.witness, &h.engine, None).await;
+                    report_hit(&st, &c, &compute_stop, &h.problem_id, h.liquid_points as f64, &h.witness, &h.engine, None).await;
                 }
                 if let Some(s) = owned_hunter.as_ref().map(|h| h.stats()) {
                     c.update(|st| st.cpu_tested = st.cpu_tested.max(s.tested));
                 }
-                if c.stop.is_cancelled() { break; }
+                if compute_stop.is_cancelled() { break; }
                 if tick % 3 == 0 {
-                    {
-                        let public_only = public_only_health(st.hub_snapshot().health.as_ref());
-                        if run_gpu && public_only {
-                            c.update(|s| s.gpu_status = "unavailable: public gateway has no numerical work".into());
-                        }
-                        if run_gpu && !public_only && gpu_ready(&st) {
-                            c.update(|s| s.gpu_status = "device lane active".into());
-                            match gpu_lane(&st, sc.gpu_batch_size, gpu_cursor).await {
-                                Some(batch) => {
-                                    gpu_cursor = gpu_cursor.saturating_add(batch.tested.max(1));
-                                    c.update(|s| {
-                                        s.gpu_tested += batch.tested;
-                                        s.gpu_batches += 1;
-                                    });
-                                    for h in batch.hits {
-                                        c.update(|s| {
-                                            s.hits += 1;
-                                            s.last_hit = Some(format!("{} {}", h.problem_id, h.witness));
-                                        });
-                                        c.logf(format!("GPU HIT_CONFIRMED: {} ({}) [{}]", h.problem_id, h.witness, h.engine));
-                                        report_hit(&st, &c, &h.problem_id, h.liquid_points as f64, &h.witness, &h.engine, None).await;
-                                    }
-                                }
-                                None => {}
+                    let public_only = public_only_health(st.hub_snapshot().health.as_ref());
+                    if run_gpu && public_only {
+                        c.update(|s| s.gpu_status = "unavailable: public gateway has no numerical work".into());
+                    }
+                    if run_gpu && !public_only && gpu_ready(&st) && !c.guard.should_pause_compute() {
+                        c.update(|s| s.gpu_status = "device lane active".into());
+                        if let Some(Some(batch)) = until_stopped(&compute_stop, gpu_lane(&st, sc.gpu_batch_size, gpu_cursor)).await {
+                            gpu_cursor = gpu_cursor.saturating_add(batch.tested.max(1));
+                            c.update(|s| {
+                                s.gpu_tested += batch.tested;
+                                s.gpu_batches += 1;
+                            });
+                            for h in batch.hits {
+                                if compute_stop.is_cancelled() { break; }
+                                c.update(|s| {
+                                    s.hits += 1;
+                                    s.last_hit = Some(format!("{} {}", h.problem_id, h.witness));
+                                });
+                                c.logf(format!("GPU HIT_CONFIRMED: {} ({}) [{}]", h.problem_id, h.witness, h.engine));
+                                report_hit(&st, &c, &compute_stop, &h.problem_id, h.liquid_points as f64, &h.witness, &h.engine, None).await;
                             }
                         }
                     }
                 }
             }
-            c.update(|s| { s.running = false; s.cpu_status = "stopped".into(); s.gpu_status = "stopped".into(); });
+            if let Some(lease_token) = current_lease_stop.take() {
+                lease_token.cancel();
+            }
+            c.update(|s| {
+                s.running = false;
+                s.compute_paused = false;
+                s.cpu_status = "stopped".into();
+                s.gpu_status = "stopped".into();
+            });
             if let Some(h) = owned_hunter {
-                h.stop();
                 if let Ok(mut guard) = st.hunter.lock() {
                     let _ = take_if_owned(&mut guard, &h);
                 }
+                let _ = tokio::task::spawn_blocking(move || h.stop()).await;
             }
             c.logf("Contribution stopped.");
         });
     }
 
-    // LLM lanes.
-    if llm_enabled {
+    // LLM lanes (each lane gets a child token under `llm_stop`).
+    if llm_enabled && !contribution.stop.is_cancelled() {
         let intake = Arc::new(ProblemIntake::default());
         let free_only = cfg.free_only;
         for lane in 0..sc.parallel_llm_lanes {
             let st = state.clone();
             let c = contribution.clone();
             let intake = intake.clone();
-            tokio::spawn(async move {
+            let lane_stop = contribution.llm_stop.child_token();
+            contribution.tasks.spawn(async move {
                 // Covers statement acquisition, provider requests, repair waits
                 // and verification polling, including the shared queue lock.
-                let _ = until_stopped(&c.stop, llm_lane(st, c.clone(), intake, sc, lane, free_only)).await;
+                let _ = until_stopped(
+                    &lane_stop,
+                    llm_lane(st, c.clone(), intake, sc, lane, free_only, lane_stop.clone()),
+                )
+                .await;
             });
         }
     }
 
-    // Heartbeat.
-    {
+    // Heartbeat (child token under `hub_stop`).
+    if !contribution.stop.is_cancelled() {
         let st = state.clone();
         let c = contribution.clone();
-        tokio::spawn(async move {
+        let hb_stop = contribution.hub_stop.child_token();
+        contribution.tasks.spawn(async move {
             loop {
                 tokio::select! {
-                    _ = c.stop.cancelled() => break,
+                    biased;
+                    _ = hb_stop.cancelled() => break,
                     _ = tokio::time::sleep(std::time::Duration::from_secs(15)) => {}
                 }
-                if until_stopped(&c.stop, heartbeat(&st, &c)).await.is_none() {
+                if until_stopped(&hb_stop, heartbeat(&st, &c, &hb_stop)).await.is_none() {
                     break;
                 }
             }
@@ -368,11 +595,21 @@ async fn gpu_lane(state: &AppState, batch: u32, cursor: u64) -> Option<crate::gp
     }
 }
 
-async fn heartbeat(state: &AppState, c: &Contribution) {
+async fn heartbeat(state: &AppState, c: &Contribution, stop: &CancellationToken) {
+    if stop.is_cancelled() {
+        return;
+    }
+    if let Some(reason) = c.guard.network_pause_reason() {
+        c.update(|s| s.hub_status = format!("Paused ({reason})"));
+        return;
+    }
     let Some(hub) = state.hub_url() else { return };
     // Public gateways intentionally omit the private heartbeat endpoint. Read
     // their allowed capability response first, so refusal is not called offline.
-    let health = swarm::fetch_health(&hub).await;
+    let health = swarm::fetch_health_cancellable(&hub, stop).await;
+    if stop.is_cancelled() {
+        return;
+    }
     if health.as_ref().ok().is_some_and(|h| public_only_health(Some(h))) {
         c.update(|s| {
             s.hub_status = "Connected (public proof gateway)".into();
@@ -392,27 +629,34 @@ async fn heartbeat(state: &AppState, c: &Contribution) {
         "cpu_enabled": s.config.as_ref().is_some_and(|c| c.run_cpu),
         "gpu_enabled": s.config.as_ref().is_some_and(|c| c.run_gpu),
         "llm_enabled": s.llm_lanes > 0,
+        "compute_paused": s.compute_paused,
+        "pause_reason": s.pause_reason,
         "cpu_tested": s.cpu_tested,
         "gpu_tested": s.gpu_tested,
         "llm_drafted": s.llm_drafted,
         "llm_verified": s.llm_verified,
     });
-    match swarm::post_heartbeat(&hub, &payload).await {
+    match swarm::post_heartbeat_cancellable(&hub, &payload, stop).await {
         Ok(_) => match health {
             Ok(h) => {
-                let summary = swarm::summarize_health(&h);
+                let summary = swarm::summarize_health_with_guard(&h, &c.guard);
                 let host = h["hub"]["host"].as_str().unwrap_or("Iroh Hub").to_string();
                 c.update(|s| {
                     s.peers_online = summary.nodes_online;
-                    s.hub_status = format!("Connected ({host})");
+                    s.hub_status = if summary.status_label.starts_with("paused") {
+                        format!("Connected ({host}) — {}", summary.status_label)
+                    } else {
+                        format!("Connected ({host})")
+                    };
                 });
             }
             Err(_) => c.update(|s| s.hub_status = "Direct Mode (Hub offline)".into()),
         },
-        Err(e) => c.update(|s| {
+        Err(e) if !stop.is_cancelled() => c.update(|s| {
             s.hub_status = "Direct Mode (Hub offline)".into();
             s.last_error = Some(e);
         }),
+        Err(_) => {}
     }
 }
 
@@ -423,26 +667,65 @@ fn numerical_range<T: std::str::FromStr + PartialOrd>(lease: Option<&swarm::Work
     (start < end).then_some((start, end))
 }
 
-async fn numerical_lease_loop(state: &AppState, c: &Contribution, engine: &Arc<crate::hunter::HunterEngine>, hub: &str) {
+async fn numerical_lease_loop(
+    state: &AppState,
+    c: &Contribution,
+    engine: &Arc<crate::hunter::HunterEngine>,
+    hub: &str,
+    stop: &CancellationToken,
+) {
     let peer = state.peer_id();
     loop {
-        if c.stop.is_cancelled() || engine.stopped() { return; }
+        if stop.is_cancelled() || engine.stopped() {
+            return;
+        }
+        // Exit cleanly if the user switched hubs so no orphan lease loop polls the old hub.
+        if state.hub_url().as_deref() != Some(hub) {
+            c.logf("Numerical lease loop stopped: active hub changed.");
+            return;
+        }
+        if let Some(reason) = c.guard.compute_pause_reason().or_else(|| c.guard.network_pause_reason()) {
+            c.update(|s| s.cpu_status = format!("paused: {reason}"));
+            tokio::select! {
+                biased;
+                _ = stop.cancelled() => return,
+                _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => continue,
+            }
+        }
         if public_only_health(state.hub_snapshot().health.as_ref()) {
             c.update(|s| s.cpu_status = "unavailable: public gateway has no numerical leases; proof lanes remain available".into());
-            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-            continue;
+            tokio::select! {
+                biased;
+                _ = stop.cancelled() => return,
+                _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => continue,
+            }
         }
         let (need_a, need_b) = engine.lease_needs_work();
         if !need_a && !need_b {
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            continue;
+            tokio::select! {
+                biased;
+                _ = stop.cancelled() => return,
+                _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => continue,
+            }
         }
         c.update(|s| s.cpu_status = "requesting bounded numerical leases; proof lanes remain available".into());
         let (la, lb) = tokio::join!(
-            async { if need_a { swarm::lease_work_block(hub, &peer, "oeis-a000215", 100_000_000).await } else { None } },
-            async { if need_b { swarm::lease_work_block(hub, &peer, "oeis-a085053", 100_000_000).await } else { None } },
+            async {
+                if need_a {
+                    swarm::lease_work_block_cancellable(hub, &peer, "oeis-a000215", 100_000_000, stop).await
+                } else {
+                    None
+                }
+            },
+            async {
+                if need_b {
+                    swarm::lease_work_block_cancellable(hub, &peer, "oeis-a085053", 100_000_000, stop).await
+                } else {
+                    None
+                }
+            },
         );
-        if c.stop.is_cancelled() { return; }
+        if stop.is_cancelled() { return; }
         let a = numerical_range::<u128>(la.as_ref());
         let b = numerical_range::<u64>(lb.as_ref());
         let (applied_a, applied_b) = {
@@ -468,11 +751,27 @@ async fn numerical_lease_loop(state: &AppState, c: &Contribution, engine: &Arc<c
         }
         // Never replay a lease POST immediately. A refusal is normal on public
         // gateways and must not spin, start device work, or block proof lanes.
-        tokio::time::sleep(std::time::Duration::from_secs(if unavailable { 30 } else { 1 })).await;
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => return,
+            _ = tokio::time::sleep(std::time::Duration::from_secs(if unavailable { 30 } else { 1 })) => {}
+        }
     }
 }
 
-async fn report_hit(state: &AppState, c: &Contribution, problem_id: &str, liquid_points: f64, witness: &str, engine: &str, lean_proof: Option<&str>) {
+async fn report_hit(
+    state: &AppState,
+    c: &Contribution,
+    stop: &CancellationToken,
+    problem_id: &str,
+    liquid_points: f64,
+    witness: &str,
+    engine: &str,
+    lean_proof: Option<&str>,
+) {
+    if stop.is_cancelled() || c.guard.should_pause_network() {
+        return;
+    }
     let Some(hub) = state.hub_url() else { return };
     let mut hit = json!({
         "problem_id": problem_id,
@@ -486,7 +785,7 @@ async fn report_hit(state: &AppState, c: &Contribution, problem_id: &str, liquid
     if let Some(p) = lean_proof {
         hit["lean_proof"] = json!(p);
     }
-    if until_stopped(&c.stop, swarm::report_hit(&hub, &state.peer_id(), &hit)).await == Some(true) {
+    if until_stopped(stop, swarm::report_hit_cancellable(&hub, &state.peer_id(), &hit, stop)).await == Some(true) {
         c.update(|s| s.hits_reported += 1);
     }
 }
@@ -556,13 +855,20 @@ async fn leased_statement(mut response: reqwest::Response) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-async fn lease_or_fetch_next(state: &AppState, intake: &ProblemIntake) -> Option<(ProblemCandidate, bool)> {
+async fn lease_or_fetch_next(
+    state: &AppState,
+    intake: &ProblemIntake,
+    stop: &CancellationToken,
+) -> Option<(ProblemCandidate, bool)> {
+    if stop.is_cancelled() {
+        return None;
+    }
     if let (Some(hub), Some(creds)) = (state.hub_url(), state.public_credentials()) {
         if let Ok(client) = swarm::PublicNodeClient::new(&hub) {
-            if let Ok(lease) = client.lease(&creds, None).await {
-                if let Ok(resp) = llm::http_client().get(&lease.statement_raw_url).send().await {
+            if let Ok(lease) = client.lease_cancellable(&creds, None, stop).await {
+                if let Some(Ok(resp)) = until_stopped(stop, llm::http_client().get(&lease.statement_raw_url).send()).await {
                     if resp.status().is_success() {
-                        if let Some(stmt) = leased_statement(resp).await {
+                        if let Some(Some(stmt)) = until_stopped(stop, leased_statement(resp)).await {
                             let candidate = ProblemCandidate {
                                 id: lease.problem_id.clone(),
                                 liquid_points: lease.liquid_points,
@@ -578,9 +884,12 @@ async fn lease_or_fetch_next(state: &AppState, intake: &ProblemIntake) -> Option
             }
         }
     }
-    let mut skip = intake.direct_skipped.lock().await;
+    if stop.is_cancelled() {
+        return None;
+    }
+    let mut skip = until_stopped(stop, intake.direct_skipped.lock()).await?;
     intake.absorb_claims(&mut skip);
-    let candidate = llm::fetch_next_compact_root(&mut skip).await?;
+    let candidate = until_stopped(stop, llm::fetch_next_compact_root(&mut skip)).await??;
     // Keep selection and reservation atomic: another lane may already be
     // waiting for this guard when the remote fetch completes.
     skip.insert(candidate.id.clone());
@@ -611,6 +920,7 @@ fn retire_free_lane(c: &Contribution, lane: usize) {
         s.llm_lanes = s.llm_lanes.saturating_sub(1);
         if s.llm_lanes == 0 {
             s.last_error = Some("No free route ready. Check the account or quota before restarting.".into());
+            c.llm_stop.cancel();
             if s.config.as_ref().is_some_and(|cfg| !cfg.run_cpu && !cfg.run_gpu) {
                 c.stop.cancel();
             }
@@ -624,11 +934,15 @@ fn fmt_pts(v: f64) -> String {
 }
 
 /// Poll `GET /public/node/<id>` for the Lean verification result (up to ~36 s).
-async fn poll_outcome(hub: &str, node_id: &str, submission_id: &str) -> (String, String) {
+async fn poll_outcome(hub: &str, node_id: &str, submission_id: &str, stop: &CancellationToken) -> (String, String) {
     let Ok(client) = swarm::PublicNodeClient::new(hub) else { return ("pending".into(), String::new()) };
     for _ in 0..12 {
-        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-        let Ok(j) = client.node(node_id).await else { break };
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => return ("cancelled".into(), String::new()),
+            _ = tokio::time::sleep(std::time::Duration::from_secs(3)) => {}
+        }
+        let Ok(j) = client.node_cancellable(node_id, stop).await else { break };
         let row = j["submissions"].as_array().and_then(|a| a.iter().find(|s| s["submission_id"].as_str() == Some(submission_id)));
         match row.map(|r| (r["status"].as_str().unwrap_or(""), r["feedback"].as_str().unwrap_or(""))) {
             Some(("verified_submitted", f)) => return ("verified_submitted".into(), f.to_string()),
@@ -640,21 +954,38 @@ async fn poll_outcome(hub: &str, node_id: &str, submission_id: &str) -> (String,
 }
 
 #[allow(clippy::too_many_lines)]
-async fn llm_lane(state: Arc<AppState>, c: Arc<Contribution>, intake: Arc<ProblemIntake>, sc: &'static Scale, lane: usize, free_only: bool) {
+async fn llm_lane(
+    state: Arc<AppState>,
+    c: Arc<Contribution>,
+    intake: Arc<ProblemIntake>,
+    sc: &'static Scale,
+    lane: usize,
+    free_only: bool,
+    stop: CancellationToken,
+) {
     loop {
-        if c.stop.is_cancelled() {
+        if stop.is_cancelled() {
             return;
+        }
+        if c.guard.should_pause_network() {
+            tokio::select! {
+                biased;
+                _ = stop.cancelled() => return,
+                _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => continue,
+            }
         }
         if !has_schedulable_account(&state.accounts, crate::accounts::now_ms(), free_only, &intake) {
             if free_only { retire_free_lane(&c, lane); return; }
             tokio::select! {
-                _ = c.stop.cancelled() => return,
+                biased;
+                _ = stop.cancelled() => return,
                 _ = tokio::time::sleep(std::time::Duration::from_millis(2500)) => continue,
             }
         }
-        let Some((candidate, leased_via_hub)) = lease_or_fetch_next(&state, &intake).await else {
+        let Some((candidate, leased_via_hub)) = lease_or_fetch_next(&state, &intake, &stop).await else {
             tokio::select! {
-                _ = c.stop.cancelled() => return,
+                biased;
+                _ = stop.cancelled() => return,
                 _ = tokio::time::sleep(std::time::Duration::from_secs(12)) => continue,
             }
         };
@@ -668,7 +999,7 @@ async fn llm_lane(state: Arc<AppState>, c: Arc<Contribution>, intake: Arc<Proble
         // must not let earlier accounts cool down and restart forever.
         let mut rate_limit_budget = state.accounts.snapshot().len().max(1);
         while attempt <= sc.max_repair_attempts {
-            if c.stop.is_cancelled() {
+            if stop.is_cancelled() {
                 return;
             }
             let (account, credential) = {
@@ -684,7 +1015,11 @@ async fn llm_lane(state: Arc<AppState>, c: Arc<Contribution>, intake: Arc<Proble
                     },
                     None => {
                         if free_only { retire_free_lane(&c, lane); return; }
-                        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+                        tokio::select! {
+                            biased;
+                            _ = stop.cancelled() => return,
+                            _ = tokio::time::sleep(std::time::Duration::from_secs(4)) => {}
+                        }
                         break;
                     }
                 }
@@ -710,7 +1045,9 @@ async fn llm_lane(state: Arc<AppState>, c: Arc<Contribution>, intake: Arc<Proble
                 previous_lean_code: prev_code.clone(),
                 compiler_feedback: compiler_feedback.clone(),
             });
-            let res = llm::run_llm_attempt(&route, &candidate, repair.as_ref()).await;
+            let Some(res) = until_stopped(&stop, llm::run_llm_attempt(&route, &candidate, repair.as_ref())).await else {
+                return;
+            };
             if free_only && matches!(res.status, AttemptStatus::RateLimited | AttemptStatus::Error) {
                 intake.exhaust_free_account(&account);
             }
@@ -747,15 +1084,18 @@ async fn llm_lane(state: Arc<AppState>, c: Arc<Contribution>, intake: Arc<Proble
             if leased_via_hub {
                 if let (Some(hub), Some(creds)) = (state.hub_url(), state.public_credentials()) {
                     if let Ok(client) = swarm::PublicNodeClient::new(&hub) {
-                        match client.submit(&creds, &candidate.id, &proof, &format!("{}:{}", account.provider_id, account.model)).await {
+                        match client.submit_cancellable(&creds, &candidate.id, &proof, &format!("{}:{}", account.provider_id, account.model), &stop).await {
                             Ok(receipt) => {
                                 c.logf(format!("[Lane {}] Queued on Hub Ledger #{} ({}) — awaiting Lean 4.33.1 check…", lane + 1, receipt.ledger_index, receipt.submission_id));
-                                let (status, feedback) = poll_outcome(&hub, &creds.node_id, &receipt.submission_id).await;
+                                let (status, feedback) = poll_outcome(&hub, &creds.node_id, &receipt.submission_id, &stop).await;
+                                if status == "cancelled" {
+                                    return;
+                                }
                                 if status == "verified_submitted" {
                                     c.update(|s| s.llm_verified += 1);
                                     state.accounts.edit(|p| p.record_verified(&account.id));
                                     c.logf(format!("VERIFIED & SUBMITTED: {} (+{} liquid pts via {}); fee {} bps → {}", candidate.id, candidate.liquid_points, account.label, receipt.protocol_fee_bps, crate::fees::FEE_RECIPIENT_HANDLE));
-                                    report_hit(&state, &c, &candidate.id, candidate.liquid_points, &format!("lean proof via {}", account.label), "llm", Some(&proof)).await;
+                                    report_hit(&state, &c, &stop, &candidate.id, candidate.liquid_points, &format!("lean proof via {}", account.label), "llm", Some(&proof)).await;
                                     break;
                                 }
                                 if status == "rejected" && !feedback.is_empty() {
@@ -766,16 +1106,18 @@ async fn llm_lane(state: Arc<AppState>, c: Arc<Contribution>, intake: Arc<Proble
                                 }
                                 break;
                             }
-                            Err(e) => c.logf(format!("[Lane {}] hub submit failed ({e}); falling back to /hit", lane + 1)),
+                            Err(e) if !stop.is_cancelled() => c.logf(format!("[Lane {}] hub submit failed ({e}); falling back to /hit", lane + 1)),
+                            Err(_) => return,
                         }
                     }
                 }
             }
-            report_hit(&state, &c, &candidate.id, candidate.liquid_points, "lean draft", "llm", Some(&proof)).await;
+            report_hit(&state, &c, &stop, &candidate.id, candidate.liquid_points, "lean draft", "llm", Some(&proof)).await;
             break;
         }
         tokio::select! {
-            _ = c.stop.cancelled() => return,
+            biased;
+            _ = stop.cancelled() => return,
             _ = tokio::time::sleep(std::time::Duration::from_millis(800)) => {}
         }
     }
@@ -977,17 +1319,121 @@ mod tests {
     async fn free_exhaustion_stops_only_llm_only_sessions() {
         for run_cpu in [false, true] {
             let cfg = ContributionConfig { scale: ScaleId::Eco, run_llm: true, free_only: true, run_cpu, run_gpu: false };
-            let c = Contribution {
-                stop: CancellationToken::new(),
-                log: LogRing::default(),
-                stats: Mutex::new(Stats { config: Some(cfg), llm_lanes: 2, ..Default::default() }),
-            };
+            let c = Contribution::new_with_tokens(
+                CancellationToken::new(),
+                Arc::new(swarm::ComputeGuard::default()),
+                Stats { config: Some(cfg), llm_lanes: 2, ..Default::default() },
+            );
             retire_free_lane(&c, 0);
             assert!(!c.stop.is_cancelled());
             retire_free_lane(&c, 1);
+            assert!(c.llm_stop.is_cancelled());
             assert_eq!(c.stop.is_cancelled(), !run_cpu);
             assert_eq!(c.stats().llm_lanes, 0);
         }
+    }
+
+    #[tokio::test]
+    async fn hierarchical_cancellation_shuts_down_all_workers_with_zero_orphans() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new_for_test(dir.path().to_path_buf()).unwrap());
+        let app_shutdown = CancellationToken::new();
+        let cfg = ContributionConfig {
+            scale: ScaleId::Eco,
+            run_llm: true,
+            run_cpu: false,
+            run_gpu: false,
+            free_only: false,
+        };
+        let contribution = start_with_options(
+            &state,
+            cfg,
+            Some(app_shutdown.clone()),
+            Arc::new(swarm::ComputeGuard::default()),
+        );
+        state.set_contribution(Some(contribution.clone()));
+        assert!(contribution.active_tasks() >= 3, "expected coordinator + llm lane + heartbeat");
+        assert!(!contribution.stop.is_cancelled());
+
+        // Cancelling only hub workers must not stop compute or LLM subsystems.
+        contribution.cancel_hub_workers();
+        assert!(contribution.hub_stop.is_cancelled());
+        assert!(!contribution.compute_stop.is_cancelled());
+        assert!(!contribution.llm_stop.is_cancelled());
+
+        // Cancelling the parent app token cascades to the entire contribution tree.
+        app_shutdown.cancel();
+        assert!(contribution.stop.is_cancelled());
+        assert!(contribution.compute_stop.is_cancelled());
+        assert!(contribution.llm_stop.is_cancelled());
+
+        tokio::time::timeout(std::time::Duration::from_secs(3), contribution.shutdown())
+            .await
+            .expect("hierarchical shutdown timed out");
+        assert_eq!(contribution.active_tasks(), 0);
+        assert!(!contribution.stats().running);
+        state.set_contribution(None);
+        drop(contribution);
+        // AppState owns MeshService (which holds its own tokio Runtime); drop off the async worker.
+        tokio::task::spawn_blocking(move || drop(state)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn compute_guard_pauses_cpu_on_thermal_and_resumes_on_override() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new_for_test(dir.path().to_path_buf()).unwrap());
+        let guard = Arc::new(swarm::ComputeGuard::with_state(
+            swarm::MobileResourcePolicy::default(),
+            swarm::DeviceResourceState {
+                on_battery: false,
+                battery_pct: Some(85),
+                thermal_level: swarm::ThermalLevel::Serious,
+                metered_network: false,
+            },
+        ));
+        let cfg = ContributionConfig {
+            scale: ScaleId::Eco,
+            run_llm: false,
+            run_cpu: true,
+            run_gpu: true,
+            free_only: false,
+        };
+        let contribution = start_with_guard(&state, cfg, guard.clone());
+        let initial = contribution.stats();
+        assert!(initial.compute_paused);
+        assert!(initial.cpu_status.starts_with("paused: thermal throttling"));
+        assert!(initial.gpu_status.starts_with("paused: thermal throttling"));
+        assert!(state.hunter.lock().unwrap().is_none(), "CPU hunter must stay stopped while thermally throttled");
+
+        // Explicit override resumes compute on the next coordinator tick.
+        guard.set_override(true);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while contribution.stats().compute_paused && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(!contribution.stats().compute_paused);
+        assert!(state.hunter.lock().unwrap().is_some(), "CPU hunter should resume after override");
+
+        // Clean shutdown stops hunter and leaves zero orphan tasks.
+        tokio::time::timeout(std::time::Duration::from_secs(5), contribution.shutdown())
+            .await
+            .expect("prover shutdown timed out");
+        assert_eq!(contribution.active_tasks(), 0);
+        assert!(state.hunter.lock().unwrap().is_none());
+        assert!(!contribution.stats().running);
+        drop(contribution);
+        tokio::task::spawn_blocking(move || drop(state)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn poll_outcome_returns_immediately_when_cancelled() {
+        let stop = CancellationToken::new();
+        stop.cancel();
+        let started = std::time::Instant::now();
+        let (status, feedback) = poll_outcome("http://127.0.0.1:9", "pub_node", "sub_1", &stop).await;
+        assert_eq!(status, "cancelled");
+        assert!(feedback.is_empty());
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 
     #[tokio::test]

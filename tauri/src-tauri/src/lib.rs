@@ -7,6 +7,8 @@
 //! across the Artificial Analysis catalog, the hub clients and the embedded Iroh QUIC mesh
 //! (`crates/iroh-mesh`).
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 pub use last_math_core::catalog;
 use last_math_core::{accounts, actions, auth, compute, fees, gpu, hunter, llm, mesh, network, pkce, prover, secrets, state, swarm};
 mod commands;
@@ -30,7 +32,7 @@ pub fn mobile_entry_point() {
 }
 
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .register_uri_scheme_protocol("lts", |context, request| dashboard::respond(context.app_handle(), request))
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_shell::init())
@@ -54,6 +56,12 @@ pub fn run() {
             commands::secret_get,
             commands::secret_delete,
             commands::fees_split,
+            commands::compute_guard_status,
+            commands::compute_guard_snapshot,
+            commands::compute_guard_policy,
+            commands::compute_guard_set_policy,
+            commands::compute_guard_set_override,
+            commands::compute_guard_update_device,
             commands::iroh_status,
             commands::iroh_connect,
             commands::iroh_probe,
@@ -70,7 +78,8 @@ pub fn run() {
             let secret_backend = state.secret_backend.kind.to_string();
             // Managed as an `Arc` so background tasks (lanes, hub refresher, deep links) get a
             // `'static` handle; commands use `State<'_, Arc<AppState>>` which derefs.
-            app.manage(Arc::new(state));
+            let shared = Arc::new(state);
+            app.manage(Arc::clone(&shared));
 
             // Deep links: `leftafewthingsout://connect?…` swarm invites and `://oauth/callback`.
             // On mobile the scheme is declared in Info.plist / AndroidManifest (tauri.conf.json
@@ -93,8 +102,7 @@ pub fn run() {
 
             commands::spawn_hunter_pump(app.handle().clone());
             commands::spawn_gpu_probe(app.handle().clone());
-            let shared = app.state::<Arc<state::AppState>>();
-            with_runtime(|| network::spawn_hub_refresher(Arc::downgrade(shared.inner())));
+            with_runtime(|| network::spawn_hub_refresher(Arc::downgrade(&shared)));
             log::info!(
                 "LeftAFewThingsOut {} on {} ({}); secrets stored via {}; {} AA models",
                 env!("CARGO_PKG_VERSION"),
@@ -105,14 +113,53 @@ pub fn run() {
             );
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed)
+                && (window.label() == "main" || window.app_handle().webview_windows().is_empty())
+            {
+                shutdown_app(window.app_handle(), "window destroyed");
+            }
+        })
+        .build(tauri::generate_context!());
+
+    let app = match app {
+        Ok(app) => app,
+        Err(e) => {
+            log::error!("error while building tauri application: {e}");
+            eprintln!("error while building tauri application: {e}");
+            return;
+        }
+    };
+
+    app.run(|app_handle, event| match event {
+        tauri::RunEvent::ExitRequested { .. } => {
+            shutdown_app(app_handle, "exit requested");
+        }
+        tauri::RunEvent::Exit => {
+            shutdown_app(app_handle, "app exit");
+        }
+        _ => {}
+    });
+}
+
+/// Cancel active contributions, CPU hunter threads, mesh tunnel, and the app-level
+/// cancellation token. Idempotent across window-destroy and exit lifecycle events.
+fn shutdown_app<R: tauri::Runtime>(app: &tauri::AppHandle<R>, reason: &str) {
+    if let Some(state) = app.try_state::<Arc<state::AppState>>() {
+        if !state.is_shutting_down() {
+            log::info!("shutting down runtime ({reason})");
+        }
+        state.shutdown();
+    }
 }
 
 /// OAuth callbacks and `connect` invites arrive as deep links; finish them in Rust and bring
 /// the window to the page that shows the result.
 fn handle_deep_links(app: &tauri::AppHandle, urls: Vec<String>) {
     let Some(state) = app.try_state::<Arc<state::AppState>>() else { return };
+    if state.is_shutting_down() {
+        return;
+    }
     let shared = state.inner().clone();
     let accounts = state.accounts.clone();
     let window = app.get_webview_window("main");
@@ -206,5 +253,102 @@ mod tests {
         ] {
             assert_eq!(redact_url(input), "unrecognized deep link (details withheld)");
         }
+    }
+
+    #[tokio::test]
+    async fn shutdown_app_cancels_active_contribution_and_is_idempotent() {
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let app = mock_builder().build(mock_context(noop_assets())).expect("mock app");
+        let state = Arc::new(state::AppState::new_for_test(dir.path().to_path_buf()).expect("test state"));
+        app.manage(Arc::clone(&state));
+
+        let cfg = prover::ContributionConfig {
+            scale: prover::ScaleId::Eco,
+            free_only: false,
+            run_llm: false,
+            run_cpu: true,
+            run_gpu: false,
+        };
+        let contribution = prover::start_with_options(
+            &state,
+            cfg,
+            Some(state.shutdown_token()),
+            state.compute_guard(),
+        );
+        state.set_contribution(Some(Arc::clone(&contribution)));
+        assert!(state.contribution().is_some());
+        assert!(!state.is_shutting_down());
+
+        // Simulate window destroy followed by app exit.
+        shutdown_app(app.handle(), "window destroyed");
+        shutdown_app(app.handle(), "app exit");
+
+        assert!(state.is_shutting_down());
+        assert!(state.contribution().is_none());
+        assert!(contribution.stop.is_cancelled());
+        assert!(contribution.hub_stop.is_cancelled());
+        assert!(contribution.compute_stop.is_cancelled());
+        assert!(contribution.llm_stop.is_cancelled());
+        assert!(state.hunter.lock().unwrap_or_else(|e| e.into_inner()).is_none());
+
+        contribution.shutdown().await;
+        assert_eq!(contribution.active_tasks(), 0);
+        drop(contribution);
+        // AppState owns MeshService (which holds its own tokio Runtime); drop off the async worker.
+        tokio::task::spawn_blocking(move || {
+            drop(app);
+            drop(state);
+        })
+        .await
+        .expect("drop mock app and state");
+    }
+
+    #[tokio::test]
+    async fn app_state_guard_override_and_clean_stop_lifecycle() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = Arc::new(state::AppState::new_for_test(dir.path().to_path_buf()).expect("test state"));
+
+        let paused = state.update_device_resource_state(swarm::DeviceResourceState {
+            on_battery: true,
+            battery_pct: Some(15),
+            thermal_level: swarm::ThermalLevel::Serious,
+            metered_network: true,
+        });
+        assert!(paused.compute_paused);
+        assert!(paused.network_paused);
+
+        let cfg = prover::ContributionConfig {
+            scale: prover::ScaleId::Eco,
+            free_only: false,
+            run_llm: false,
+            run_cpu: true,
+            run_gpu: false,
+        };
+        let contribution = prover::start_with_options(
+            &state,
+            cfg,
+            Some(state.shutdown_token()),
+            state.compute_guard(),
+        );
+        state.set_contribution(Some(Arc::clone(&contribution)));
+        assert!(contribution.guard.should_pause_compute());
+
+        let overridden = state.set_compute_guard_override(true);
+        assert!(overridden.overridden);
+        assert!(!overridden.compute_paused);
+        assert!(!contribution.guard.should_pause_compute());
+
+        state.stop_contribution();
+        assert!(state.contribution().is_none());
+        assert!(contribution.stop.is_cancelled());
+        assert!(!state.is_shutting_down());
+        contribution.shutdown().await;
+        drop(contribution);
+        // AppState owns MeshService (which holds its own tokio Runtime); drop off the async worker.
+        tokio::task::spawn_blocking(move || drop(state))
+            .await
+            .expect("drop test state");
     }
 }

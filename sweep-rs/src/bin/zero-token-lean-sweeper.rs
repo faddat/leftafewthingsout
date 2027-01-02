@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 use lafto_sweep::{log, parent_dir, timestamp};
 use regex::Regex;
 use std::{
@@ -99,14 +101,17 @@ fn options() -> Result<Option<Options>> {
 
 fn replace(source: &str) -> Option<String> {
     let idx = source.find("theorem main")?;
-    static FORBIDDEN: OnceLock<Regex> = OnceLock::new();
+    static FORBIDDEN: OnceLock<Option<Regex>> = OnceLock::new();
     let forbidden = FORBIDDEN
-        .get_or_init(|| Regex::new(r"\b(sorry|admit|axiom|sorryAx|native_decide)\b").unwrap());
+        .get_or_init(|| Regex::new(r"\b(sorry|admit|axiom|sorryAx|native_decide)\b").ok())
+        .as_ref()?;
     if forbidden.is_match(&source[..idx]) {
         return None;
     }
-    static PATTERN: OnceLock<Regex> = OnceLock::new();
-    let pattern = PATTERN.get_or_init(|| Regex::new(r":=\s*(?:by\s+)?sorry\b").unwrap());
+    static PATTERN: OnceLock<Option<Regex>> = OnceLock::new();
+    let pattern = PATTERN
+        .get_or_init(|| Regex::new(r":=\s*(?:by\s+)?sorry\b").ok())
+        .as_ref()?;
     if !pattern.is_match(&source[idx..]) {
         return None;
     }
@@ -116,6 +121,21 @@ fn replace(source: &str) -> Option<String> {
         return None;
     }
     Some(output)
+}
+
+#[cfg(unix)]
+fn kill_process_group(pid: u32) {
+    if let Ok(pgid) = libc::pid_t::try_from(pid) {
+        if pgid > 1 {
+            // SAFETY: `pgid > 1` guarantees `-pgid < -1` (never 0 or -1) and cannot overflow
+            // `pid_t`. The caller spawned the child with `process_group(0)` and either has not
+            // reaped it yet or verified a descendant still holds its stdout pipe open, so `pgid`
+            // still exclusively identifies this process group.
+            unsafe {
+                libc::kill(-pgid, libc::SIGKILL);
+            }
+        }
+    }
 }
 
 // Capture Lake's complete child environment once; never print its values.
@@ -136,48 +156,86 @@ fn bounded_environment_output(command: &mut Command, timeout: Duration) -> Optio
         let _ = send.send(result);
     });
     let deadline = Instant::now() + timeout;
+    let mut reaped = false;
+    let mut kill_group = false;
     let result = (|| {
         loop {
-            if let Some(status) = child.try_wait().ok()? {
-                if !status.success() { return None; }
-                // Bound a pipe held open by a descendant after Lake exits, too.
-                return receive.recv_timeout(deadline.checked_duration_since(Instant::now())?).ok()?;
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    reaped = true;
+                    if !status.success() {
+                        if matches!(receive.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                            kill_group = true;
+                        }
+                        return None;
+                    }
+                    // Bound a pipe held open by a descendant after Lake exits, too.
+                    let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                        kill_group = true;
+                        return None;
+                    };
+                    return match receive.recv_timeout(rem) {
+                        Ok(bytes) => bytes,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            kill_group = true;
+                            None
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => None,
+                    };
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    kill_group = true;
+                    return None;
+                }
             }
-            if Instant::now() >= deadline { return None; }
+            if Instant::now() >= deadline {
+                kill_group = true;
+                return None;
+            }
             thread::sleep(Duration::from_millis(10));
         }
     })();
     if result.is_none() {
-        unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL); }
-        let _ = child.kill();
-        let _ = child.wait();
+        if !reaped || kill_group {
+            kill_process_group(child.id());
+        }
+        if !reaped {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
     result
+}
+
+#[cfg(unix)]
+fn parse_environment_bytes(output: &[u8]) -> Option<Vec<(OsString, OsString)>> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut vars = Vec::new();
+    for field in output.split(|&b| b == 0).filter(|f| !f.is_empty()) {
+        let eq = field.iter().position(|&b| b == b'=')?;
+        if eq == 0 {
+            return None;
+        }
+        vars.push((
+            OsString::from_vec(field[..eq].to_vec()),
+            OsString::from_vec(field[eq + 1..].to_vec()),
+        ));
+    }
+    if !vars.iter().any(|(k, _)| k == "PATH") {
+        return None;
+    }
+    Some(vars)
 }
 
 fn lean_environment(fc: &Path) -> Option<Vec<(OsString, OsString)>> {
     #[cfg(unix)]
     {
-        use std::os::unix::ffi::OsStringExt;
         let output = bounded_environment_output(
             Command::new("lake").args(["env", "env", "-0"]).current_dir(fc),
             Duration::from_secs(30),
         )?;
-        let mut vars = Vec::new();
-        for field in output.split(|&b| b == 0).filter(|f| !f.is_empty()) {
-            let eq = field.iter().position(|&b| b == b'=')?;
-            if eq == 0 {
-                return None;
-            }
-            vars.push((
-                OsString::from_vec(field[..eq].to_vec()),
-                OsString::from_vec(field[eq + 1..].to_vec()),
-            ));
-        }
-        if !vars.iter().any(|(k, _)| k == "PATH") {
-            return None;
-        }
-        Some(vars)
+        parse_environment_bytes(&output)
     }
     #[cfg(not(unix))]
     {
@@ -255,9 +313,7 @@ fn lean(o: &Options, source: &Path, timeout: u64) -> Result<LeanOutput> {
         if start.elapsed() >= Duration::from_secs(timeout) {
             timed_out = true;
             #[cfg(unix)]
-            unsafe {
-                libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
-            }
+            kill_process_group(child.id());
             let _ = child.kill();
             break child.wait()?;
         }
@@ -313,8 +369,11 @@ fn batch(o: &Options, worker: usize, items: &[Item]) -> Result<usize> {
     let _ = fs::remove_file(&tmp);
     let outcome = outcome?;
     let mut errored = HashSet::new();
-    static ERRORS: OnceLock<Regex> = OnceLock::new();
-    let errors = ERRORS.get_or_init(|| Regex::new(r":(\d+):\d+:\s*error:").unwrap());
+    static ERRORS: OnceLock<std::result::Result<Regex, regex::Error>> = OnceLock::new();
+    let errors = ERRORS
+        .get_or_init(|| Regex::new(r":(\d+):\d+:\s*error:"))
+        .as_ref()
+        .map_err(|e| format!("failed to compile Lean error regex: {e}"))?;
     let mut global_error = outcome.timed_out;
     for capture in errors.captures_iter(&outcome.text) {
         let line: usize = capture[1].parse()?;
@@ -362,6 +421,15 @@ fn batch(o: &Options, worker: usize, items: &[Item]) -> Result<usize> {
     Ok(winners.len())
 }
 
+fn is_safe_statement_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_- .".contains(&b))
+        && id != "."
+        && id != ".."
+}
+
 fn main() -> Result<()> {
     let Some(mut o) = options()? else {
         return Ok(());
@@ -374,13 +442,7 @@ fn main() -> Result<()> {
     {
         let row: serde_json::Value = serde_json::from_str(line)?;
         let id = row["id"].as_str().ok_or("queue row lacks string id")?;
-        if id.is_empty()
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_- .".contains(&b))
-            || id == "."
-            || id == ".."
-        {
+        if !is_safe_statement_id(id) {
             return Err(format!("unsafe statement id: {id:?}").into());
         }
         if !seen.insert(id.to_string()) || o.solved.join(format!("{id}.lean")).exists() {
@@ -513,5 +575,128 @@ mod tests {
             Duration::from_millis(100),
         ).is_none());
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn replace_handles_empty_unicode_bare_sorry_and_word_boundaries() {
+        assert!(replace("").is_none());
+        assert!(replace("theorem other : True := by sorry").is_none());
+        assert!(replace("theorem main : True := trivial").is_none());
+
+        // Bare `:= sorry` (without `by`) and Unicode identifiers/symbols are supported.
+        let unicode = "import Mathlib\ntheorem main (n : ℕ) : ∀ m : ℕ, n + m = m + n := sorry\n";
+        let replaced = replace(unicode).expect("bare sorry with unicode should transform");
+        assert!(replaced.contains(&format!(":= by\n  {TACTIC}")));
+        assert!(!replaced.contains("sorry"));
+
+        // Substring inside identifier is not treated as a forbidden standalone keyword.
+        let ident = "def my_sorry_helper := 1\ntheorem main : my_sorry_helper = 1 := by sorry\n";
+        assert!(replace(ident).is_some());
+
+        // Standalone forbidden keywords anywhere in prefix or suffix are rejected.
+        for bad in [
+            "admit\ntheorem main : True := by sorry",
+            "theorem helper : True := by sorry\ntheorem main : True := by sorry",
+            "theorem main : True := by sorry\n-- admit",
+            "theorem main : True := by sorry\n#check native_decide",
+        ] {
+            assert!(replace(bad).is_none(), "expected rejection for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn statement_id_validation_rejects_malformed_and_traversal_inputs() {
+        for valid in ["erdos_64", "problem-1.2", "stmt 42", "A077028"] {
+            assert!(is_safe_statement_id(valid), "{valid:?} should be accepted");
+        }
+        for invalid in [
+            "",
+            ".",
+            "..",
+            "../secret",
+            "dir/file",
+            "dir\\file",
+            "id\0null",
+            "id\nnewline",
+            "uni©ode",
+            "semi;colon",
+        ] {
+            assert!(!is_safe_statement_id(invalid), "{invalid:?} should be rejected");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn environment_parser_and_bounds_reject_malformed_outputs() {
+        // Missing PATH, empty output, missing '=', and empty key '=val' are all rejected.
+        assert!(parse_environment_bytes(b"").is_none());
+        assert!(parse_environment_bytes(b"\0\0").is_none());
+        assert!(parse_environment_bytes(b"NO_EQUALS\0PATH=/bin\0").is_none());
+        assert!(parse_environment_bytes(b"=empty_key\0PATH=/bin\0").is_none());
+        assert!(parse_environment_bytes(b"ONLY_OTHER=1\0").is_none());
+
+        // Valid NUL-delimited pairs including '=' inside value and extra NULs succeed.
+        let parsed = parse_environment_bytes(b"\0PATH=/bin:/usr/bin\0FLAGS=a=b=c\0\0")
+            .expect("valid env should parse");
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].0, "PATH");
+        assert_eq!(parsed[0].1, "/bin:/usr/bin");
+        assert_eq!(parsed[1].0, "FLAGS");
+        assert_eq!(parsed[1].1, "a=b=c");
+
+        // Failing child process returns None promptly.
+        assert!(bounded_environment_output(
+            Command::new("/bin/sh").args(["-c", "exit 3"]),
+            Duration::from_secs(2),
+        )
+        .is_none());
+
+        // Output exceeding MAX_ENV_BYTES (1 MiB) is rejected.
+        assert!(bounded_environment_output(
+            Command::new("/bin/sh").args(["-c", "dd if=/dev/zero bs=1024 count=1025 2>/dev/null"]),
+            Duration::from_secs(5),
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn randomized_replace_never_panics_and_strips_forbidden_tokens() {
+        let tokens = [
+            "import Mathlib\n",
+            "theorem main ",
+            "(n : ℕ) : n = n ",
+            ":= by sorry\n",
+            ":= sorry\n",
+            "sorry",
+            "admit",
+            "axiom",
+            "sorryAx",
+            "native_decide",
+            "∀ x, x = x ",
+            "-- comment\n",
+            "my_sorry_var ",
+            "\n",
+        ];
+        let forbidden = Regex::new(r"\b(sorry|admit|axiom|sorryAx|native_decide)\b").unwrap();
+        let mut rng = 0x1EA1_5EE9_ABCD_9876u64;
+        let mut next = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+
+        for _ in 0..300 {
+            let parts = (next() % 12) as usize;
+            let mut doc = String::new();
+            for _ in 0..parts {
+                doc.push_str(tokens[(next() as usize) % tokens.len()]);
+            }
+            if let Some(out) = replace(&doc) {
+                assert!(out.contains("theorem main"));
+                assert!(out.contains(TACTIC));
+                assert!(!forbidden.is_match(&out), "forbidden token survived in {out:?}");
+            }
+        }
     }
 }

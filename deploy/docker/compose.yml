@@ -1,0 +1,114 @@
+# Self-contained local LeftAFewThingsOut sandbox: hub-rs + worker-rs + visualizer.
+#
+# Run from repo root:
+#   docker compose -f deploy/docker/compose.yml up --build
+# Or from deploy/docker/:
+#   docker compose up --build
+#
+# Security & protocol defaults:
+# - Preserves the 10% (DEFAULT_FEE_BPS=1000) protocol fee credited to @faddat.
+# - Publishes ports strictly on host loopback (127.0.0.1:7420 and 127.0.0.1:7431).
+# - No secrets, Iroh tickets, or API keys are baked into the image; the hub
+#   auto-generates a local mode-0600 sandbox coordinator secret inside its volume.
+# - `worker` and `visualizer` share `hub`'s network namespace so both connect to
+#   `hub` over pure loopback (`127.0.0.1:7420`), matching lts-worker's loopback guard.
+
+services:
+  hub:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: lafto-sandbox:local
+    # Keeps default --fee-bps 1000 (10% to @faddat).
+    command:
+      - /usr/local/bin/iroh-cluster-hub
+      - --bind
+      - "0.0.0.0"
+      - --port
+      - "7420"
+    environment:
+      IROH_HUB_DATA_DIR: /var/lib/lafto/hub
+      IROH_COORDINATOR_SECRET_FILE: /var/lib/lafto/config/coordinator_secret.txt
+    ports:
+      - "127.0.0.1:7420:7420"
+      - "127.0.0.1:7431:17431"
+    volumes:
+      - lafto-hub-data:/var/lib/lafto/hub
+      - lafto-hub-config:/var/lib/lafto/config
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:7420/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 3s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  worker:
+    image: lafto-sandbox:local
+    network_mode: "service:hub"
+    depends_on:
+      hub:
+        condition: service_healthy
+    command:
+      - /usr/local/bin/lts-worker
+      - lease
+    environment:
+      LTS_HUB: http://127.0.0.1:7420
+      LTS_HEARTBEAT: "1"
+      LTS_PEER: docker-sandbox-worker
+      LTS_STATE: /var/lib/lafto/worker
+      LTS_THREADS: "${LTS_THREADS:-2}"
+      LTS_AUTOTUNE: "1"
+      LTS_SPAN: "${LTS_SPAN:-5000000}"
+      LTS_HARD_TEMP_C: "${LTS_HARD_TEMP_C:-85}"
+    volumes:
+      - lafto-worker-state:/var/lib/lafto/worker
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  visualizer:
+    image: lafto-sandbox:local
+    network_mode: "service:hub"
+    depends_on:
+      hub:
+        condition: service_healthy
+    # swarm-visualizer binds strictly to 127.0.0.1:7431 inside the shared namespace;
+    # socat forwards container 0.0.0.0:17431 -> 127.0.0.1:7431 so host loopback
+    # 127.0.0.1:7431 (published by `hub`) reaches the dashboard cleanly.
+    command:
+      - /bin/sh
+      - -eu
+      - -c
+      - |
+        /usr/local/bin/swarm-visualizer --port 7431 &
+        vis_pid=$$!
+        socat TCP-LISTEN:17431,bind=0.0.0.0,reuseaddr,fork TCP:127.0.0.1:7431 &
+        proxy_pid=$$!
+        trap 'kill $$vis_pid $$proxy_pid 2>/dev/null || true' INT TERM
+        wait $$vis_pid
+    environment:
+      LTS_HUB_PORT: "7420"
+      SWARM_VIS_DIR: /var/lib/lafto/visualizer
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:7431/api/telemetry"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 5s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+volumes:
+  lafto-hub-data:
+  lafto-hub-config:
+  lafto-worker-state:

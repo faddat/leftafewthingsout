@@ -51,7 +51,11 @@ pub fn report(dir: &Path, as_json: bool) -> Result<()> {
         // Sum historical estimates as stored; do not reprice past usage.
         let usd = (unpriced_trials == 0).then(|| sum("est_usd"));
         let pts_per_usd = usd.filter(|cost| *cost > 0.).map(|cost| round(pts / cost, 2));
-        rows.push(json!({"run":d.file_name().unwrap().to_string_lossy(),"provider":cfg.get("provider").unwrap_or(&json!("?")),"model":cfg.get("model").unwrap_or(&json!("?")),"triage":cfg["triage_model"].as_str().unwrap_or("-"),"max_iters":cfg.get("max_iters").unwrap_or(&json!("-")),"token_cap":cfg.get("token_cap_per_problem").unwrap_or(&json!("-")),"n":count,"solved":solved,"solve_rate_pct":round(100.*solved as f64/count as f64,1),"bail_rate_pct":round(100.*bailed as f64/count as f64,1),"liquid_pts":pts as i64,"total_tokens":tok as i64,"non_cache_tokens":nc as i64,"pts_per_1m_tokens":round(ratio(pts,tok,1e6),2),"pts_per_1m_noncache":round(ratio(pts,nc,1e6),2),"est_usd":usd.map(|cost| round(cost,4)),"pts_per_usd":pts_per_usd,"unpriced_trials":unpriced_trials,"pts_per_hour":round(ratio(pts,sum("wall_seconds"),3600.),1)}));
+        let run_name = d
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        rows.push(json!({"run":run_name,"provider":cfg.get("provider").unwrap_or(&json!("?")),"model":cfg.get("model").unwrap_or(&json!("?")),"triage":cfg["triage_model"].as_str().unwrap_or("-"),"max_iters":cfg.get("max_iters").unwrap_or(&json!("-")),"token_cap":cfg.get("token_cap_per_problem").unwrap_or(&json!("-")),"n":count,"solved":solved,"solve_rate_pct":round(100.*solved as f64/count as f64,1),"bail_rate_pct":round(100.*bailed as f64/count as f64,1),"liquid_pts":pts as i64,"total_tokens":tok as i64,"non_cache_tokens":nc as i64,"pts_per_1m_tokens":round(ratio(pts,tok,1e6),2),"pts_per_1m_noncache":round(ratio(pts,nc,1e6),2),"est_usd":usd.map(|cost| round(cost,4)),"pts_per_usd":pts_per_usd,"unpriced_trials":unpriced_trials,"pts_per_hour":round(ratio(pts,sum("wall_seconds"),3600.),1)}));
     }
     rows.sort_by(|a, b| {
         n(b, "pts_per_1m_tokens")
@@ -141,8 +145,9 @@ pub fn audit(manifest: &Path, oma: &Path, receipts: &Path, brain: &Path) -> Resu
                     output += n(&ev, "output_tokens");
                     for tc in ev["tool_calls"].as_array().unwrap_or(&vec![]) {
                         for c in submit.captures_iter(s(&tc["args"], "CommandLine")) {
-                            paths
-                                .insert(c.get(1).or_else(|| c.get(2)).unwrap().as_str().to_owned());
+                            if let Some(m) = c.get(1).or_else(|| c.get(2)) {
+                                paths.insert(m.as_str().to_owned());
+                            }
                         }
                     }
                 }
@@ -171,11 +176,13 @@ pub fn audit(manifest: &Path, oma: &Path, receipts: &Path, brain: &Path) -> Resu
         let mut pts = 0.;
         let mut roots = 0;
         for seq in seqs {
-            let pid = Path::new(&receipt_map[&seq])
-                .file_stem()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned();
+            let Some(stem) = receipt_map
+                .get(&seq)
+                .and_then(|p| Path::new(p).file_stem())
+            else {
+                continue;
+            };
+            let pid = stem.to_string_lossy().into_owned();
             if pid.contains(".R") {
                 continue;
             }

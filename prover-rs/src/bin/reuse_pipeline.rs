@@ -1,4 +1,6 @@
 //! Deterministic reuse intake; defaults to an offline, read-only plan.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 use anyhow::{Context, Result};
 use clap::Parser;
 use fs2::FileExt;
@@ -232,8 +234,8 @@ fn submit(args: &Args, repo: &Path, target: &str, file: &Path) -> Result<String>
         .unwrap_or_else(|| {
             let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .parent()
-                .unwrap()
-                .join("receipts-rs/target");
+                .map(|p| p.join("receipts-rs/target"))
+                .unwrap_or_else(|| PathBuf::from("receipts-rs/target"));
             let release = dir.join("release/check_and_submit");
             if release.is_file() {
                 release
@@ -266,8 +268,8 @@ fn submit(args: &Args, repo: &Path, target: &str, file: &Path) -> Result<String>
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
+    let stdout = child.stdout.take().context("missing child stdout pipe")?;
+    let stderr = child.stderr.take().context("missing child stderr pipe")?;
     let read = |mut p: Box<dyn Read + Send>| {
         thread::spawn(move || {
             let mut b = String::new();
@@ -279,7 +281,13 @@ fn submit(args: &Args, repo: &Path, target: &str, file: &Path) -> Result<String>
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
-            let output = format!("{}\n{}", out.join().unwrap()?, err.join().unwrap()?);
+            let out_text = out
+                .join()
+                .map_err(|_| anyhow::anyhow!("stdout reader thread panicked"))??;
+            let err_text = err
+                .join()
+                .map_err(|_| anyhow::anyhow!("stderr reader thread panicked"))??;
+            let output = format!("{out_text}\n{err_text}");
             anyhow::ensure!(
                 status.success(),
                 "receipt helper failed: {}",
@@ -292,8 +300,14 @@ fn submit(args: &Args, repo: &Path, target: &str, file: &Path) -> Result<String>
         }
         if start.elapsed() >= Duration::from_secs(args.timeout) {
             #[cfg(unix)]
-            unsafe {
-                libc::kill(-(child.id() as i32), libc::SIGKILL);
+            if let Ok(pgid) = i32::try_from(child.id()) {
+                if pgid > 0 {
+                    // SAFETY: `command.process_group(0)` placed the child in its own process
+                    // group with PGID == child PID (`pgid > 0`); `-pgid` kills only that group.
+                    unsafe {
+                        libc::kill(-pgid, libc::SIGKILL);
+                    }
+                }
             }
             let _ = child.kill();
             let _ = child.wait();
@@ -474,7 +488,10 @@ fn main() -> Result<()> {
         }
         let cand = &rows[0];
         attempted += 1;
-        let id = cand["openId"].as_u64().unwrap();
+        let Some(id) = cand["openId"].as_u64() else {
+            state.triage(cand, "process", "missing openId")?;
+            continue;
+        };
         if let Err(e) = process(&args, &client, &repo, &mut state, cand) {
             state.triage(cand, "process", &format!("{e:#}"))?;
         }

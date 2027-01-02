@@ -1,0 +1,89 @@
+name: Core Crates CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: 5
+  RUST_BACKTRACE: 1
+
+jobs:
+  check-test:
+    name: Build, Test & Lint (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            tauri -> target
+      - name: Install OpenCL headers (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ocl-icd-opencl-dev
+      - name: Check formatting (lafto-protocol)
+        run: cargo fmt -p lafto-protocol -- --check
+      - name: Clippy across all workspace crates
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run full root workspace tests
+        run: cargo test --workspace --locked
+      - name: Fetch Tauri workspace dependencies for offline catalog validation
+        run: cargo fetch --locked --manifest-path tauri/Cargo.toml
+      - name: Validate model catalog and Lean toolchain pins
+        run: bash scripts/validate_catalog.sh
+      - name: Verify benchmark runner (dry-run)
+        run: benchmarks/run_bench.sh --dry-run
+
+  cargo-deny:
+    name: Advisory, License & Source Check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run cargo-deny (advisories, licenses, sources)
+        uses: EmbarkStudios/cargo-deny-action@v2
+        continue-on-error: false
+        with:
+          command: check advisories licenses sources
+
+  secret-scan:
+    name: Secret Scan
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scan for leaked tokens and tickets
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git grep -nE '(gho_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|sk-or-v1-[A-Za-z0-9]{20,}|BEGIN (OPENSSH|RSA|EC) PRIVATE KEY)' -- . ':!.github/workflows/core-crates-ci.yml' ':!crates/lafto-protocol/src/security.rs'; then
+            echo "Potential secret detected in repository!"
+            exit 1
+          fi
+          echo "Secret scan clean."

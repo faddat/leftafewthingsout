@@ -230,6 +230,55 @@ fn identity(dir: &Path) -> io::Result<SecretKey> {
 }
 type ResultBox<T> = Result<T, Box<dyn std::error::Error>>;
 
+/// Choose local discovery explicitly, since it advertises the endpoint on the LAN.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IpNetwork {
+    Internet,
+    InternetAndLan,
+    LocalDiscovery,
+}
+
+impl IpNetwork {
+    pub async fn bind(self, key: SecretKey, alpns: Vec<Vec<u8>>) -> ResultBox<Endpoint> {
+        use iroh::endpoint::{presets, NetReportConfig, PortmapperConfig};
+        let mut builder = Endpoint::builder(presets::N0).secret_key(key).alpns(alpns);
+        if self == Self::LocalDiscovery {
+            builder = builder
+                .clear_relay_transports()
+                .clear_address_lookup()
+                .portmapper_config(PortmapperConfig::Disabled)
+                .net_report_config(NetReportConfig::minimal());
+        }
+        if self != Self::Internet {
+            builder =
+                builder.address_lookup(iroh_mdns_address_lookup::MdnsAddressLookup::builder());
+        }
+        Ok(builder.bind().await?)
+    }
+
+    /// For clients embedding the Rust library, including Android and iOS.
+    /// This makes a read-only request without files, a loopback listener or registration.
+    pub async fn probe(self, ticket: &str) -> ResultBox<serde_json::Value> {
+        let addr = parse_invite(ticket, self == Self::LocalDiscovery)?;
+        let ep = self.bind(SecretKey::generate(), vec![]).await?;
+        probe_once(ep, addr).await
+    }
+}
+
+fn parse_invite(raw: &str, isolated: bool) -> ResultBox<iroh::EndpointAddr> {
+    if raw.len() > 16384 {
+        return Err("oversize endpoint ticket".into());
+    }
+    let ticket: EndpointTicket = raw.trim().parse().map_err(|_| "invalid endpoint ticket")?;
+    Ok(advertised(ticket.into(), isolated))
+}
+
+async fn probe_once(ep: Endpoint, addr: iroh::EndpointAddr) -> ResultBox<serde_json::Value> {
+    let result = timeout(Duration::from_secs(90), check(&ep, addr)).await;
+    ep.close().await;
+    result?
+}
+
 // Quickstart ping confirms transport. Check the actual hub as a second step.
 pub async fn check(ep: &Endpoint, addr: iroh::EndpointAddr) -> ResultBox<serde_json::Value> {
     let rtt = iroh_ping::Ping::new()
@@ -283,15 +332,9 @@ where
         .ok_or("expected sender TICKET_FILE or receiver STATE_DIRECTORY [HUB_PORT]")?;
     if first == "sender" {
         let path = args.next().ok_or("expected ticket file path")?;
-        let ticket: EndpointTicket = fs::read_to_string(path)?
-            .trim()
-            .parse()
-            .map_err(|_| "invalid endpoint ticket")?;
-        let addr = advertised(ticket.into(), isolated);
+        let addr = parse_invite(&fs::read_to_string(path)?, isolated)?;
         let ep = bind(SecretKey::generate(), vec![]).await?;
-        let result = timeout(Duration::from_secs(90), check(&ep, addr)).await;
-        ep.close().await;
-        println!("{}", result??);
+        println!("{}", probe_once(ep, addr).await?);
         return Ok(());
     }
     let dir = std::path::PathBuf::from(if first == "receiver" {

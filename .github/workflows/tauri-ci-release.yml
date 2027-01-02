@@ -41,7 +41,7 @@ jobs:
     name: Rust tests (ubuntu-24.04)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -63,7 +63,7 @@ jobs:
     name: Rust tests (macos-15)
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -81,7 +81,7 @@ jobs:
     name: Rust tests (windows-2022)
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -100,14 +100,14 @@ jobs:
     needs: tests-macos
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: tauri -> target
       - name: Cache tauri-cli
         id: cache-tauri-cli
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cargo/bin/cargo-tauri
           key: tauri-cli-2.13.1-${{ runner.os }}-${{ runner.arch }}
@@ -118,7 +118,7 @@ jobs:
         run: cargo tauri build --bundles app,dmg
         working-directory: tauri
       - name: Upload bundles
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tauri-macOS-bundles
           path: |
@@ -131,14 +131,14 @@ jobs:
     needs: tests-windows
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: tauri -> target
       - name: Cache tauri-cli
         id: cache-tauri-cli
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cargo/bin/cargo-tauri.exe
           key: tauri-cli-2.13.1-${{ runner.os }}-${{ runner.arch }}
@@ -149,7 +149,7 @@ jobs:
         run: cargo tauri build --bundles nsis,msi
         working-directory: tauri
       - name: Upload bundles
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tauri-Windows-bundles
           path: |
@@ -162,7 +162,7 @@ jobs:
     needs: tests-linux
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -173,7 +173,7 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libxdo-dev
       - name: Cache tauri-cli
         id: cache-tauri-cli
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cargo/bin/cargo-tauri
           key: tauri-cli-2.13.1-${{ runner.os }}-${{ runner.arch }}
@@ -184,7 +184,7 @@ jobs:
         run: cargo tauri build --bundles deb,appimage
         working-directory: tauri
       - name: Upload bundles
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tauri-Linux-bundles
           path: |
@@ -197,7 +197,7 @@ jobs:
     needs: tests-linux
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Install flatpak-builder
         run: |
@@ -213,7 +213,7 @@ jobs:
           flatpak build-bundle flatpak/repo leftafewthingsout.flatpak com.faddat.leftafewthingsout
         working-directory: tauri
       - name: Upload Flatpak bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tauri-Linux-flatpak
           path: tauri/leftafewthingsout.flatpak
@@ -224,8 +224,8 @@ jobs:
     needs: tests-linux
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
@@ -261,7 +261,7 @@ jobs:
           workspaces: tauri -> target
       - name: Cache tauri-cli
         id: cache-tauri-cli
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cargo/bin/cargo-tauri
           key: tauri-cli-2.13.1-${{ runner.os }}-${{ runner.arch }}
@@ -305,7 +305,7 @@ jobs:
           cargo tauri android build --ci --aab --target aarch64 armv7
         working-directory: tauri
       - name: Upload Android artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tauri-android
           path: |
@@ -318,7 +318,7 @@ jobs:
     needs: tests-macos
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
@@ -327,7 +327,7 @@ jobs:
           workspaces: tauri -> target
       - name: Cache tauri-cli
         id: cache-tauri-cli
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cargo/bin/cargo-tauri
           key: tauri-cli-2.13.1-${{ runner.os }}-${{ runner.arch }}
@@ -381,7 +381,7 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent "$app" leftafewthingsout-ios-simulator.zip
         working-directory: tauri
       - name: Upload simulator app
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tauri-ios-simulator
           path: tauri/leftafewthingsout-ios-simulator.zip
@@ -404,7 +404,7 @@ jobs:
             echo "Release publishing requires a vMAJOR.MINOR.PATCH version tag."
             exit 1
           fi
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
       - name: Generate SHA256SUMS.txt
@@ -413,7 +413,7 @@ jobs:
           (cd artifacts && find . -type f \( -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.exe' -o -name '*.msi' -o -name '*.deb' -o -name '*.AppImage' -o -name '*.flatpak' -o -name '*.apk' -o -name '*.aab' -o -name 'leftafewthingsout-ios-simulator.zip' \) -print0 | sort -z | xargs -0 sha256sum) > artifacts/SHA256SUMS.txt
           cat artifacts/SHA256SUMS.txt
       - name: Upload release assets
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             artifacts/SHA256SUMS.txt

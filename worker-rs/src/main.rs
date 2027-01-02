@@ -927,24 +927,7 @@ fn start_heartbeat(cfg: Config, mode: String) {
         let mut previous_lease: Option<(Value, u64, Instant)> = None;
         loop {
             let sampled = Instant::now();
-            let ticks = fs::read_to_string("/proc/stat").ok().and_then(|text| {
-                let mut fields = text.lines().next()?.split_whitespace();
-                if fields.next()? != "cpu" {
-                    return None;
-                }
-                let t = fields
-                    .take(8)
-                    .map(str::parse::<u64>)
-                    .collect::<std::result::Result<Vec<_>, _>>()
-                    .ok()?;
-                if t.len() < 5 {
-                    return None;
-                }
-                Some((
-                    t.iter().try_fold(0u64, |s, &n| s.checked_add(n))?,
-                    t[3].checked_add(t[4])?,
-                ))
-            });
+            let ticks = governor::cpu_ticks();
             let seconds = previous.map(|(_, _, at)| sampled.duration_since(at).as_secs_f64());
             let busy = ticks.zip(previous).and_then(|((total, idle), (t, i, _))| {
                 let dt = total.checked_sub(t)?;

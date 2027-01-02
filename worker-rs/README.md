@@ -38,8 +38,10 @@ Configuration via environment:
 
 With autotuning, a lease starts with up to two lanes. The worker measures
 completed values over at least three chunks and two seconds before trying
-one more lane. A probe must improve the measured rate by more than 5% to
-stay. Missing temperature data or a reading at or above 70°C prevents
+one more lane. At 99.9% host CPU use the worker holds its lane count.
+Below that target a probe must beat the old rate by more than 5% or half
+the ideal percentage gain for one extra lane, whichever is smaller.
+If CPU ticks are unavailable the rate test still applies. Missing temperature data or a reading at or above 70°C prevents
 increases. A reading at or above 78°C, observed pressure or an increase in
 the package throttle counter cuts the lane target in half. Reusing a cached
 temperature sample cannot halve the target repeatedly. A new pressure event
@@ -153,7 +155,7 @@ continues to pause work. Native telemetry changes were compiled only.
 ### Adaptive CPU use on a Mac
 
 Set `LTS_MAC_ADAPTIVE=1` to sample Mach CPU ticks at the existing pressure
-check interval. Start with one lane, then add one at a time below 97.5%
+check interval. Start with one lane, then add one at a time below 99.9%
 host CPU use up to the `LTS_THREADS` and hardware limits. Under high load
 and at least 99.9% measured utilization, shed a lane or pause if already
 down to one. Load average alone can stay elevated with idle CPU capacity.

@@ -193,7 +193,9 @@ fn main() -> Result<()> {
             backoff();
             let start = state.next;
             let count = (hi - start).min(batch) as usize;
+            let dispatch = std::time::Instant::now();
             let flags = gpu.screen(start, count, CAP)?;
+            let gpu_elapsed = dispatch.elapsed();
             if flags.len() != count || flags.iter().any(|v| *v > 1) {
                 return Err("invalid GPU output".into());
             }
@@ -209,7 +211,7 @@ fn main() -> Result<()> {
             save(&path, &state)?;
             // Brief compositor yield; the next iteration checks pressure before
             // submitting another dispatch rather than imposing a fixed duty cap.
-            thread::sleep(Duration::from_millis(10));
+            thread::sleep((gpu_elapsed / 999).min(Duration::from_millis(10)));
         }
         event(
             &dir,

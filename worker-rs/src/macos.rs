@@ -15,9 +15,9 @@ pub fn budget(max: usize) -> usize {
 }
 
 fn next_budget(current: usize, cpus: usize, busy: f64, high_load: bool) -> usize {
-    if busy < 0.975 {
+    if busy < crate::governor::CPU_TARGET {
         (current + 1).min(cpus)
-    } else if high_load && busy >= 0.999 {
+    } else if high_load && busy >= crate::governor::CPU_TARGET {
         current.saturating_sub(1).max(1)
     } else {
         current
@@ -51,14 +51,14 @@ pub fn cpu_pressure(cpus: usize, high_load: bool) -> bool {
     let busy = 1.0 - delta[2] as f64 / total as f64;
     let old = budget(cpus);
     BUDGET.store(next_budget(old, cpus, busy, high_load), Ordering::Relaxed);
-    high_load && busy >= 0.999 && old == 1
+    high_load && busy >= crate::governor::CPU_TARGET && old == 1
 }
 
 #[test]
 fn adaptive_capacity_uses_measured_idle_ticks() {
     assert_eq!(next_budget(2, 12, 0.4, true), 3);
     assert_eq!(next_budget(12, 12, 0.8, false), 12);
-    assert_eq!(next_budget(6, 12, 0.99, true), 6);
+    assert_eq!(next_budget(6, 12, 0.99, true), 7);
     assert_eq!(next_budget(6, 12, 1.0, true), 5);
     assert_eq!(next_budget(1, 12, 1.0, true), 1);
 }

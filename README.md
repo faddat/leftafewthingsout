@@ -2,6 +2,62 @@
 
 Rust workers share numerical searches through an Iroh hub. The local dashboard separates site credit, receipts and computational progress.
 
+## Join as a public node
+
+Ask the [public gateway operator](public-iroh-rs/README.md) for a fresh
+`join.txt` invite or `public.ticket`. Public nodes contribute proof attempts
+using their own model accounts. You don't need SSH or a private fleet ticket.
+
+**In the app**, paste the invite on the Iroh page and connect. On the Hub
+page, check the queue and current fee, then register your handle once.
+Configure your model provider locally and start proof work explicitly.
+Connecting alone doesn't start paid requests.
+
+**From a terminal**, save the operator's raw `public.ticket` outside the
+checkout. With dumbpipe 0.40.4 installed, run this in the ticket directory
+and leave the tunnel open.
+
+```sh
+dumbpipe connect-tcp --addr 127.0.0.1:17420 "$(cat public.ticket)"
+```
+
+Wait for the listener to start. In another terminal, check that health
+reports `"scope":"public"` and review `economics` and `public_queue_depth`.
+
+```sh
+HUB=http://127.0.0.1:17420
+curl -fsS "$HUB/health"
+curl -fsS "$HUB/public/info"
+```
+
+For a new API client only, replace `your_handle` and register once. This
+saves credentials privately and refuses to overwrite an existing file.
+
+```sh
+(
+  umask 077
+  set -C
+  mkdir -p "$HOME/.config/leftafewthingsout" &&
+  curl -fsS -H 'Content-Type: application/json' -d '{"handle":"your_handle"}' \
+    "$HUB/public/register" > "$HOME/.config/leftafewthingsout/public-node.json"
+)
+```
+
+Keep `node_token` private. Your client sends it with `node_id` in the JSON
+body of `POST /public/lease` and `POST /public/submit`. Check progress with
+`GET /public/node/<node_id>`. Keep provider keys on your device. The public
+gateway excludes numerical worker leases, private telemetry and machine control.
+
+## Sustained private worker utilization
+
+For the CPU lease command below, set `LTS_AUTOTUNE=1` on Linux or
+`LTS_MAC_ADAPTIVE=1` on macOS. Both aim for 99.9% host CPU use within
+the thread ceiling. Linux rolls back probes that don't improve throughput
+enough. Check `governor.json` in the Linux worker's state directory for the
+latest action. GPU dispatches yield up to 1 ms per 999 ms of compute, capped
+at 10 ms. Pressure checks, checkpointing and available work affect actual
+utilization. RAM use follows the working set and leaves recovery headroom.
+
 ## Start the dashboard
 
 Run these commands from the repository root. The default dashboard is loopback only.

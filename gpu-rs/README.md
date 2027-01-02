@@ -45,7 +45,8 @@ seconds and logs once per minute. After a hot or unknown state it resumes only
 at macOS nominal pressure or Linux readings below 70 C, avoiding rapid cycling.
 These are system sensors and do not guarantee dedicated GPU junction coverage.
 
-Each dispatch is followed by a brief 10 ms compositor yield, then another
+Each dispatch is followed by a compositor yield of 1/999 of dispatch
+time (at most 10 ms), then another
 pressure check before the next dispatch. Healthy telemetry imposes no fixed
 duty cap; warm telemetry adds a 500 ms delay. A submitted GPU dispatch cannot
 be preempted by this process; reduce the batch for tighter responsiveness.

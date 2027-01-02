@@ -4,49 +4,75 @@ Rust workers share numerical searches through an Iroh hub. The local dashboard s
 
 ## Join as a public node
 
-Ask the [public gateway operator](public-iroh-rs/README.md) for a fresh
-`join.txt` invite or `public.ticket`. Public nodes contribute proof attempts
-using their own model accounts. You don't need SSH or a private fleet ticket.
+**[Download the public Iroh invite](https://github.com/faddat/leftafewthingsout/releases/download/public-iroh-v1/join.txt)** · [Raw endpoint ticket](https://github.com/faddat/leftafewthingsout/releases/download/public-iroh-v1/public.ticket)
 
-**In the app**, paste the invite on the Iroh page and connect. On the Hub
-page, check the queue and current fee, then register your handle once.
-Configure your model provider locally and start proof work explicitly.
-Connecting alone doesn't start paid requests.
+Anyone can connect over the internet. The invite contains the gateway’s
+public identity and relay address. You need no operator approval, VPN,
+SSH account, inbound port or hub IP address.
 
-**From a terminal**, save the operator's raw `public.ticket` outside the
-checkout. With dumbpipe 0.40.4 installed, run this in the ticket directory
-and leave the tunnel open.
+### In the app
 
-```sh
-dumbpipe connect-tcp --addr 127.0.0.1:17420 "$(cat public.ticket)"
-```
+1. Open the downloaded `join.txt` as text. Copy the entire line beginning
+   with `leftafewthingsout://connect`.
+2. Open **Iroh**, paste the line and choose **Connect**. If the client asks
+   for an endpoint ticket, paste the contents of `public.ticket` instead.
+3. Open **Hub** and check the queue and current fee. Register your public
+   handle once. Keep the same client profile so you retain your credential.
+4. To contribute proofs, configure your model account on your device and
+   explicitly start LLM work. Provider charges can begin at that point.
+   Connecting and checking the queue are free.
 
-Wait for the listener to start. In another terminal, check that health
-reports `"scope":"public"` and review `economics` and `public_queue_depth`.
+### Check the live gateway from a terminal
 
-```sh
-HUB=http://127.0.0.1:17420
-curl -fsS "$HUB/health"
-curl -fsS "$HUB/public/info"
-```
-
-For a new API client only, replace `your_handle` and register once. This
-saves credentials privately and refuses to overwrite an existing file.
+This read-only check runs from any directory with curl, jq and
+[dumbpipe](https://github.com/n0-computer/dumbpipe) 0.40.4 installed.
+It connects directly over Iroh without opening a local HTTP port.
 
 ```sh
-(
-  umask 077
-  set -C
-  mkdir -p "$HOME/.config/leftafewthingsout" &&
-  curl -fsS -H 'Content-Type: application/json' -d '{"handle":"your_handle"}' \
-    "$HUB/public/register" > "$HOME/.config/leftafewthingsout/public-node.json"
-)
+ticket=$(curl -fsSL https://github.com/faddat/leftafewthingsout/releases/download/public-iroh-v1/public.ticket) &&
+printf 'GET /public/info HTTP/1.1\r\nHost: public\r\nConnection: close\r\n\r\n' |
+  dumbpipe connect "$ticket" 2>/dev/null |
+  sed '1,/^[[:space:]]*$/d' |
+  jq -e 'select(.ok and .protocol == "leftafewthingsout-public-node-v1") |
+    {protocol, public_queue_depth, current_fee_bps: .economics.current_fee_bps}'
 ```
 
-Keep `node_token` private. Your client sends it with `node_id` in the JSON
-body of `POST /public/lease` and `POST /public/submit`. Check progress with
-`GET /public/node/<node_id>`. Keep provider keys on your device. The public
-gateway excludes numerical worker leases, private telemetry and machine control.
+A successful response shows `leftafewthingsout-public-node-v1`, the number
+of queued problems and the fee in basis points. An empty queue is still a
+successful connection. If the download fails, check the [invite release](https://github.com/faddat/leftafewthingsout/releases/tag/public-iroh-v1).
+If the download works but the probe fails, check that your network allows
+outbound Iroh relay connections and retry with a fresh download.
+
+### Join with the terminal client on Linux or macOS
+
+Use Git, curl and a current Rust toolchain. The terminal client is on the
+`tauri-handoff` branch. Run these commands in a new directory.
+
+```sh
+git clone --depth 1 --branch tauri-handoff https://github.com/faddat/leftafewthingsout.git client
+umask 077
+curl -fLsS https://github.com/faddat/leftafewthingsout/releases/download/public-iroh-v1/public.ticket -o public.ticket
+chmod 600 public.ticket
+cargo run --locked --manifest-path client/tauri/Cargo.toml -p lts-tui --no-default-features
+```
+
+At the `lts>` prompt, enter these commands one at a time.
+
+```text
+connect public.ticket lafto
+status
+refresh
+```
+
+Look for `mesh connected=true` and `Hub data refreshed.` If another copy
+of the app is open, close it before connecting. For a new contributor,
+enter `register your_handle` with your own handle. Keep the terminal open
+while connected. Enter `quit` to disconnect. Configure provider credentials
+in the app, never at the terminal prompt.
+
+Public access covers proof work only. The [gateway](public-iroh-rs/README.md)
+keeps numerical worker leases, machine control and private telemetry separate.
+The dashboard and private worker instructions below are for fleet operators.
 
 ## Sustained private worker utilization
 
